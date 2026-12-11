@@ -7,16 +7,31 @@
 
 [English](README_EN.md) | 简体中文
 
-面向 **MiniMax H3** 的长视频续写与媒体库工作台套件：用原生分流遮罩（Native Masked AV）低侵入接力生成，配合 **2D Canvas 故事板树谱** 与 **多窗口连续音视频 VAE 解码**，让分段创作像剪辑软件一样直观、无接缝。
+面向 **MiniMax H3** 的长视频续写与媒体库工作台套件：用原生分流遮罩（Native Masked AV）低侵入接力生成，配合 **2D Canvas 故事板树谱** 与 **多窗口组合 Latent 连续解码**，从根源上解决分段续写的画质与音质劣化问题。
+
+---
+
+## 为什么「组合 Latent 连续解码」能解决大部分劣化？
+
+> 特别感谢 [@FrancescoSaverioZuppichini](https://github.com/FrancescoSaverioZuppichini) 在 [Issue #3](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/issues/3) 中提出的深刻洞见与核心架构建议，直接促成了 v2.0 的连续解码重构。
+
+在传统长视频分段续写中，**大部分肉眼可见的劣化（段首模糊、色偏跳变、细节漂移、背景呼吸感、音频衔接爆音）并非完全来自 DiT 采样本身，而是来自「逐段独立 VAE 解码」**：
+
+- **因果 3D 视频 VAE 的冷启动边界效应**：MiniMax H3 的视频 VAE 依赖前序时间步的因果卷积特征缓存。每段单独从零状态解码时，段首若干帧缺少真实历史上下文，重建质量明显偏软、亮度/色温易偏移，拼接后形成周期性接缝。
+- **BigVGAN 音频 VAE 的切片断层**：独立解码音频片段会在接缝处产生相位不连续、能量台阶或轻度爆音。
+
+**v2.0 的核心解法——先在 Latent 空间组合，再连续解码：**
+
+1. **整链 / 区间组合连续导出（`Clip Bin Lineage Decode`）**：自动识别每段真实重叠帧（兼容 `5 / 22 / 39f` 混合链），先在 **AV Latent 空间**将整条故事线或选定区间无损拼接成一条完整连续的 Latent，再执行**单次连续视频 VAE 解码** + **BigVGAN 分块 Halo 音频解码**（`256 core + 32 halo` ticks + 全局峰值归一化）。视频 VAE 全程保持连续因果状态，段与段之间不再有冷启动接缝。
+2. **实时采样单段合并解码（`Context AV VAE Decode`）**：即使在逐段创作预览阶段，也自动把**完整上一段 Latent**拼在当前段之前合并解码，再精准裁切出当前段新增音画——让实时预览与最终成片同样摆脱首帧冷启动劣化。
 
 ---
 
 ## 核心亮点（v2.0）
 
-- **单次连续 AV Latent 解码**：`Clip Bin Lineage Decode` 自动识别每段真实重叠帧（兼容 `5 / 22 / 39f` 混合链），在 Latent 空间拼接整条主线或自定义区间后执行单次连续视频解码 + 分块 Halo 音频解码（`256 core + 32 halo` ticks + 全局归一化），消除分段解码导致的边界模糊、亮度跳变与音频爆音。
-- **单段自带完整上文无损解码**：`Context AV VAE Decode` 在实时采样阶段自动拼入完整上一段 Latent 合并解码再精准裁切，一个节点替代 `VAEDecode + VAEDecodeAudio + TrimPrefix`。
+- **组合 Latent 连续解码（消除大部分劣化）**：通过 `Clip Bin Lineage Decode`（整链/区间组合解码）与 `Context AV VAE Decode`（单段自带完整上文合并解码），显著消除边界模糊、亮度跳变、细节漂移与音频爆音。
 - **2D Canvas 故事板工作台**：`Clip Bin Tree Picker` 采用高对比扁平双栏界面 + HiDPI 2D 画布，支持 iOS 级惯性拖拽与磁吸缩放、选中支线脉冲确认、悬停支线预演、原地静音视频预览、大图自动小地图、键盘导航（`← / → / ↑ / ↓ / Space / F`）以及 **「🎬 仅导出」**（独立提交导出子图，绝不触发采样器）。
-- **极简总线接线**：`clip_context` 单线总线自动同步项目名、父镜头 ID 与上一段 Latent，并内置 `IS_CHANGED` 缓存刷新与防命名冲突节点 ID。
+- **极简总线接线 & 中英文自动跟随**：`clip_context` 单线总线自动同步项目名、父镜头 ID 与上一段 Latent；节点与前端工作台全面支持跟随 ComfyUI 语言设置自动切换中文 / English。
 
 ---
 
@@ -79,7 +94,8 @@ node tests/test_clip_bin_frontend.cjs
 
 ## 致谢与许可证
 
-感谢以下开源项目的启发与参考：
+特别感谢以下贡献者与开源项目的启发和参考：
+- [@FrancescoSaverioZuppichini](https://github.com/FrancescoSaverioZuppichini) — 在 [Issue #3](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/issues/3) 中精准指出分段 VAE 解码接缝与冗余模块问题，并提出**多窗口 Latent 拼接后单次连续解码**的核心优化思路
 - [ComfyUI-H3-Motion-Context](https://github.com/NikoDemon80/ComfyUI-H3-Motion-Context)（H3 时空周期网格对齐与 5/3 音画比例）
 - [Herrgotts-H3-Infinite-Continuation-Suite](https://github.com/HerrgottMargott/Herrgotts-H3-Infinite-Continuation-Suite)（Native Masked AV 原生双流遮罩思路）
 - [sfumato-ai/tela](https://github.com/sfumato-ai/tela)（多窗口连续解码与 BigVGAN 分块 Halo 音频解码参考）

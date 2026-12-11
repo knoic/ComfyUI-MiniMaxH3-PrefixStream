@@ -1,8 +1,8 @@
-# ComfyUI-MiniMaxH3-PrefixStream 中文使用指南
+# ComfyUI-MiniMaxH3-PrefixStream 中文使用指南（v2.0）
 
-本插件用于将 MiniMax H3 的多段生成组织为稳定的长视频续写流程。每次生成后，片段可以归档到可视化 **Clip Bin** 素材箱；下一次从画廊选取任意历史镜头作为上下文，即可继续生成或创建新的分支。
+本插件用于将 **MiniMax H3** 的多段生成组织为高效、无接缝的长视频续写工作台。每次生成后，片段会自动归档到可视化 **Clip Bin** 媒体库；你可以在 **2D Canvas 故事板树谱**中自由切换项目、挑选任意历史镜头创建分支，并通过**组合 Latent 连续解码**一键导出完整无损长片。
 
-默认方案为 **Native Masked AV**：将上一段音视频 latent 的规范尾部复制到下一段的开头，并用 ComfyUI 原生视频/音频去噪遮罩分别保护。`Safe Native` 是短片段或不具备原生 AV-mask 支持时的兼容性备选。
+默认续写方案为 **Native Masked AV**：将上一段音视频 Latent 的规范尾部复制到下一段开头，并用 ComfyUI 原生视频/音频去噪遮罩分别保护。`Safe Native` 仅作为短片段或旧版 ComfyUI 的兼容性备选。
 
 ---
 
@@ -17,242 +17,164 @@
    pip install -r requirements.txt
    ```
 
-2. 使用包含 MiniMax H3 音视频遮罩支持的新版 ComfyUI。`Native Masked AV` 依赖 ComfyUI 的 H3 AV-mask 实现；若运行时提示缺少支持，请先更新 ComfyUI，再完全重启后端。
-3. 重启 ComfyUI，并在浏览器中按 `Ctrl + F5` 强制刷新前端。节点位于 `MiniMaxH3/PrefixStream` 和 `MiniMaxH3/ClipBin` 分类。
+2. 使用包含 MiniMax H3 音视频遮罩支持的新版 ComfyUI（已兼容 ComfyUI 0.48.0+）。`Native Masked AV` 依赖 ComfyUI 原生 H3 AV-mask 实现；若运行时提示缺少支持，请更新 ComfyUI 并完全重启后端。
+3. 重启 ComfyUI，并在浏览器中按 `Ctrl + F5` 强制刷新前端。节点位于 `MiniMaxH3/PrefixStream`、`MiniMaxH3/ClipBin` 和 `MiniMaxH3/VideoEdit` 分类。
+4. **语言自动跟随**：所有节点名称、端口说明以及媒体库工作台界面均自动跟随 ComfyUI 设置中的语言（`Comfy.Locale`），无缝切换简体中文与 English。
 
 ---
 
-## 二、核心概念
+## 二、核心架构与抗劣化原理
 
 ```text
-上一段完整 AV latent → 取规范尾部作为上下文
-                                  │
-新的 H3 目标 latent ───────────────┼→ Continuation Applier
-                                  │       │
-                                  │       ▼
-                                  │   原生 H3 采样
-                                  │       │
-                                  │       ▼
-                             解码 → Trim Prefix 裁切重叠开头 → 保存 / 合成
+Clip Bin Tree Picker (2D 故事板工作台：选项目 / 选分支 / 设导出起点)
+   ├──► Continuation Config + Applier ──► 原生 H3 采样器
+   │                                           │
+   │                                           ▼
+   ├──► Context AV VAE Decode (拼入完整上一段连续解码再裁切) ──► VHS 预览 & Clip Bin Saver 自动归档
+   │
+   └──► [点「🎬 仅导出」] ──► Clip Bin Lineage Decode (整链/区间组合 Latent 连续解码) ──► 无损成片 MP4
 ```
 
-- **上下文**：上一段采样器输出的完整联合音视频 `LATENT`。MiniMax H3 的视频和音频封装在同一个粉色 latent 端口内，无需拆成两根线。
-- **目标**：新一段由原生 H3 工作流创建的目标 `LATENT`，通常来自 `MiniMaxH3ReferenceToVideo`。
-- **重叠开头**：为保证连续性，下一段开头会保留上一段的上下文。采样后用 `MiniMax H3 Trim Prefix` 裁掉这部分，再进行成片保存或外部合成。
-- **素材箱**：保存片段的 latent、预览图、镜头标签、评分、提示词和父镜头 ID。它是续写来源的可视化选择器，而非视频拼接器。
+### 为什么 v2.0 的「组合 Latent 连续解码」能解决大部分劣化？
+
+> 感谢 [@FrancescoSaverioZuppichini](https://github.com/FrancescoSaverioZuppichini) 在 [Issue #3](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/issues/3) 中提出的深度代码审查与核心思路。
+
+传统逐段独立 VAE 解码会导致 MiniMax H3 的因果 3D 视频 VAE 与 BigVGAN 音频 VAE 在每一段开头都处于「零状态冷启动」，从而引发段首模糊、亮度/色温跳变、细节漂移与音频接缝爆音。
+
+v2.0 在两个环节同时消除冷启动边界：
+- **实时预览阶段（`Context AV VAE Decode`）**：自动把**完整上一段 Latent** 拼在当前段之前合并解码，再精准裁切出当前段新增音画。
+- **最终导出阶段（`Clip Bin Lineage Decode`）**：先在 **AV Latent 空间**无损拼接整条故事线或自定义区间（自动识别 `5 / 22 / 39f` 混合重叠），再执行**单次连续视频 VAE 解码** + **BigVGAN 分块 Halo 音频解码**（`256 core + 32 halo` ticks + 全局峰值归一化）。
 
 ---
 
-## 三、节点说明
+## 三、核心节点详解
 
 ### 1. `MiniMax H3 Continuation Config`
 
-这是唯一需要为续写策略做选择的配置节点。
+集中配置续写策略与上下文窗口：
 
 | 参数 | 默认值 | 说明 |
 | :--- | :--- | :--- |
-| `cache_mode` | `Native Masked AV (Recommended)` | 默认方案。使用 ComfyUI 原生视频/音频遮罩保护复制到目标开头的上下文。`Safe Native (Fallback)` 用于兼容工作流或原生遮罩不可用的情形。 |
-| `continuation_frames` | `39` | 支持 `5/22/39/56/.../192`，按 17 帧递增。22 帧对应官方节点接续方案的 7 个视频 latent、37 个音频 tick；39 帧对应 12、65。 |
-
-推荐先使用默认的 `Native Masked AV + 39`。上下文越长，连续性参考越多，但目标片段必须有足够长度容纳它。
+| `cache_mode` | `Native Masked AV (Recommended)` | 默认方案，使用 ComfyUI 原生双流遮罩保护复制的前缀。`Safe Native (Fallback)` 为兼容回退。 |
+| `continuation_frames` | `39` | 支持 `5 / 22 / 39 / 56 / ... / 192`（按 17 帧 H3 时空网格递增）。`22f` 对应 7 视频步 / 37 音频 tick，`39f` 对应 12 视频步 / 65 音频 tick。 |
+| `audio_context_mode` | `Match Video Handover` | 音频前缀保护方式。默认与视频交接窗口对齐并完整保护。 |
+| `audio_feather_ticks` | `0` | 音频羽化长度。保持 `0` 可避免交接处音频被重绘导致音质下降。 |
+| `video_context_denoise` | `0.0` | 高级对照参数。`0.0` 表示硬冻结视频前缀；仅在排查纹理漂移对照实验时调大（详见 [画质与劣化分析](DEGRADATION_ANALYSIS_CN.md)）。 |
 
 ### 2. `MiniMax H3 Continuation Applier`
 
-将它插入原生 H3 的模型、条件和采样 latent 链路中。
+插入原生 H3 的模型、条件和采样 Latent 链路中：
 
-| 插槽 | 连接方式 |
+| 输入 | 说明 |
 | :--- | :--- |
 | `model` | 原生 H3 模型输出。 |
-| `conditioning` | 原生正向条件输出，例如 `MiniMaxH3ReferenceToVideo` 的正向条件。 |
+| `conditioning` | 原生正向条件输出（如 `MiniMaxH3ReferenceToVideo` 的正向条件）。 |
 | `cache_config` | 连接 `MiniMax H3 Continuation Config`。 |
-| `context_latent` | 上一段完整的 H3 联合音视频 latent；首段生成时留空。可连接 Clip Bin Picker 的 `latent` 输出。 |
-| `target_latent` | 新一段原生 H3 目标 latent，通常来自 `MiniMaxH3ReferenceToVideo`。 |
-| `continuation_model` | 可选。仅续写段使用的模型，例如通过原生 LoRA 节点加载纠偏 LoRA 的模型；首段仍使用 `model`。 |
-| `identity_latent` | 可选的固定外观参考：原始图片经 H3 VAE 编码的 latent，或首段完整 latent（只取首帧）。旧素材可在这里补接原始参考。 |
+| `context_latent` | 上一段完整联合 AV Latent；首段留空，通常连接 `Clip Bin Tree Picker` 的 `latent`。 |
+| `target_latent` | 新一段原生 H3 目标 Latent。 |
+| `continuation_model` | 可选。仅在续写段生效的模型（例如挂载纠偏 LoRA 的模型）；首段仍使用 `model`。 |
+| `identity_latent` | 可选。显式补充固定外观参考（原始参考图经 H3 VAE 编码的 Latent）。 |
 
-输出连接方式：
+- 输出：`model`、`conditioning`、`masked_latent`（接采样器）以及 `session`（接 `Context AV VAE Decode` 或 `Cache Monitor`）。
+- 首段无 `context_latent` 时直接透传目标 Latent；原生图片参考组（`minimax_refs`）会自动随 Latent 与媒体库完整保留，无需每轮手动重复构造。
 
-旧版 Applier 的 `anchor_latent`、`context_video_latent`、`anchor_video_latent`、`context_audio`、输入侧 `session` 已删除。刷新前端并加载工作流时会自动清理这些旧插槽；历史音频参数也统一在 Config 中设置。输出侧 `session` 仍保留，供裁切和监控使用。
+### 3. `MiniMax H3 Context AV VAE Decode`
 
-- `model`、`conditioning`：分别接回原生采样链路。
-- `masked_latent`：接采样器的 `latent_image` 输入。
-- `session`：接 `MiniMax H3 Trim Prefix`；也可以接 `MiniMax H3 Cache Telemetry Monitor` 查看本次保护的实际上下文。
+实时采样单段音视频一体解码节点，**一个节点替代旧版的 `VAEDecode + VAEDecodeAudio + TrimPrefix`**：
 
-首段没有 `context_latent` 时，节点会直接传递目标 latent，不创建保护前缀。若 Native Masked AV 的源片段或目标片段过短，节点会自动回退至 `Safe Native`，并在 ComfyUI 控制台记录原因。
-
-**声音交接**：`audio_feather_ticks` 默认值为 0，完整保护音频前缀以避免交接处音频被重新生成。若需彻底消除跨窗接缝与响度跳变，推荐使用 `MiniMax H3 Latent Chain Stitcher` + `MiniMax H3 Continuous AV VAE Decode` 在 Latent 空间拼接后单次连续分块解码。
-
-只要源片段至少有 5 帧、目标长于 5 帧，节点会优先缩短重叠并保留原生遮罩，而不是因不足 39 帧退回关键帧引导。5 帧目标没有可供续写的新内容，仍走兼容路径。
-
-### 对照官方节点的 22 帧 latent 接续
-
-对 124 帧片段，官方节点组合取上段视频末尾 7 步、音频末尾 37 tick，分别拼到目标的第 7 步、第 37 tick 之前；这两段前缀的去噪遮罩均为 0，其余为 1。插件选择 `Native Masked AV`、`continuation_frames=22`、`Match Video Handover`、`audio_feather_ticks=0` 时复现这组张量操作。39 帧选项与旧工作流默认值继续保留。
-
-此前插件只接受音视频时长无需取整的 `39/90/141/...`，使短片段可能退回仅有关键帧引导的 Safe Native；后者不会冻结生成区的前缀，不能提供相同的保护。现已支持全部 H3 网格，并修正兼容路径的相位对齐公式、会话提交的实际长度裁切，以及短音频上下文分别取整两端可能多复制一个 tick 的问题。
-
-遮罩只能保护复制的上下文，不能保证新生成区域不发生身份、纹理或色彩漂移。动作迁移时，每轮应继续连接原始人物参考图和对应时间段的原始动作/深度参考；只依赖上一段生成结果，会把上一轮的偏差作为下一轮条件传递。这是生成反馈误差，与 KV 缓存量化无关：当前两种模式都不启用 DiT KV 缓存。
-
-下一轮 `context_latent` 推荐接采样器的完整 AV 输出。先完整解码，再裁切 IMAGE/AUDIO 用于成片，避免解码后重新编码的反馈损失。现在 `Trim Prefix` 会记录裁切后的视频周期位置和音频绝对偏移；这些状态随独立 AV 文件和素材箱保存/加载，接续器会据此选择真正的尾部。旧版已经裁切、但没有这些元数据的文件无法恢复原始相位，应改用完整源 latent。重复裁切 raw latent 时会向上取到实际 latent 边界，音频也按该边界裁切，因此长度可能与像素空间的精确裁切不同。
-
-### 固定原始参考，减少生成误差的逐轮传递
-
-现在保留整组原生 `minimax_refs` 图片参考，作为 `minimax_identity_refs` 随采样 latent、独立 AV 文件及素材箱传递。当前条件已经提供图片参考时保持原样并更新保存的参考组；没有提供时才恢复上一段保存的图片参考。这样既能恢复缺失的多视角外观信息，也不会在主动更换人物或场景时强行追加旧参考。
-
-若皮肤斑点或平坦背景斑纹仍逐轮增强，可使用 Config 的实验参数 `video_context_denoise`（默认 0）进行少量前缀修正对照；它会改变原生视频前缀遮罩，可能损害连续性，不能作为已验证的画质修复。原因分析、纠偏模型接法及局部频段诊断见[皮肤与背景斑纹分析](DEGRADATION_ANALYSIS_CN.md)。
-
-`identity_latent` 表示显式增加图片参考；相同内容不会重复加入。不再默认将生成片段的首帧或首帧关键帧转换成 `ref_img`：这会改变条件结构，并可能将已有斑纹当成新的外观参考。旧文件中的单张 `minimax_identity_anchor` 可以读取，但其来源不明确，不会自动注入；需要它时显式连接 `identity_latent`。已有原始图片参考每轮均保持不变的 ref2va 工作流，不应期待重复添加参考带来改善。动作和深度参考仍需按当前时间段更新。
-
-回归测试覆盖官方 22 帧张量等价性、完整/裁切来源的接续等价性、重复裁切、多图片参考恢复、当前参考优先，以及独立文件和素材箱的状态往返。`tests/check_native_continuation.py` 用原生 H3 遮罩、输出速度缩放、Flow 转换和四步 Euler 检查前缀保护；网络内部输出是测试替身，不加载 H3 权重。实际画质改善幅度仍需真实多段生成对照确认。
-
-### 3. `MiniMax H3 Trim Prefix (AV Master, Zero Flicker)`
-
-续写片段采样完成后，用它移除重复的开头。推荐在**解码后的图像和音频波形空间**裁切，可避免再次 VAE 解码导致的画面闪烁或色彩偏差。
-
-| 输入 | 建议 |
+| 输入 | 说明 |
 | :--- | :--- |
-| `images` | 连接当前片段完整解码后的画面。 |
-| `audio` | 连接当前片段完整解码后的音频。 |
-| `session` | 连接 Continuation Applier 的 `session` 输出；`trim_frames=0` 时自动使用本次实际保护帧数。 |
-| `trim_frames` | 保持 `0` 即可自动裁切；只有脱离会话单独使用时才手动填写。 |
-| `latent` | 可选。需要裁切 latent 时再连接；不要把它当作像素/音频裁切的替代品。 |
+| `video_vae` / `audio_vae` | MiniMax H3 视频与音频 VAE。 |
+| `samples` | 采样器输出的当前段完整 AV Latent。 |
+| `session` | 连接 `Continuation Applier` 的 `session`，自动获取真实前缀裁切帧数。 |
+| `clip_context` | 连接 `Clip Bin Tree Picker` 的 `clip_context` 总线，自动拼入完整上一段 Latent 合并解码再精准裁切。 |
+| `prev_latent` | 可选。脱离媒体库使用时手动接入上一段 Latent。 |
 
-输出 `trimmed_images` 和 `trimmed_audio` 用于保存或交给视频合成节点。`trimmed_latent` 仅在输入了 `latent` 时才有内容。
+### 4. `MiniMax H3 Clip Bin Tree Picker (Lineage Graph)`
 
-### 4. `MiniMax H3 Clip Bin Saver (Media Pool)`
+v2.0 核心 2D Canvas 故事板工作台（兼容卡片流 `Deck` 视图）：
 
-将一段生成结果归档到项目素材箱，供之后视觉化挑选和接力。
+- **左侧控制栏**：
+  - **项目切换器**：一键切换或新建项目库，实时显示镜头总数。
+  - **续写模式**：`⚡ 自动续写`（空库自动首段，有素材自动接力最新）、`✦ 全新首段`（无历史上下文开辟新支线）、`⛓ 严格接力`（必须从选中镜头接力）。
+  - **视图与筛选**：切换 `关系树 / 卡片流`、按标签/提示词实时搜索、星级筛选、`仅看当前主线` 过滤。
+  - **导出卡片与「🎬 仅导出」**：实时展示当前选中主线/区间的镜头数与预估时长；点击 **「🎬 仅导出」** 会自动隔离提交下游 `Clip Bin Lineage Decode` 导出子图，**绝不触发采样器**。
+- **右侧 2D Canvas 故事板画布**：
+  - **丝滑交互**：支持 iOS 级阻尼惯性拖拽、边缘回弹、隐藏泳道磁吸、以悬停卡片为锚点的平滑缩放，大图自动浮现左下角小地图。
+  - **树结构稳定不跳动**：按时间序固定排布，点击任意叶子节点不会打乱位置，并通过蓝色高亮路径 + 支线光波脉冲 + 顶部微提示确认选中；悬停任意分支即时预览其祖先主线。
+  - **原地静音预览与详情弹窗**：鼠标悬停卡片直接静音播放视频；点击卡片底部 `详情` 或双击卡片打开带声音播放、星级评分、完整提示词与血缘信息的详情弹窗；点击 `起点` 可自定义区间导出起点。
+  - **快捷键**：画布聚焦时支持 `← / → / ↑ / ↓` 在父子与兄弟镜头间切换，`Space / Enter` 打开详情，`F` 居中聚焦当前镜头。
+- **输出端口**：`latent`、`tail_frame`、`first_frame`、`prompt`、`clip_id`、`lineage`（接 `Clip Bin Lineage Decode`）、`clip_context`（接 `Context AV VAE Decode` 与 `Clip Bin Saver`）。
 
-- 必填：`latent`、`project_name`、`shot_tag`、`rating`。
-- `shot_tag` 是自由文本标签，例如“雨夜登场”或“Take 2”；保留 `Auto (自动编号)` 会生成 `Shot 1`、`Shot 2` 等自动编号。
-- 建议连接 `images` 和可选的 `audio`，让素材箱生成首尾预览卡片并可自动编码封装视频。
-- `video_file_name`：连接合成保存节点（如 `VHS_VideoCombine`）的 Filenames 输出，系统会自动将实际生成的 MP4 视频复制归档到该镜头的素材包中。
-- `save_video`：默认为 `True`。开启后若传入了视频文件名则自动归档，若未传入但输入了 `images`，将自动编码生成 `video.mp4`，让素材包成为真正独立、包含潜空间和成品视听的自包含媒体池。
-- 可选连接 `prompt`、`parent_clip_id`，记录提示词与多分支承接血缘。
+### 5. `MiniMax H3 Clip Bin Saver (PrefixStream)`
 
-要让下一段正常续写，请保存采样器输出的**完整**联合 AV latent；预览图则可以使用裁切后的 `trimmed_images`。
+极简 5 端口归档节点：
 
-### 5. `MiniMax H3 Clip Bin Picker (Gallery Loader)`
+- 仅需连接 `latent`（采样器完整 AV Latent）、`clip_context`（来自 Picker，自动同步项目名与父镜头 ID）、`images`（预览画面）、`video_file_name`（来自 `VHS_VideoCombine`，自动复制成品 MP4）和 `prompt`。
+- 若未连接 `clip_context`，节点底部会自动显示独立项目切换栏。
 
-以画廊方式浏览和载入素材箱中的片段，支持全动态视听交互。
+### 6. `MiniMax H3 Clip Bin Lineage Decode`
 
-- `project_name`：选择项目素材箱。
-- `mode`：`Auto` 在素材箱为空时作为首段生成；有素材时自动接力。`Force Initial` 强制开始新首段；`Strict Chaining` 在没有可用来源时直接报错。
-- `filter_rating`：按星级过滤候选镜头。
-- `clip_selection`：使用 `latest` 自动选择最新片段，或填写 `clip_id` / `shot_tag` 来选择指定历史镜头。
-- **全新动态视听交互**：
-  - **悬停动效预览（Hover-to-Play）**：鼠标移入带有视频的卡片，自动静音循环播放动态预览，移出自动还原；
-  - **全功能声画视听弹窗（Modal Player）**：点击卡片角标 `▶ MP4` 或画面中央播放按钮（亦可双击卡片），弹出视听播放弹窗，支持声音控制、时间轨拖拽、查看完整提示词与镜头参数，并可一键「设为当前接力源」；
-- 输出 `latent` 接 Continuation Applier 的 `context_latent`；`tail_frame`、`first_frame` 和 `prompt` 可作为下一段的参考或提示词素材；`clip_id` 接下一次 Clip Bin Saver 的 `parent_clip_id`。
+一键无缝导出整条故事线、自定义区间或单段：
 
-### 6. 其他辅助节点
+- 仅需连接 `video_vae`、`audio_vae` 和来自 `Clip Bin Tree Picker` 的 `lineage`。
+- **整链 / 区间导出**：在 AV Latent 空间自动识别并去除每段重叠，执行单次连续视频解码 + BigVGAN 分块 Halo 音频解码，输出无接缝的 `images`、`audio`、`total_frames` 与 `decode_report`。
+- **单段导出**：当仅选中单段或自定义起点等于终点时，自动携带前后相邻片段作为上下文 Halo 合并解码后再精准裁切，同样避免边界劣化。
 
-| 节点 | 用途 |
-| :--- | :--- |
-| `MiniMax H3 Cache Telemetry Monitor` | 读取 `session` 并输出当前模式、片段序号和实际保护帧数。 |
-| `MiniMax H3 Save AV Latent (Standalone)` | 将完整 H3 联合 AV latent 保存为 safetensors。 |
-| `MiniMax H3 Load AV Latent (Standalone)` | 从历史 safetensors 载入联合 AV latent。 |
-| `MiniMax H3 Safe VAE Decode (Video)` | 在首段模式下可安全处理空的上文 latent。 |
-| `MiniMax H3 Safe VAE Decode (Audio)` | 在首段模式下可安全处理空的上文 latent。 |
+### 7. `MiniMax Video Chunk Slicer` & `MiniMax Video Patch Reassembler`
+
+用于长视频（>15 秒至数分钟）的零显存流式切片重绘与无缝回填：
+
+- **`MiniMax Video Chunk Slicer`**：按需懒加载切片，输出 `chunk_images`、`chunk_audio`、`slice_context`、`video_info`、`timeline_preview`，并提供四组跨片段参考输出：
+  - `prev_last_frame` / `prev_ref_frames`：智能优先取上段已编辑成果，未编辑时回退原片；
+  - `prev_edited_last_frame` / `prev_edited_ref_frames`：严格取上段大模型处理后的成果尾帧/序列，适合 I2V 与风格连续接力；
+  - `prev_orig_last_frame` / `prev_orig_ref_frames`：严格取原视频上段尾帧/序列，适合 ControlNet/姿态/光流参考。
+- **`MiniMax Video Patch Reassembler`**：按 `slice_context` 将编辑后的切片画面与音频按接缝融合帧平滑回填为完整长片。
+
+### 8. 兼容与辅助节点
+
+以下节点继续保留以兼容旧版工作流与独立调试：
+- `MiniMax H3 Trim Prefix`：像素/波形/Latent 前缀裁切（v2.0 推荐优先使用 `Context AV VAE Decode`）。
+- `MiniMax H3 Long Video Stitcher` / `MiniMax H3 Disk Video Stream`：像素/磁盘域长视频拼接（v2.0 推荐优先使用 `Clip Bin Lineage Decode`）。
+- `MiniMax H3 Cache Telemetry Monitor`：查看会话模式、步数与实际保护帧数。
+- `MiniMax H3 Save AV Latent` / `Load AV Latent` / `Safe VAE Decode (Video / Audio)`。
 
 ---
 
 ## 四、推荐工作流
 
-### 首段生成
+推荐直接拖入内置示例：
+- **完整续写 + 一键导出**：[`examples/MiniMaxH3_PrefixStream_v1.0.json`](../examples/MiniMaxH3_PrefixStream_v1.0.json)
+- **轻量独立导出（无需加载 DiT）**：[`examples/MiniMaxH3_LatentChain_ContinuousDecode.json`](../examples/MiniMaxH3_LatentChain_ContinuousDecode.json)
+- **长视频切片与自动缝合**：[`examples/MiniMaxH3_LongVideo_Slicer_Reassembler_Template.json`](../examples/MiniMaxH3_LongVideo_Slicer_Reassembler_Template.json)
 
-1. 保持原有 MiniMax H3 模型、提示词、目标 latent、采样和解码节点。
-2. 将 `Continuation Config` 设为 `Native Masked AV (Recommended)` 和 `39`。
-3. `Continuation Applier` 的 `context_latent` 留空；将原生目标 latent 接到 `target_latent`，再将 `masked_latent` 接采样器。
-4. 采样完成后解码完整画面与音频；将它们以及 `session` 接到 `Trim Prefix`。首段没有重叠，裁切节点会保持内容不变。
-5. 将采样器完整 latent 与裁切后的预览画面接到 `Clip Bin Saver`，保存第一段。
+### 日常创作步骤
 
-### 续写下一段或创建分支
-
-1. 在 `Clip Bin Picker` 中选择项目、评分筛选和要接力的镜头；使用 `latest` 可自动选择最新片段。
-2. 将 Picker 的 `latent` 接到 Applier 的 `context_latent`，将 `clip_id` 接到 Saver 的 `parent_clip_id`。
-3. 继续使用原生 H3 工作流产生新的 `target_latent`，并连接到 Applier 的 `target_latent`。
-4. 采样后按首段相同方式解码，再使用 Trim Prefix 依照 `session` 自动裁掉重叠开头。
-5. 归档新片段。之后可从任意历史片段再次接力，因此可以形成分支，而非只能线性续写。
-
-最终视频的合成可使用你现有的 ComfyUI 视频合成节点或剪辑软件；本插件负责为每一段输出已裁掉重叠开头且音画同步的内容。
+1. **生成首段**：在 `Clip Bin Tree Picker` 选择或新建项目（空库时 `⚡ 自动续写` 自动作为首段），直接运行生成；`Context AV VAE Decode` 解码预览，`Clip Bin Saver` 自动归档 `Shot 1`。
+2. **连续续写 / 创建分支**：保持 `⚡ 自动续写` 可一直沿最新镜头续写；点击树谱中任意历史卡片即可从该镜头分叉创作新支线。
+3. **一键导出整片或区间**：在树谱中选中目标终点（如需部分导出，悬停起点卡片点击 `起点`），直接点击左侧栏 **「🎬 仅导出」**，即可只运行 `Clip Bin Lineage Decode` 导出完整无损 MP4，无需等待采样器。
 
 ---
 
 ## 五、常见问题
 
-### 为什么配置节点只有两个选项？
-
-这是有意简化的界面。创作者只需决定续写方案与可见视频上下文长度；缓存 dtype、设备、锚帧等旧版实现细节不再暴露。
-
-### 为什么 `shot_tag` 是文本输入框？
-
-它是镜头的自由标签，供素材箱检索与分镜备注使用，而不是固定编号。无需手填时，保留 `Auto (自动编号)` 即可。
+### 点击「🎬 仅导出」会触发采样器吗？
+不会。点击「🎬 仅导出」时，前端会自动临时屏蔽采样分支，仅将 `Tree Picker → Clip Bin Lineage Decode → 导出节点`（及所需 VAE）提交到队列，并在提交后立即恢复原画布状态。
 
 ### 为什么 Native Masked AV 报缺少支持？
+请更新 ComfyUI 至包含 MiniMax H3 AV-mask 支持的版本（已兼容 ComfyUI 0.48.0+），完全重启后端并按 `Ctrl + F5` 刷新浏览器。
 
-请更新 ComfyUI 至包含 MiniMax H3 AV-mask 支持的版本，完全重启后端并按 `Ctrl + F5` 刷新浏览器。短源片段或短目标片段则会自动使用 `Safe Native`。
+### 为什么不需要分别连接视频和音频 Latent？
+MiniMax H3 在 ComfyUI 中使用联合 AV `LATENT`（NestedTensor）封装视频和音频。本插件所有核心节点均在内部自动拆分、对齐并重新封装。
 
-### 为什么不需要分别连接视频和音频 latent？
-
-MiniMax H3 在 ComfyUI 中使用联合 AV `LATENT` 封装视频和音频。续写应用节点会在内部拆分、处理并重新封装；用户只需连接一个 latent 端口。
-
-### 如何减少显存占用？
-
-从 `39` 帧上下文开始，按需要降低分辨率、目标时长或采样步数，并避免同时加载不使用的模型。
+### 更新插件后界面没有变化怎么办？
+重启 ComfyUI 后，在浏览器中按 `Ctrl + F5` 强制刷新前端缓存。
 
 ---
 
-## 六、致谢与参考项目
+## 六、致谢与参考
 
-1. **[ComfyUI-H3-Motion-Context](https://github.com/NikoDemon80/ComfyUI-H3-Motion-Context)** by **[@NikoDemon80](https://github.com/NikoDemon80)**
-   - 感谢其在 MiniMax H3 关键帧锚定、VAE 时空相位网格对齐、音视频开头裁切及时间缩放方面的探索与启发。
-2. **[Herrgotts-H3-Infinite-Continuation-Suite](https://github.com/HerrgottMargott/Herrgotts-H3-Infinite-Continuation-Suite)** by **[@HerrgottMargott](https://github.com/HerrgottMargott)**
-   - 感谢其在 Native Masked AV、精确音视频上下文边界和独立音频保护方面提供的思路。
-
-
-### 7. `MiniMax Video Chunk Slicer` (长视频智能切片工作台)
-
-专门用于长视频（>15秒，甚至数分钟长片）的分段重绘、修图与接力编辑。具备 **按需懒加载流式切片**（零显存/内存爆炸），并提供 **跨片段画面连续性参考输出**：
-
-| 输出端口 | 类型 | 用途说明 |
-| :--- | :--- | :--- |
-| `chunk_images` | `IMAGE` | 当前切片的待编辑画面序列（形状 `[B, H, W, 3]`）。 |
-| `chunk_audio` | `AUDIO` | 与当前切片严格样本级时间对齐的音频波形。 |
-| `slice_context` | `SLICE_CONTEXT` | 传递给下游 `MiniMaxVideoPatchReassembler` 的时序缝合上下文。 |
-| `video_info` | `VHS_VIDEOINFO` | 与 VideoHelperSuite 兼容的视频规格字典。 |
-| `timeline_preview` | `IMAGE` | 可直接接 `PreviewImage` 的时间轴进度条卡片。 |
-| `prev_last_frame` | `IMAGE` | **[智能参考] 上一片段最后一帧**：单帧图像 `[1, H, W, 3]`。自动优先获取上一段已编辑成果，未编辑时平滑回退原片（保持旧工作流 100% 兼容）。 |
-| `prev_ref_frames` | `IMAGE` | **[智能参考] 上一片段尾部多帧序列**：多帧序列 `[N, H, W, 3]`。用于动作延续或上下文前缀约束。 |
-| `prev_edited_last_frame` | `IMAGE` | **[全新] 上个片段成果的最后一帧（大模型处理后）**：严格提取上一片段**经过大模型处理生成**后的成品最后一帧！专门用于下游图生视频（I2V）或风格迁移首帧参考，确保人物服饰与画风接力完全连贯！首段或尚未回填时支持平稳优雅回退。 |
-| `prev_orig_last_frame` | `IMAGE` | **[全新] 上个片段原视频的最后一帧（原始未处理）**：严格提取未经任何模型修改的**原视频上一段尾帧**！专门用于 ControlNet、骨骼姿态、光流匹配或原始动作参考。 |
-| `prev_edited_ref_frames` | `IMAGE` | **[全新] 上个片段成果尾部多帧序列（大模型处理后）**：多帧序列 `[N, H, W, 3]`。大模型编辑后的多帧视频接力参考。 |
-| `prev_orig_ref_frames` | `IMAGE` | **[全新] 上个片段原视频尾部多帧序列（原始未处理）**：多帧序列 `[N, H, W, 3]`。原视频的多帧动作与背景序列。 |
-
-**核心参数与可选输入：**
-- `optional_prev_chunk_result`（可选输入）：若用户在 ComfyUI 中通过外部缓存或独立节点获得了上一个片段的生成成果，可以直接接驳此端口，切片器将直接优先提取该输入的尾帧作为成果参考。
-- `optional_first_frame_ref`（可选输入）：若需要在首段指定外部自定义首帧（如特定的立绘图或参考原画），可连接此端口。
-- `prev_ref_frames_count`：输出多帧参考序列时的帧数（默认 `16`）。
-- `first_chunk_ref_mode`：首段没有前序片段时的回退策略：
-  - `Current Chunk First Frame (当前片段首帧)`（推荐）：自动取当前片段首帧，确保首段也能平滑执行图生视频链路而无需手动切换分支。
-  - `Black / Zero Frame (全黑空帧)`：输出全黑静止帧。
-
----
-
-## 磁盘分段长视频（低内存）
-
-新增 `MiniMax H3 Disk Video Stream` 节点，依赖 PATH 中的 FFmpeg。
-
-1. 将当前片段解码后的 `images`、`audio` 接入该节点；可连接 `session` 自动裁切重叠前缀。如果输入已经过 Trim Prefix，请不连接 session，并保持 trim_frames=0，避免二次裁切。
-2. 同一作品保持相同的 `project_name` 和 `stream_name`。每次节点执行都会追加当前片段，首段和续写都只需传入当前片段，不需要累计 IMAGE。
-3. 生成期间保持 `export=False`。结束后使用同名节点，断开 images/audio，将 export=True，合成最终 MP4；该方式只导出，不重复追加末段。
-4. 输出包括 manifest_path（片段清单）、video_path（导出成功后有值）、total_frames。文件位于 output/minimax_h3_bins/<项目>/.streams/<流名称>/。
-5. 新作品使用新的 stream_name。相同名称会继续已有片段；重复排队相同画面也会追加一份。
-
-该节点采用硬切拼接，不提供跨片段亮度匹配或交叉淡化。需要这些效果时使用原 Long Video Stitcher；原节点输出完整 IMAGE，因此内存占用仍随总时长增长。磁盘模式仅保留当前解码片段，编码转换每批最多 8 帧，中间音频使用 PCM，导出时统一编码 AAC。所有片段必须保持相同帧率、偶数分辨率、采样率及声道数，且音频必须始终存在或始终省略。
-
-## 错误处理与存储约束
-
-- 音频拼接要求前后采样率及声道数一致，出现不一致时明确报错；请先通过上游节点转换。
-- Safe VAE Decode 对未连接的首段上下文仍返回空值；实际解码失败会停止并显示错误，不再伪装成空输出。
-- 素材目录不接受路径型 clip_id 或符号链接目录。索引采用同一 ComfyUI 进程内的项目级锁和原子替换；不要让多个 ComfyUI 进程同时写同一项目。
-- 更新后重启 ComfyUI，并在浏览器执行 Ctrl+F5 加载新版素材箱脚本。
+- **[@FrancescoSaverioZuppichini](https://github.com/FrancescoSaverioZuppichini)** — [Issue #3](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/issues/3) 深入指出分段 VAE 接缝问题并提出多窗口 Latent 组合连续解码的核心思路。
+- **[ComfyUI-H3-Motion-Context](https://github.com/NikoDemon80/ComfyUI-H3-Motion-Context)** — H3 时空周期网格对齐与 5/3 音画比例参考。
+- **[Herrgotts-H3-Infinite-Continuation-Suite](https://github.com/HerrgottMargott/Herrgotts-H3-Infinite-Continuation-Suite)** — Native Masked AV 双流遮罩思路参考。
+- **[sfumato-ai/tela](https://github.com/sfumato-ai/tela)** — 多窗口连续解码与 BigVGAN 分块 Halo 音频解码参考。

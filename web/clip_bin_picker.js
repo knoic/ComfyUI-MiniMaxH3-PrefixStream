@@ -19,6 +19,249 @@ function escapeHTML(value) {
     })[char]);
 }
 
+const I18N = {
+    zh: {
+        projectBarTitle: "📁 项目库",
+        switchProjectTitle: "切换到项目库: {name}",
+        newProjectPlaceholder: "新项目名...",
+        createAndSwitch: "创建并切换",
+        newProjectBtn: "+ 新建",
+        newProjectTitle: "新建项目库",
+        projTriggerTitle: "点击切换或新建项目库",
+        projCount: "{count} 镜头",
+        projLibrary: "项目库",
+        sectionMode: "续写模式",
+        modeAutoLabel: "自动续写",
+        modeInitialLabel: "全新首段",
+        modeStrictLabel: "严格接力",
+        modeAutoTitle: "空库时新建首段，有素材时自动接力最新镜头",
+        modeInitialTitle: "无历史上下文，全新生成一段首镜",
+        modeStrictTitle: "必须从当前选中镜头接力，无素材时报错",
+        sectionViewFilter: "视图与筛选",
+        viewTree: "关系树",
+        viewTreeTitle: "分支血缘故事板视图",
+        viewDeck: "卡片流",
+        viewDeckTitle: "横向卡片流视图",
+        searchPlaceholder: "搜索标签 / 提示词...",
+        ratingAll: "全部",
+        ratingOnlyTitle: "仅显示 {value}",
+        focusMainline: "仅看当前主线",
+        focusMainlineTitle: "仅展示当前选中镜头的血缘主线，隐藏无关分支",
+        advPathPlaceholder: "外部 Clip 目录路径...",
+        btnRefresh: "刷新",
+        btnRefreshTitle: "刷新素材库",
+        btnRescan: "索引",
+        btnRescanBusy: "扫描…",
+        btnRescanTitle: "重新扫描磁盘并重建当前项目索引",
+        btnPath: "路径",
+        btnPathTitle: "展开或收起外部物理路径覆盖",
+        hudFocus: "🎯 聚焦",
+        hudFocusTitle: "居中聚焦到当前选中镜头",
+        hudFit: "⛶ 全览",
+        hudFitTitle: "缩放适配以完整查看整棵树",
+        hudZoomOutTitle: "缩小",
+        hudZoomResetTitle: "重置为 100% 缩放",
+        hudZoomInTitle: "放大",
+        canvasBtnDetail: "详情",
+        canvasBtnStart: "起点",
+        canvasBtnStartPinned: "⚑ 起点",
+        canvasActiveBadge: "当前",
+        toastRestoreFullChain: "已恢复全链导出",
+        toastSetExportStart: "已设导出起点 · {tag}",
+        toastDeleted: "已删除 · {tag}",
+        toastRated: "{tag} 已评为 {star}★",
+        toastSelected: "已选中 · {tag}",
+        shotFallback: "镜头",
+        confirmDeleteClip: "确定彻底删除镜头 \"{tag}\" 及其媒体文件吗？\n此操作无法撤销。",
+        selectedClipPrefix: "选中镜头",
+        clearStartBtn: "↺ 恢复全链",
+        clearStartTitle: "清除自定义导出起点，恢复从根镜头到终点的完整主线",
+        exportOnlyBtn: "🎬 仅导出",
+        exportOnlySingle: "🎬 仅导出 (单段)",
+        exportOnlyMulti: "🎬 仅导出 ({count}段)",
+        exportOnlyTitleDefault: "仅运行下游「Clip Bin Lineage Decode」导出当前所选主线/区间，绝对不触发采样器",
+        exportOnlyTitleActive: "仅运行下游「Clip Bin Lineage Decode」导出当前{mode} ({count}段 · ~{sec}s)，绝对不触发采样器",
+        exportOnlyTitleInitial: "当前处于「全新首段」模式，请先切换为已有镜头后再导出",
+        exportOnlyTitleEmpty: "当前项目暂无可导出的镜头",
+        exportSubmitting: "⏳ 提交中...",
+        exportQueued: "✅ 已入队",
+        exportNoDecoder: "⚠ 未连导出节点",
+        exportNoDecoderTitle: "请先将本节点的 lineage 端口连接到「Clip Bin Lineage Decode」节点",
+        exportNoGraphTitle: "当前画布不可用，无法提交导出",
+        exportFailed: "❌ 导出失败",
+        lineageModeSingle: "单段(含Halo)",
+        lineageModeRange: "区间",
+        lineageModeFull: "全链",
+        lineageStats: "({count}段 · ~{sec}s)",
+        initialSelectionLabel: "✨ 全新首段 (无历史上下文)",
+        starTitle: "评级: {star} 星 (点击修改)",
+        modalCloseTitle: "关闭 (Esc)",
+        modalMetaTitle: "镜头属性看板",
+        modalProjectLabel: "归属项目:",
+        modalSpecsLabel: "规格参数:",
+        modalSpecsValue: "{frames} 帧 | {sec} 秒 ({fps} fps)",
+        modalCreatedLabel: "生成时间:",
+        modalUnknown: "未知",
+        modalRatingLabel: "品质评级:",
+        modalParentLabel: "父镜头血缘:",
+        modalPromptLabel: "正向描述词 (Prompt):",
+        modalSelectBtn: "🎯 设为当前接力源",
+        modalCloseBtn: "关闭",
+        modalDeleteBtn: "🗑️ 删除镜头",
+        errBackendOffline: "未连接到后台服务或素材库为空 (HTTP {status})",
+        deckActiveBadge: "当前接力源",
+        deckAutoTitle: "✨ Auto / 自动最新",
+        deckAutoMetrics: "首段开辟 / 持续自动",
+        deckAutoLineage: "智能递推 | 零手动配置",
+        deckInitialTitle: "✨ 全新首段",
+        deckInitialLineage: "无历史上下文（Auto 模式）",
+        deckEmpty: "素材库暂无片段，执行生成后将自动收入...",
+        deckPlayBadgeTitle: "点击全屏视听播放",
+        deckPlayTitle: "视听播放",
+        deckDeleteTitle: "删除该镜头及磁盘文件",
+        deckFramesUnit: "{frames}帧",
+        deckDerivedFrom: "↳ 衍生自: {id}",
+        deckParentTitle: "父镜头: {id}",
+        treeEmpty: "当前项目暂无镜头，执行一次生成后会自动呈现故事板血缘树",
+    },
+    en: {
+        projectBarTitle: "📁 Project",
+        switchProjectTitle: "Switch to project: {name}",
+        newProjectPlaceholder: "New project name...",
+        createAndSwitch: "Create & switch",
+        newProjectBtn: "+ New",
+        newProjectTitle: "Create new project",
+        projTriggerTitle: "Click to switch or create project",
+        projCount: "{count} clips",
+        projLibrary: "Projects",
+        sectionMode: "Continuation",
+        modeAutoLabel: "Auto Continue",
+        modeInitialLabel: "Fresh Initial",
+        modeStrictLabel: "Strict Chain",
+        modeAutoTitle: "Start fresh when empty, or auto-continue from the latest clip",
+        modeInitialTitle: "Generate a brand-new initial clip with zero prior context",
+        modeStrictTitle: "Require continuation from the selected/latest clip (errors if empty)",
+        sectionViewFilter: "View & Filter",
+        viewTree: "Tree",
+        viewTreeTitle: "Branch lineage storyboard tree view",
+        viewDeck: "Deck",
+        viewDeckTitle: "Horizontal card deck view",
+        searchPlaceholder: "Search tag / prompt...",
+        ratingAll: "All",
+        ratingOnlyTitle: "Show only {value}",
+        focusMainline: "Mainline Only",
+        focusMainlineTitle: "Show only the active lineage path and hide unrelated branches",
+        advPathPlaceholder: "External clip folder path...",
+        btnRefresh: "Refresh",
+        btnRefreshTitle: "Refresh clip bin",
+        btnRescan: "Rescan",
+        btnRescanBusy: "Scan…",
+        btnRescanTitle: "Rescan disk and rebuild current project index",
+        btnPath: "Path",
+        btnPathTitle: "Toggle external physical path override",
+        hudFocus: "🎯 Focus",
+        hudFocusTitle: "Center on the active clip",
+        hudFit: "⛶ Fit",
+        hudFitTitle: "Zoom to fit the entire tree",
+        hudZoomOutTitle: "Zoom out",
+        hudZoomResetTitle: "Reset zoom to 100%",
+        hudZoomInTitle: "Zoom in",
+        canvasBtnDetail: "Info",
+        canvasBtnStart: "Start",
+        canvasBtnStartPinned: "⚑ Start",
+        canvasActiveBadge: "Active",
+        toastRestoreFullChain: "Restored full-chain export",
+        toastSetExportStart: "Export start · {tag}",
+        toastDeleted: "Deleted · {tag}",
+        toastRated: "{tag} rated {star}★",
+        toastSelected: "Selected · {tag}",
+        shotFallback: "Shot",
+        confirmDeleteClip: "Permanently delete clip \"{tag}\" and its media files?\nThis action cannot be undone.",
+        selectedClipPrefix: "Selected",
+        clearStartBtn: "↺ Full Chain",
+        clearStartTitle: "Clear custom export start and restore full lineage from root",
+        exportOnlyBtn: "🎬 Export Only",
+        exportOnlySingle: "🎬 Export Only (1 clip)",
+        exportOnlyMulti: "🎬 Export Only ({count} clips)",
+        exportOnlyTitleDefault: "Run downstream Clip Bin Lineage Decode only — never triggers the sampler",
+        exportOnlyTitleActive: "Run downstream Clip Bin Lineage Decode for {mode} ({count} clips · ~{sec}s) without triggering the sampler",
+        exportOnlyTitleInitial: "Fresh Initial mode active — select an existing clip before exporting",
+        exportOnlyTitleEmpty: "No clips available to export in this project",
+        exportSubmitting: "⏳ Queueing...",
+        exportQueued: "✅ Queued",
+        exportNoDecoder: "⚠ No Decoder",
+        exportNoDecoderTitle: "Connect this node's lineage output to Clip Bin Lineage Decode first",
+        exportNoGraphTitle: "Canvas graph unavailable for export",
+        exportFailed: "❌ Failed",
+        lineageModeSingle: "Single (Halo)",
+        lineageModeRange: "Range",
+        lineageModeFull: "Full",
+        lineageStats: "({count} clips · ~{sec}s)",
+        initialSelectionLabel: "✨ Fresh Initial (No Prior Context)",
+        starTitle: "Rating: {star} stars (click to update)",
+        modalCloseTitle: "Close (Esc)",
+        modalMetaTitle: "Clip Details",
+        modalProjectLabel: "Project:",
+        modalSpecsLabel: "Specs:",
+        modalSpecsValue: "{frames} frames | {sec}s ({fps} fps)",
+        modalCreatedLabel: "Created:",
+        modalUnknown: "Unknown",
+        modalRatingLabel: "Rating:",
+        modalParentLabel: "Parent Clip:",
+        modalPromptLabel: "Prompt:",
+        modalSelectBtn: "🎯 Set as Active Source",
+        modalCloseBtn: "Close",
+        modalDeleteBtn: "🗑️ Delete Clip",
+        errBackendOffline: "Backend unavailable or clip bin empty (HTTP {status})",
+        deckActiveBadge: "Active Source",
+        deckAutoTitle: "✨ Auto / Latest",
+        deckAutoMetrics: "Initial / Auto-Continue",
+        deckAutoLineage: "Smart Chaining | Zero Setup",
+        deckInitialTitle: "✨ Fresh Initial",
+        deckInitialLineage: "No prior context (Auto mode)",
+        deckEmpty: "No clips yet — run a generation to populate this project...",
+        deckPlayBadgeTitle: "Open fullscreen A/V preview",
+        deckPlayTitle: "Play A/V preview",
+        deckDeleteTitle: "Delete clip and disk files",
+        deckFramesUnit: "{frames}f",
+        deckDerivedFrom: "↳ Parent: {id}",
+        deckParentTitle: "Parent clip: {id}",
+        treeEmpty: "No clips in this project yet — run a generation to build the storyboard tree",
+    },
+};
+
+function getComfyLocale() {
+    let raw = null;
+    try {
+        raw = app?.extensionManager?.setting?.get?.("Comfy.Locale");
+    } catch (_) {}
+    if (!raw) {
+        try {
+            raw = app?.ui?.settings?.getSettingValue?.("Comfy.Locale");
+        } catch (_) {}
+    }
+    if (!raw && typeof document !== "undefined") {
+        raw = document.documentElement?.lang;
+    }
+    if (!raw && typeof navigator !== "undefined") {
+        raw = navigator.language;
+    }
+    return String(raw || "en").toLowerCase().startsWith("zh") ? "zh" : "en";
+}
+
+function t(key, vars = null) {
+    const lang = getComfyLocale();
+    let str = (I18N[lang] && I18N[lang][key] !== undefined)
+        ? I18N[lang][key]
+        : (I18N.en[key] ?? key);
+    if (vars && typeof vars === "object") {
+        for (const [k, v] of Object.entries(vars)) {
+            str = str.replaceAll(`{${k}}`, String(v ?? ""));
+        }
+    }
+    return str;
+}
+
 async function runLineageExportOnly(sourceNode) {
     const graph = sourceNode?.graph || app?.graph;
     if (!graph || !Array.isArray(graph._nodes)) {
@@ -267,7 +510,7 @@ function createVisualProjectBar({ getCurrent, onSelect }) {
         map.forEach((count, pName) => {
             const pill = document.createElement("button");
             pill.className = "minimax-project-pill" + (pName === current ? " active" : "");
-            pill.title = `切换到项目库: ${pName}`;
+            pill.title = t("switchProjectTitle", { name: pName });
             const label = document.createElement("span");
             label.className = "minimax-project-pill-name";
             label.textContent = pName;
@@ -292,11 +535,11 @@ function createVisualProjectBar({ getCurrent, onSelect }) {
             const input = document.createElement("input");
             input.type = "text";
             input.className = "minimax-project-input";
-            input.placeholder = "新项目名...";
+            input.placeholder = t("newProjectPlaceholder");
             const okBtn = document.createElement("button");
             okBtn.className = "minimax-project-create-btn";
             okBtn.textContent = "✓";
-            okBtn.title = "创建并切换";
+            okBtn.title = t("createAndSwitch");
             const submit = () => {
                 const val = String(input.value || "").trim();
                 creating = false;
@@ -316,8 +559,8 @@ function createVisualProjectBar({ getCurrent, onSelect }) {
         } else {
             const addBtn = document.createElement("button");
             addBtn.className = "minimax-project-add-pill";
-            addBtn.textContent = "+ 新建";
-            addBtn.title = "新建项目库";
+            addBtn.textContent = t("newProjectBtn");
+            addBtn.title = t("newProjectTitle");
             addBtn.onclick = (e) => {
                 e?.stopPropagation?.();
                 creating = true;
@@ -339,7 +582,7 @@ function setupCompactProjectBarWidget(node, widgetName) {
     wrap.className = "minimax-compact-project-wrap";
     const title = document.createElement("span");
     title.className = "minimax-compact-project-label";
-    title.textContent = "📁 项目库";
+    title.textContent = t("projectBarTitle");
     wrap.appendChild(title);
 
     const projectBar = createVisualProjectBar({
@@ -365,6 +608,7 @@ function setupCompactProjectBarWidget(node, widgetName) {
     async function refreshProjects() {
         if (disposed) return;
         hideNativeWidget(projectWidget);
+        title.textContent = t("projectBarTitle");
         syncLinkedVisibility();
         if (isContextLinked()) return;
         const cur = projectWidget.value || "Default_Project";
@@ -451,7 +695,7 @@ function setupClipBinPickerWidget(node) {
 
     const projTriggerBtn = document.createElement("button");
     projTriggerBtn.className = "minimax-proj-trigger";
-    projTriggerBtn.title = "点击切换或新建项目库";
+    projTriggerBtn.title = t("projTriggerTitle");
     const projMetaCol = document.createElement("div");
     projMetaCol.className = "minimax-proj-trigger-meta";
     const projNameSpan = document.createElement("span");
@@ -459,7 +703,7 @@ function setupClipBinPickerWidget(node) {
     projNameSpan.textContent = projectWidget?.value || "Default_Project";
     const projCountSpan = document.createElement("span");
     projCountSpan.className = "minimax-proj-trigger-count";
-    projCountSpan.textContent = "0 镜头";
+    projCountSpan.textContent = t("projCount", { count: 0 });
     projMetaCol.appendChild(projNameSpan);
     projMetaCol.appendChild(projCountSpan);
     const projCaretSpan = document.createElement("span");
@@ -502,7 +746,7 @@ function setupClipBinPickerWidget(node) {
         const cur = projectWidget?.value || "Default_Project";
         projNameSpan.textContent = cur;
         const cnt = cachedProjectCounts.get(cur);
-        projCountSpan.textContent = cnt != null ? `${cnt} 镜头` : "项目库";
+        projCountSpan.textContent = cnt != null ? t("projCount", { count: cnt }) : t("projLibrary");
     }
 
     projTriggerBtn.onclick = (e) => {
@@ -521,24 +765,24 @@ function setupClipBinPickerWidget(node) {
     modeSection.className = "minimax-rail-section";
     const modeLabel = document.createElement("div");
     modeLabel.className = "minimax-rail-label";
-    modeLabel.textContent = "续写模式";
+    modeLabel.textContent = t("sectionMode");
     modeSection.appendChild(modeLabel);
 
     const modeGroup = document.createElement("div");
     modeGroup.className = "minimax-rail-mode-list";
     const modeButtons = [];
     const RAIL_MODE_META = {
-        auto: { icon: "⚡", label: "自动续写" },
-        initial: { icon: "✦", label: "全新首段" },
-        strict: { icon: "⛓", label: "严格接力" },
+        auto: { icon: "⚡", labelKey: "modeAutoLabel", titleKey: "modeAutoTitle" },
+        initial: { icon: "✦", labelKey: "modeInitialLabel", titleKey: "modeInitialTitle" },
+        strict: { icon: "⛓", labelKey: "modeStrictLabel", titleKey: "modeStrictTitle" },
     };
     MODE_OPTIONS.forEach(opt => {
-        const meta = RAIL_MODE_META[opt.key] || { icon: "•", label: opt.label };
+        const meta = RAIL_MODE_META[opt.key] || { icon: "•", labelKey: null, titleKey: null };
         const btn = document.createElement("button");
         btn.className = "minimax-seg-btn minimax-rail-mode-btn";
         if (btn.dataset) btn.dataset.modeKey = opt.key;
-        btn.innerText = `${meta.icon}  ${meta.label}`;
-        btn.title = opt.title;
+        btn.innerText = `${meta.icon}  ${meta.labelKey ? t(meta.labelKey) : opt.label}`;
+        btn.title = meta.titleKey ? t(meta.titleKey) : opt.title;
         btn.onclick = (e) => {
             e?.stopPropagation?.();
             if (modeWidget) {
@@ -557,7 +801,7 @@ function setupClipBinPickerWidget(node) {
             syncToolbarState();
             loadClips();
         };
-        modeButtons.push({ btn, opt });
+        modeButtons.push({ btn, opt, meta });
         modeGroup.appendChild(btn);
     });
     modeSection.appendChild(modeGroup);
@@ -568,19 +812,19 @@ function setupClipBinPickerWidget(node) {
     filterSection.className = "minimax-rail-section";
     const filterLabel = document.createElement("div");
     filterLabel.className = "minimax-rail-label";
-    filterLabel.textContent = "视图与筛选";
+    filterLabel.textContent = t("sectionViewFilter");
     filterSection.appendChild(filterLabel);
 
     const viewToggle = document.createElement("div");
     viewToggle.className = "minimax-rail-view-grid";
     const treeBtn = document.createElement("button");
     treeBtn.className = "minimax-view-btn" + (currentView === "tree" ? " active" : "");
-    treeBtn.innerText = "关系树";
-    treeBtn.title = "分支血缘故事板视图";
+    treeBtn.innerText = t("viewTree");
+    treeBtn.title = t("viewTreeTitle");
     const deckBtn = document.createElement("button");
     deckBtn.className = "minimax-view-btn" + (currentView === "deck" ? " active" : "");
-    deckBtn.innerText = "卡片流";
-    deckBtn.title = "横向卡片流视图";
+    deckBtn.innerText = t("viewDeck");
+    deckBtn.title = t("viewDeckTitle");
     viewToggle.appendChild(treeBtn);
     viewToggle.appendChild(deckBtn);
     filterSection.appendChild(viewToggle);
@@ -588,7 +832,7 @@ function setupClipBinPickerWidget(node) {
     const searchInput = document.createElement("input");
     searchInput.type = "text";
     searchInput.className = "minimax-search-input minimax-rail-search";
-    searchInput.placeholder = "搜索标签 / 提示词...";
+    searchInput.placeholder = t("searchPlaceholder");
     searchInput.addEventListener("input", () => {
         searchQuery = String(searchInput.value || "").trim().toLowerCase();
         syncToolbarState();
@@ -600,13 +844,13 @@ function setupClipBinPickerWidget(node) {
     const ratingGroup = document.createElement("div");
     ratingGroup.className = "minimax-rail-rating-grid";
     const ratingButtons = [];
-    const SHORT_RATING_LABELS = { all: "全部", "3": "3★", "4": "4★", "5": "5★" };
+    const getRatingShortLabel = (key) => (key === "all" ? t("ratingAll") : `${key}★`);
     RATING_OPTIONS.forEach(opt => {
         const btn = document.createElement("button");
         btn.className = "minimax-filter-chip";
         if (btn.dataset) btn.dataset.ratingKey = opt.key;
-        btn.innerText = SHORT_RATING_LABELS[opt.key] || opt.label;
-        btn.title = `仅显示 ${opt.value}`;
+        btn.innerText = getRatingShortLabel(opt.key);
+        btn.title = t("ratingOnlyTitle", { value: opt.value });
         btn.onclick = (e) => {
             e?.stopPropagation?.();
             if (ratingFilterWidget) {
@@ -623,8 +867,8 @@ function setupClipBinPickerWidget(node) {
 
     const focusPathBtn = document.createElement("button");
     focusPathBtn.className = "minimax-rail-toggle-btn";
-    focusPathBtn.innerText = "仅看当前主线";
-    focusPathBtn.title = "仅展示当前选中镜头的血缘主线，隐藏无关分支";
+    focusPathBtn.innerText = t("focusMainline");
+    focusPathBtn.title = t("focusMainlineTitle");
     focusPathBtn.style.display = currentView === "tree" ? "flex" : "none";
     focusPathBtn.onclick = (e) => {
         e?.stopPropagation?.();
@@ -652,7 +896,7 @@ function setupClipBinPickerWidget(node) {
     const advInput = document.createElement("input");
     advInput.type = "text";
     advInput.className = "minimax-adv-input";
-    advInput.placeholder = "外部 Clip 目录路径...";
+    advInput.placeholder = t("advPathPlaceholder");
     advInput.value = customPathWidget?.value || "";
     advInput.addEventListener("change", () => {
         if (customPathWidget) {
@@ -669,17 +913,17 @@ function setupClipBinPickerWidget(node) {
 
     const refreshBtn = document.createElement("button");
     refreshBtn.className = "minimax-util-btn";
-    refreshBtn.innerText = "刷新";
-    refreshBtn.title = "刷新素材库";
+    refreshBtn.innerText = t("btnRefresh");
+    refreshBtn.title = t("btnRefreshTitle");
 
     const rescanBtn = document.createElement("button");
     rescanBtn.className = "minimax-util-btn";
-    rescanBtn.innerText = "索引";
-    rescanBtn.title = "重新扫描磁盘并重建当前项目索引";
+    rescanBtn.innerText = t("btnRescan");
+    rescanBtn.title = t("btnRescanTitle");
     rescanBtn.onclick = async (e) => {
         e?.stopPropagation?.();
         rescanBtn.disabled = true;
-        rescanBtn.innerText = "扫描…";
+        rescanBtn.innerText = t("btnRescanBusy");
         try {
             await api.fetchApi("/minimax/clip_bin/rescan", {
                 method: "POST",
@@ -691,14 +935,14 @@ function setupClipBinPickerWidget(node) {
             console.error("[Clip Bin] Failed to rescan:", err);
         } finally {
             rescanBtn.disabled = false;
-            rescanBtn.innerText = "索引";
+            rescanBtn.innerText = t("btnRescan");
         }
     };
 
     const advBtn = document.createElement("button");
     advBtn.className = "minimax-util-btn" + (advancedOpen ? " active" : "");
-    advBtn.innerText = "路径";
-    advBtn.title = "展开或收起外部物理路径覆盖";
+    advBtn.innerText = t("btnPath");
+    advBtn.title = t("btnPathTitle");
     advBtn.onclick = (e) => {
         e?.stopPropagation?.();
         advancedOpen = !advancedOpen;
@@ -718,7 +962,52 @@ function setupClipBinPickerWidget(node) {
 
     container.appendChild(studioRail);
 
+    let hudControlsReady = false;
+    let footerControlsReady = false;
+
+    function applyLocaleTexts() {
+        projTriggerBtn.title = t("projTriggerTitle");
+        modeLabel.textContent = t("sectionMode");
+        modeButtons.forEach(({ btn, opt, meta }) => {
+            btn.innerText = `${meta.icon}  ${meta.labelKey ? t(meta.labelKey) : opt.label}`;
+            btn.title = meta.titleKey ? t(meta.titleKey) : opt.title;
+        });
+        filterLabel.textContent = t("sectionViewFilter");
+        treeBtn.innerText = t("viewTree");
+        treeBtn.title = t("viewTreeTitle");
+        deckBtn.innerText = t("viewDeck");
+        deckBtn.title = t("viewDeckTitle");
+        searchInput.placeholder = t("searchPlaceholder");
+        ratingButtons.forEach(({ btn, opt }) => {
+            btn.innerText = getRatingShortLabel(opt.key);
+            btn.title = t("ratingOnlyTitle", { value: opt.value });
+        });
+        focusPathBtn.innerText = t("focusMainline");
+        focusPathBtn.title = t("focusMainlineTitle");
+        advInput.placeholder = t("advPathPlaceholder");
+        refreshBtn.innerText = t("btnRefresh");
+        refreshBtn.title = t("btnRefreshTitle");
+        if (!rescanBtn.disabled) rescanBtn.innerText = t("btnRescan");
+        rescanBtn.title = t("btnRescanTitle");
+        advBtn.innerText = t("btnPath");
+        advBtn.title = t("btnPathTitle");
+        if (hudControlsReady) {
+            focusActiveHudBtn.innerText = t("hudFocus");
+            focusActiveHudBtn.title = t("hudFocusTitle");
+            fitAllHudBtn.innerText = t("hudFit");
+            fitAllHudBtn.title = t("hudFitTitle");
+            zoomOutBtn.title = t("hudZoomOutTitle");
+            zoomResetBtn.title = t("hudZoomResetTitle");
+            zoomInBtn.title = t("hudZoomInTitle");
+        }
+        if (footerControlsReady) {
+            clearStartBtn.innerText = t("clearStartBtn");
+            clearStartBtn.title = t("clearStartTitle");
+        }
+    }
+
     function syncToolbarState() {
+        applyLocaleTexts();
         const mVal = String(modeWidget?.value || "Auto");
         const sVal = String(selectionWidget?.value || "latest").trim().toLowerCase();
         const activeModeKey = mVal.startsWith("Strict")
@@ -799,13 +1088,13 @@ function setupClipBinPickerWidget(node) {
 
     const focusActiveHudBtn = document.createElement("button");
     focusActiveHudBtn.className = "minimax-hud-btn minimax-hud-accent";
-    focusActiveHudBtn.innerText = "🎯 聚焦";
-    focusActiveHudBtn.title = "居中聚焦到当前选中镜头";
+    focusActiveHudBtn.innerText = t("hudFocus");
+    focusActiveHudBtn.title = t("hudFocusTitle");
 
     const fitAllHudBtn = document.createElement("button");
     fitAllHudBtn.className = "minimax-hud-btn";
-    fitAllHudBtn.innerText = "⛶ 全览";
-    fitAllHudBtn.title = "缩放适配以完整查看整棵树";
+    fitAllHudBtn.innerText = t("hudFit");
+    fitAllHudBtn.title = t("hudFitTitle");
 
     const hudSep = document.createElement("span");
     hudSep.className = "minimax-hud-sep";
@@ -815,15 +1104,16 @@ function setupClipBinPickerWidget(node) {
     const zoomOutBtn = document.createElement("button");
     zoomOutBtn.className = "minimax-hud-btn";
     zoomOutBtn.innerText = "−";
-    zoomOutBtn.title = "缩小";
+    zoomOutBtn.title = t("hudZoomOutTitle");
     const zoomResetBtn = document.createElement("button");
     zoomResetBtn.className = "minimax-hud-btn";
     zoomResetBtn.innerText = "100%";
-    zoomResetBtn.title = "重置为 100% 缩放";
+    zoomResetBtn.title = t("hudZoomResetTitle");
     const zoomInBtn = document.createElement("button");
     zoomInBtn.className = "minimax-hud-btn";
     zoomInBtn.innerText = "+";
-    zoomInBtn.title = "放大";
+    zoomInBtn.title = t("hudZoomInTitle");
+    hudControlsReady = true;
 
     // Canvas Camera & Scene State
     const TREE_CARD_W = 224;
@@ -976,17 +1266,19 @@ function setupClipBinPickerWidget(node) {
         btns.push({ type: "delete", label: "✕", x: cursorRight, y: btnY, w: delW, h: btnH, danger: true });
         cursorRight -= 6;
 
-        // Details button (详情)
-        const detW = 44;
+        // Details button (详情 / Info)
+        const detLabel = t("canvasBtnDetail");
+        const detW = detLabel.length > 3 ? 46 : 44;
         cursorRight -= detW;
-        btns.push({ type: "detail", label: "详情", x: cursorRight, y: btnY, w: detW, h: btnH });
+        btns.push({ type: "detail", label: detLabel, x: cursorRight, y: btnY, w: detW, h: btnH });
         cursorRight -= 6;
 
-        // Start pin button (起点 / ⚑ 起点) for clips on active lineage
+        // Start pin button (起点 / Start) for clips on active lineage
         if (isInPath) {
-            const pinW = isStartNode ? 56 : 44;
+            const pinLabel = isStartNode ? t("canvasBtnStartPinned") : t("canvasBtnStart");
+            const pinW = isStartNode ? (pinLabel.length > 5 ? 62 : 56) : (pinLabel.length > 3 ? 48 : 44);
             cursorRight -= pinW;
-            btns.push({ type: "pin", label: isStartNode ? "⚑ 起点" : "起点", x: cursorRight, y: btnY, w: pinW, h: btnH, activeStart: isStartNode });
+            btns.push({ type: "pin", label: pinLabel, x: cursorRight, y: btnY, w: pinW, h: btnH, activeStart: isStartNode });
         }
         return btns;
     }
@@ -1306,13 +1598,15 @@ function setupClipBinPickerWidget(node) {
 
             // Right Status Indicator (with export step sequence #1, #2...)
             if (isActive) {
-                roundRectPath(ctx, x + TREE_CARD_W - 56, starMidY - 11, 46, 22, 6);
+                const activeBadgeText = stepNum ? `#${stepNum}` : t("canvasActiveBadge");
+                const activeBadgeW = activeBadgeText.length > 3 ? 52 : 46;
+                roundRectPath(ctx, x + TREE_CARD_W - activeBadgeW - 10, starMidY - 11, activeBadgeW, 22, 6);
                 ctx.fillStyle = "#2563eb";
                 ctx.fill();
                 ctx.fillStyle = "#ffffff";
                 ctx.font = "700 12px 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif";
                 ctx.textAlign = "center";
-                ctx.fillText(stepNum ? `#${stepNum}` : "当前", x + TREE_CARD_W - 33, starMidY + 0.5);
+                ctx.fillText(activeBadgeText, x + TREE_CARD_W - activeBadgeW / 2 - 10, starMidY + 0.5);
             } else if (isInExportRange && stepNum) {
                 roundRectPath(ctx, x + TREE_CARD_W - 44, starMidY - 10, 34, 20, 5);
                 ctx.fillStyle = "#1e3a8a";
@@ -1958,14 +2252,14 @@ function setupClipBinPickerWidget(node) {
                 exportStartWidget.callback?.(exportStartWidget.value);
             }
             triggerSelectionPulse(clip.clip_id);
-            showCanvasToast(isStartNode ? "已恢复全链导出" : `已设导出起点 · ${clip.shot_tag || clip.clip_id.slice(-6)}`);
+            showCanvasToast(isStartNode ? t("toastRestoreFullChain") : t("toastSetExportStart", { tag: clip.shot_tag || clip.clip_id.slice(-6) }));
             loadClips();
         } else if (hit.kind === "detail") {
             stopCanvasHoverVideo();
             openVideoModal(clip, treeScene.projectName);
         } else if (hit.kind === "delete") {
             stopCanvasHoverVideo();
-            const ok = confirm(`确定彻底删除镜头 "${clip.shot_tag || clip.clip_id}" 及其媒体文件吗？\n此操作无法撤销。`);
+            const ok = confirm(t("confirmDeleteClip", { tag: clip.shot_tag || clip.clip_id }));
             if (!ok) return;
             try {
                 const resp = await api.fetchApi("/minimax/clip_bin/delete", {
@@ -1979,7 +2273,7 @@ function setupClipBinPickerWidget(node) {
                         selectionWidget.callback?.(selectionWidget.value);
                         updateSelectionDisplay("latest");
                     }
-                    showCanvasToast(`已删除 · ${clip.shot_tag || clip.clip_id.slice(-6)}`);
+                    showCanvasToast(t("toastDeleted", { tag: clip.shot_tag || clip.clip_id.slice(-6) }));
                     loadClips();
                 }
             } catch (err) {
@@ -1994,7 +2288,7 @@ function setupClipBinPickerWidget(node) {
                 });
                 if (resp.ok) {
                     clip.rating = hit.star;
-                    showCanvasToast(`${clip.shot_tag || "镜头"} 已评为 ${hit.star}★`);
+                    showCanvasToast(t("toastRated", { tag: clip.shot_tag || t("shotFallback"), star: hit.star }));
                     requestCanvasDraw();
                 }
             } catch (err) {
@@ -2007,7 +2301,7 @@ function setupClipBinPickerWidget(node) {
             }
             updateSelectionDisplay(clip.shot_tag ? `${clip.shot_tag} (${clip.clip_id.slice(-8)})` : clip.clip_id);
             triggerSelectionPulse(clip.clip_id);
-            showCanvasToast(`已选中 · ${clip.shot_tag || clip.clip_id.slice(-6)}`);
+            showCanvasToast(t("toastSelected", { tag: clip.shot_tag || clip.clip_id.slice(-6) }));
             loadClips();
         }
     };
@@ -2075,7 +2369,7 @@ function setupClipBinPickerWidget(node) {
                 selectionWidget.callback?.(nextItem.id);
             }
             triggerSelectionPulse(nextItem.id);
-            showCanvasToast(`已选中 · ${nextItem.clip.shot_tag || nextItem.id.slice(-6)}`);
+            showCanvasToast(t("toastSelected", { tag: nextItem.clip.shot_tag || nextItem.id.slice(-6) }));
             loadClips();
         }
     });
@@ -2160,15 +2454,16 @@ function setupClipBinPickerWidget(node) {
     footer.className = "minimax-clip-bin-footer";
     const selectionInfo = document.createElement("div");
     selectionInfo.className = "minimax-clip-bin-selection-info";
-    selectionInfo.innerHTML = `选中镜头: <span class="minimax-clip-bin-selected-target">${escapeHTML(selectionWidget?.value || "latest")}</span>`;
+    selectionInfo.innerHTML = `${escapeHTML(t("selectedClipPrefix"))}: <span class="minimax-clip-bin-selected-target">${escapeHTML(selectionWidget?.value || "latest")}</span>`;
 
     const quickPicks = document.createElement("div");
     quickPicks.className = "minimax-footer-quick-picks";
     const clearStartBtn = document.createElement("button");
     clearStartBtn.className = "minimax-quick-pill";
-    clearStartBtn.innerText = "↺ 恢复全链";
-    clearStartBtn.title = "清除自定义导出起点，恢复从根镜头到终点的完整主线";
+    clearStartBtn.innerText = t("clearStartBtn");
+    clearStartBtn.title = t("clearStartTitle");
     clearStartBtn.style.display = "none";
+    footerControlsReady = true;
     clearStartBtn.onclick = (e) => {
         e?.stopPropagation?.();
         if (exportStartWidget) {
@@ -2180,8 +2475,8 @@ function setupClipBinPickerWidget(node) {
     quickPicks.appendChild(clearStartBtn);
 
     let isExportSubmitting = false;
-    let lastExportLabel = "🎬 仅导出";
-    let lastExportTitle = "仅运行下游「Clip Bin Lineage Decode」导出当前所选主线/区间，绝对不触发采样器";
+    let lastExportLabel = t("exportOnlyBtn");
+    let lastExportTitle = t("exportOnlyTitleDefault");
     let lastExportEnabled = false;
 
     function applyExportButtonState() {
@@ -2201,20 +2496,20 @@ function setupClipBinPickerWidget(node) {
         if (exportOnlyBtn.disabled || isExportSubmitting) return;
         isExportSubmitting = true;
         exportOnlyBtn.disabled = true;
-        exportOnlyBtn.innerText = "⏳ 提交中...";
+        exportOnlyBtn.innerText = t("exportSubmitting");
         try {
             const res = await runLineageExportOnly(node);
             if (res.ok) {
-                exportOnlyBtn.innerText = "✅ 已入队";
+                exportOnlyBtn.innerText = t("exportQueued");
                 setTimeout(() => {
                     isExportSubmitting = false;
                     applyExportButtonState();
                 }, 1500);
             } else {
                 const msg = res.reason === "no_lineage_decoder"
-                    ? "请先将本节点的 lineage 端口连接到「Clip Bin Lineage Decode」节点"
-                    : "当前画布不可用，无法提交导出";
-                exportOnlyBtn.innerText = "⚠ 未连导出节点";
+                    ? t("exportNoDecoderTitle")
+                    : t("exportNoGraphTitle");
+                exportOnlyBtn.innerText = t("exportNoDecoder");
                 exportOnlyBtn.title = msg;
                 setTimeout(() => {
                     isExportSubmitting = false;
@@ -2223,7 +2518,7 @@ function setupClipBinPickerWidget(node) {
             }
         } catch (err) {
             console.error("[Clip Bin] Export-only queue failed:", err);
-            exportOnlyBtn.innerText = "❌ 导出失败";
+            exportOnlyBtn.innerText = t("exportFailed");
             setTimeout(() => {
                 isExportSubmitting = false;
                 applyExportButtonState();
@@ -2278,19 +2573,24 @@ function setupClipBinPickerWidget(node) {
             const chainLabel = tags.length <= 5 ? tags.join(" → ") : `${tags[0]} → … → ${tags[tags.length - 1]}`;
             const approxFrames = rangeClips.reduce((acc, c, i) => acc + Math.max(1, Number(c.frames || 124) - (i > 0 ? 22 : 0)), 0);
             const approxSec = (approxFrames / 24.0).toFixed(1);
-            const modeTag = rangeClips.length === 1 ? "单段(含Halo)" : (hasValidCustomStart ? "区间" : "全链");
-            selectionInfo.innerHTML = `<span class="minimax-lineage-badge">${modeTag}</span> <span class="minimax-clip-bin-selected-target">${chainLabel}</span> <span class="minimax-lineage-stats">(${rangeClips.length}段 · ~${approxSec}s)</span>`;
+            const modeTag = rangeClips.length === 1
+                ? t("lineageModeSingle")
+                : (hasValidCustomStart ? t("lineageModeRange") : t("lineageModeFull"));
+            const statsLabel = t("lineageStats", { count: rangeClips.length, sec: approxSec });
+            selectionInfo.innerHTML = `<span class="minimax-lineage-badge">${escapeHTML(modeTag)}</span> <span class="minimax-clip-bin-selected-target">${chainLabel}</span> <span class="minimax-lineage-stats">${escapeHTML(statsLabel)}</span>`;
 
             lastExportEnabled = true;
-            lastExportLabel = rangeClips.length === 1 ? "🎬 仅导出 (单段)" : `🎬 仅导出 (${rangeClips.length}段)`;
-            lastExportTitle = `仅运行下游「Clip Bin Lineage Decode」导出当前${modeTag} (${rangeClips.length}段 · ~${approxSec}s)，绝对不触发采样器`;
+            lastExportLabel = rangeClips.length === 1
+                ? t("exportOnlySingle")
+                : t("exportOnlyMulti", { count: rangeClips.length });
+            lastExportTitle = t("exportOnlyTitleActive", { mode: modeTag, count: rangeClips.length, sec: approxSec });
         } else {
-            updateSelectionDisplay(isInitialSel ? "✨ 全新首段 (无历史上下文)" : currentSelection);
+            updateSelectionDisplay(isInitialSel ? t("initialSelectionLabel") : currentSelection);
             lastExportEnabled = false;
-            lastExportLabel = "🎬 仅导出";
+            lastExportLabel = t("exportOnlyBtn");
             lastExportTitle = isInitialSel
-                ? "当前处于「全新首段」模式，请先切换为已有镜头后再导出"
-                : "当前项目暂无可导出的镜头";
+                ? t("exportOnlyTitleInitial")
+                : t("exportOnlyTitleEmpty");
         }
         applyExportButtonState();
         return { rangeClips, hasValidCustomStart };
@@ -2326,7 +2626,7 @@ function setupClipBinPickerWidget(node) {
             const star = document.createElement("span");
             star.className = `minimax-clip-star ${i <= rating ? "filled" : "empty"}`;
             star.innerText = "★";
-            star.title = `评级: ${i} 星 (点击修改)`;
+            star.title = t("starTitle", { star: i });
             star.onclick = async (e) => {
                 e.stopPropagation();
                 try {
@@ -2378,7 +2678,7 @@ function setupClipBinPickerWidget(node) {
                 <span class="minimax-modal-shot-title">🎬 ${escapeHTML(clip.shot_tag || "Shot")}</span>
                 <span class="minimax-modal-clip-id">${escapeHTML(clip.clip_id)}</span>
             </div>
-            <button class="minimax-modal-close-btn" title="关闭 (Esc)">✕</button>
+            <button class="minimax-modal-close-btn" title="${escapeHTML(t("modalCloseTitle"))}">✕</button>
         `;
 
         // Modal Body
@@ -2398,31 +2698,31 @@ function setupClipBinPickerWidget(node) {
         const metaPanel = document.createElement("div");
         metaPanel.className = "minimax-modal-meta";
         metaPanel.innerHTML = `
-            <div class="minimax-modal-meta-title">镜头属性看板</div>
+            <div class="minimax-modal-meta-title">${escapeHTML(t("modalMetaTitle"))}</div>
             <div class="minimax-modal-row">
-                <span class="label">归属项目:</span>
+                <span class="label">${escapeHTML(t("modalProjectLabel"))}</span>
                 <span class="value">${escapeHTML(projectName)}</span>
             </div>
             <div class="minimax-modal-row">
-                <span class="label">规格参数:</span>
-                <span class="value">${escapeHTML(clip.frames || 124)} 帧 | ${escapeHTML(clip.duration_seconds || 5.2)} 秒 (${escapeHTML(clip.fps || 24)} fps)</span>
+                <span class="label">${escapeHTML(t("modalSpecsLabel"))}</span>
+                <span class="value">${escapeHTML(t("modalSpecsValue", { frames: clip.frames || 124, sec: clip.duration_seconds || 5.2, fps: clip.fps || 24 }))}</span>
             </div>
             <div class="minimax-modal-row">
-                <span class="label">生成时间:</span>
-                <span class="value">${escapeHTML(clip.created_at || "未知")}</span>
+                <span class="label">${escapeHTML(t("modalCreatedLabel"))}</span>
+                <span class="value">${escapeHTML(clip.created_at || t("modalUnknown"))}</span>
             </div>
             <div class="minimax-modal-row">
-                <span class="label">品质评级:</span>
+                <span class="label">${escapeHTML(t("modalRatingLabel"))}</span>
                 <span class="value" id="minimax-modal-stars-container"></span>
             </div>
             ${clip.parent_clip_id ? `
             <div class="minimax-modal-row">
-                <span class="label">父镜头血缘:</span>
+                <span class="label">${escapeHTML(t("modalParentLabel"))}</span>
                 <span class="value parent-link" title="${escapeHTML(clip.parent_clip_id)}">${escapeHTML(clip.parent_clip_id)}</span>
             </div>` : ""}
             ${clip.prompt ? `
             <div class="minimax-modal-prompt-wrap">
-                <div class="label">正向描述词 (Prompt):</div>
+                <div class="label">${escapeHTML(t("modalPromptLabel"))}</div>
                 <div class="prompt-content">${escapeHTML(clip.prompt)}</div>
             </div>` : ""}
         `;
@@ -2442,7 +2742,7 @@ function setupClipBinPickerWidget(node) {
 
         const selectBtn = document.createElement("button");
         selectBtn.className = "minimax-modal-select-btn";
-        selectBtn.innerHTML = `🎯 设为当前接力源 (Select Context)`;
+        selectBtn.innerHTML = escapeHTML(t("modalSelectBtn"));
         selectBtn.onclick = () => {
             if (selectionWidget) {
                 selectionWidget.value = clip.clip_id;
@@ -2455,14 +2755,14 @@ function setupClipBinPickerWidget(node) {
 
         const closeBtn = document.createElement("button");
         closeBtn.className = "minimax-modal-cancel-btn";
-        closeBtn.innerText = "关闭";
+        closeBtn.innerText = t("modalCloseBtn");
         closeBtn.onclick = closeModal;
 
         const modalDelBtn = document.createElement("button");
         modalDelBtn.className = "minimax-modal-delete-btn";
-        modalDelBtn.innerHTML = "🗑️ 删除镜头";
+        modalDelBtn.innerHTML = escapeHTML(t("modalDeleteBtn"));
         modalDelBtn.onclick = async () => {
-            const ok = confirm(`确定彻底删除镜头 "${clip.shot_tag || clip.clip_id}" 及其所有媒体文件吗？\n此操作无法撤销。`);
+            const ok = confirm(t("confirmDeleteClip", { tag: clip.shot_tag || clip.clip_id }));
             if (!ok) return;
             try {
                 const resp = await api.fetchApi("/minimax/clip_bin/delete", {
@@ -2527,7 +2827,7 @@ function setupClipBinPickerWidget(node) {
             const res = await api.fetchApi(`/minimax/clip_bin/list?project=${encodeURIComponent(currentProject)}`);
             if (disposed || version !== loadVersion) return;
             if (!res.ok) {
-                const errHtml = `<div style="padding: 12px; color: #94a3b8; font-size: 11px;">未连接到后台服务或素材库为空 (HTTP ${res.status})</div>`;
+                const errHtml = `<div style="padding: 12px; color: #94a3b8; font-size: 11px;">${escapeHTML(t("errBackendOffline", { status: res.status }))}</div>`;
                 deck.innerHTML = errHtml;
                 treeContainer.innerHTML = errHtml;
                 return;
@@ -2583,14 +2883,14 @@ function setupClipBinPickerWidget(node) {
         autoCard.innerHTML = `
             <div class="minimax-clip-thumb-wrap">
                 <div class="minimax-clip-thumb-placeholder">⚡</div>
-                ${isAutoActive ? '<div class="minimax-clip-active-badge">当前接力源</div>' : ""}
+                ${isAutoActive ? `<div class="minimax-clip-active-badge">${escapeHTML(t("deckActiveBadge"))}</div>` : ""}
             </div>
             <div class="minimax-clip-body">
-                <div class="minimax-clip-shot-name">✨ Auto / 自动最新</div>
+                <div class="minimax-clip-shot-name">${escapeHTML(t("deckAutoTitle"))}</div>
                 <div class="minimax-clip-metrics">
-                    <span>首段开辟 / 持续自动</span>
+                    <span>${escapeHTML(t("deckAutoMetrics"))}</span>
                 </div>
-                <div class="minimax-clip-lineage">智能递推 | 零手动配置</div>
+                <div class="minimax-clip-lineage">${escapeHTML(t("deckAutoLineage"))}</div>
             </div>
         `;
         autoCard.onclick = () => {
@@ -2605,7 +2905,7 @@ function setupClipBinPickerWidget(node) {
 
         const initialCard = document.createElement("div");
         initialCard.className = "minimax-clip-card initial-card" + (currentSelection.toLowerCase() === "initial" ? " active" : "");
-        initialCard.innerHTML = `<div class="minimax-clip-body"><div class="minimax-clip-shot-name">✨ 全新首段</div><div class="minimax-clip-lineage">无历史上下文（Auto 模式）</div></div>`;
+        initialCard.innerHTML = `<div class="minimax-clip-body"><div class="minimax-clip-shot-name">${escapeHTML(t("deckInitialTitle"))}</div><div class="minimax-clip-lineage">${escapeHTML(t("deckInitialLineage"))}</div></div>`;
         initialCard.onclick = () => {
             if (selectionWidget) {
                 selectionWidget.value = "initial";
@@ -2619,7 +2919,7 @@ function setupClipBinPickerWidget(node) {
         if (filteredClips.length === 0) {
             const emptyMsg = document.createElement("div");
             emptyMsg.style.cssText = "padding: 20px 10px; color: #64748b; font-size: 11px; white-space: nowrap;";
-            emptyMsg.innerText = "素材库暂无片段，执行生成后将自动收入...";
+            emptyMsg.innerText = t("deckEmpty");
             deck.appendChild(emptyMsg);
             return;
         }
@@ -2651,7 +2951,7 @@ function setupClipBinPickerWidget(node) {
                 const vidBadge = document.createElement("div");
                 vidBadge.className = "minimax-clip-video-badge";
                 vidBadge.innerHTML = "▶ MP4";
-                vidBadge.title = "点击全屏视听播放";
+                vidBadge.title = t("deckPlayBadgeTitle");
                 vidBadge.onclick = (e) => {
                     e.stopPropagation();
                     openVideoModal(clip, currentProject);
@@ -2661,7 +2961,7 @@ function setupClipBinPickerWidget(node) {
                 const playOverlay = document.createElement("button");
                 playOverlay.className = "minimax-clip-play-overlay";
                 playOverlay.innerHTML = "▶";
-                playOverlay.title = "视听播放";
+                playOverlay.title = t("deckPlayTitle");
                 playOverlay.onclick = (e) => {
                     e.stopPropagation();
                     openVideoModal(clip, currentProject);
@@ -2717,7 +3017,7 @@ function setupClipBinPickerWidget(node) {
             if (isActive) {
                 const badge = document.createElement("div");
                 badge.className = "minimax-clip-active-badge";
-                badge.innerText = "当前接力源";
+                badge.innerText = t("deckActiveBadge");
                 thumbWrap.appendChild(badge);
             }
             card.appendChild(thumbWrap);
@@ -2726,10 +3026,10 @@ function setupClipBinPickerWidget(node) {
             const delBtn = document.createElement("button");
             delBtn.className = "minimax-clip-delete-btn";
             delBtn.innerHTML = "✕";
-            delBtn.title = "删除该镜头及磁盘文件";
+            delBtn.title = t("deckDeleteTitle");
             delBtn.onclick = async (e) => {
                 e.stopPropagation();
-                const ok = confirm(`确定彻底删除镜头 "${clip.shot_tag || clip.clip_id}" 及其媒体文件吗？\n此操作无法撤销。`);
+                const ok = confirm(t("confirmDeleteClip", { tag: clip.shot_tag || clip.clip_id }));
                 if (!ok) return;
                 try {
                     const resp = await api.fetchApi("/minimax/clip_bin/delete", {
@@ -2774,15 +3074,15 @@ function setupClipBinPickerWidget(node) {
             // Metrics
             const metrics = document.createElement("div");
             metrics.className = "minimax-clip-metrics";
-            metrics.innerHTML = `<span>${escapeHTML(clip.frames || 124)}帧</span><span>${escapeHTML(clip.duration_seconds || 5.2)}s</span>`;
+            metrics.innerHTML = `<span>${escapeHTML(t("deckFramesUnit", { frames: clip.frames || 124 }))}</span><span>${escapeHTML(clip.duration_seconds || 5.2)}s</span>`;
             body.appendChild(metrics);
 
             // Lineage / Parent
             if (clip.parent_clip_id) {
                 const lineage = document.createElement("div");
                 lineage.className = "minimax-clip-lineage";
-                lineage.innerText = `↳ 衍生自: ${clip.parent_clip_id.slice(-8)}`;
-                lineage.title = `父镜头: ${clip.parent_clip_id}`;
+                lineage.innerText = t("deckDerivedFrom", { id: clip.parent_clip_id.slice(-8) });
+                lineage.title = t("deckParentTitle", { id: clip.parent_clip_id });
                 body.appendChild(lineage);
             }
 
@@ -2811,7 +3111,7 @@ function setupClipBinPickerWidget(node) {
                 latestActiveId: null, customStartId: "", hasValidCustomStart: false,
                 pathIds: new Set(), exportRangeIds: new Set(),
             };
-            treeEmptyOverlay.innerText = "当前项目暂无镜头，执行一次生成后会自动呈现故事板血缘树";
+            treeEmptyOverlay.innerText = t("treeEmpty");
             treeEmptyOverlay.style.display = "flex";
             requestCanvasDraw();
             return;
@@ -2963,7 +3263,7 @@ function setupClipBinPickerWidget(node) {
     }
 
     function updateSelectionDisplay(val) {
-        selectionInfo.innerHTML = `选中镜头: <span class="minimax-clip-bin-selected-target">${escapeHTML(val)}</span>`;
+        selectionInfo.innerHTML = `${escapeHTML(t("selectedClipPrefix"))}: <span class="minimax-clip-bin-selected-target">${escapeHTML(val)}</span>`;
     }
 
     // Bind refresh button

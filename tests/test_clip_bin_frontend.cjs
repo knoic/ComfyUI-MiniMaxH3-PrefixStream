@@ -35,11 +35,15 @@ class Element {
         rating: 3, has_video: true, video_url: '/view?filename=video.mp4' };
     const timers = [];
     const listeners = new Map();
+    let currentLocale = 'zh';
     const context = vm.createContext({
         document: { createElement: tag => new Element(tag), getElementById: () => null,
             head: new Element('head'), body: new Element('body') },
         window: { addEventListener() {}, removeEventListener() {} },
-        app: { registerExtension() {} },
+        app: {
+            registerExtension() {},
+            extensionManager: { setting: { get: (k) => (k === 'Comfy.Locale' ? currentLocale : null) } },
+        },
         api: { fetchApi: async () => ({ ok: true, json: async () => ({ clips: [clip1, clip2] }) }),
             addEventListener: (key, fn) => listeners.set(key, fn),
             removeEventListener: key => listeners.delete(key) },
@@ -207,5 +211,31 @@ class Element {
     assert.equal(saverWrap.style.display, 'flex', 'Saver shows project bar when clip_context unlinked');
     saverNode.onRemoved();
 
-    console.log('PASS: gallery/modal/tree metadata escaping, node subscription cleanup, export-only isolation, and saver context sync');
+    // Test 5: Live Comfy.Locale switching (en vs zh)
+    currentLocale = 'en';
+    const beforeEnCount = elements.length;
+    const enNode = { id: 4, type: 'MiniMaxClipBinTreePicker', size: [1060, 620], addDOMWidget() {}, setSize() {}, widgets: [
+        { name: 'project_name', value: 'Proj_EN' }, { name: 'mode', value: 'Auto (首段全新 / 后续自动接力)' },
+        { name: 'clip_selection', value: 'latest' }, { name: 'filter_rating', value: 'All' },
+        { name: 'view_mode', value: 'Tree (关系树)' },
+    ] };
+    context.setupClipBinPickerWidget(enNode);
+    await drainTimers();
+    const enEls = elements.slice(beforeEnCount);
+    const enAutoBtn = enEls.find(e => e.className?.includes('minimax-seg-btn') && e.dataset?.modeKey === 'auto');
+    const enExportBtn = enEls.find(e => e.className === 'minimax-export-only-btn');
+    const enHudFocus = enEls.find(e => e.className?.includes('minimax-hud-accent'));
+    assert.ok(enAutoBtn.innerText.includes('Auto Continue'), 'en locale renders English mode button');
+    assert.ok(enExportBtn.innerText.includes('Export Only') && enExportBtn.innerText.includes('clip'), 'en locale renders English export button');
+    assert.ok(enHudFocus.innerText.includes('Focus'), 'en locale renders English HUD button');
+    // Switch back to zh dynamically and reload
+    currentLocale = 'zh';
+    enNode._minimaxReloadClips();
+    await drainTimers();
+    assert.ok(enAutoBtn.innerText.includes('自动续写'), 'switching Comfy.Locale to zh updates mode button');
+    assert.ok(enExportBtn.innerText.includes('仅导出') && enExportBtn.innerText.includes('段'), 'switching Comfy.Locale to zh updates export button');
+    assert.ok(enHudFocus.innerText.includes('聚焦'), 'switching Comfy.Locale to zh updates HUD button');
+    enNode.onRemoved();
+
+    console.log('PASS: gallery/modal/tree metadata escaping, node subscription cleanup, export-only isolation, saver context sync, and zh/en locale switching');
 })().catch(error => { console.error(error); process.exitCode = 1; });

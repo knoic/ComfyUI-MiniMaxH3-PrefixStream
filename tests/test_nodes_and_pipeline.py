@@ -228,6 +228,22 @@ class TestNodesAndPipeline(unittest.TestCase):
                         l = links_dict[lid]
                         self.assertEqual((l[3], l[4]), (nid, slot), f"Link {lid} target mismatch!")
 
+    def test_locales_node_defs_cover_all_nodes(self):
+        import json
+        expected_keys = set(nodes.NODE_CLASS_MAPPINGS.keys())
+        for lang in ("zh", "en"):
+            locale_path = os.path.join(_repo_dir, "locales", lang, "nodeDefs.json")
+            self.assertTrue(os.path.exists(locale_path), f"Missing locale file: {locale_path}")
+            with open(locale_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            self.assertIsInstance(data, dict)
+            missing = expected_keys - set(data.keys())
+            self.assertEqual(missing, set(), f"locales/{lang}/nodeDefs.json missing nodes: {missing}")
+            for node_key in expected_keys:
+                entry = data[node_key]
+                self.assertTrue(entry.get("display_name"), f"locales/{lang} missing display_name for {node_key}")
+                self.assertTrue(entry.get("description"), f"locales/{lang} missing description for {node_key}")
+
 
 if __name__ == "__main__":
     unittest.main()

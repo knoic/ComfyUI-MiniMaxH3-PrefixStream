@@ -1,0 +1,232 @@
+{
+  "MiniMaxPrefixCacheConfig": {
+    "display_name": "MiniMax H3 Continuation Config",
+    "description": "Configure Native Masked AV or Safe Native continuation mode, overlap frames, and audio continuation strategy.",
+    "inputs": {
+      "cache_mode": { "name": "Mode", "tooltip": "Native Masked AV (recommended) or Safe Native compatibility fallback." },
+      "continuation_frames": { "name": "Overlap Frames", "tooltip": "Protected overlap length on the H3 frame grid (default 39 frames)." },
+      "audio_tail_carryover": { "name": "Audio Carryover", "tooltip": "Controls how audio tail from the previous clip carries into the next." },
+      "audio_feather_ticks": { "name": "Audio Feather Ticks", "tooltip": "Number of 40Hz audio ticks feathered at the end of the overlap." },
+      "video_context_denoise": { "name": "Video Context Denoise", "tooltip": "0 locks the video prefix; slightly higher allows gentle re-denoising." },
+      "audio_continuation_mode": { "name": "Audio Mode", "tooltip": "Masked Prefix freezes audio prefix; Native Audio Guide uses H3 native audio conditioning." }
+    },
+    "outputs": { "0": { "name": "cache_config" } }
+  },
+  "MiniMaxPrefixCacheApplier": {
+    "display_name": "MiniMax H3 Continuation Applier",
+    "description": "Copies the clean previous AV latent into the target head and builds native per-stream denoise masks.",
+    "inputs": {
+      "model": { "name": "Model" },
+      "conditioning": { "name": "Conditioning" },
+      "cache_config": { "name": "Config" },
+      "context_latent": { "name": "Previous Latent", "tooltip": "Full AV latent from the previous clip; leave empty for initial clip." },
+      "target_latent": { "name": "Target Latent", "tooltip": "Empty target latent from MiniMaxH3ReferenceToVideo." },
+      "identity_latent": { "name": "Identity Latent", "tooltip": "Optional fixed character appearance reference latent." },
+      "continuation_model": { "name": "Continuation Model", "tooltip": "Optional model used only when continuing from a previous clip." }
+    },
+    "outputs": {
+      "0": { "name": "model" },
+      "1": { "name": "conditioning" },
+      "2": { "name": "session" },
+      "3": { "name": "masked_latent" }
+    }
+  },
+  "MiniMaxContextAVVAEDecode": {
+    "display_name": "🎬 MiniMax H3 Context AV VAE Decode",
+    "description": "Merges the full previous clip latent into one continuous AV VAE decode pass and crops out the new clip body to prevent boundary degradation.",
+    "inputs": {
+      "video_vae": { "name": "Video VAE" },
+      "curr_latent": { "name": "Current Latent", "tooltip": "Newly sampled joint AV latent." },
+      "audio_vae": { "name": "Audio VAE", "tooltip": "Optional: leave disconnected for video-only decode." },
+      "prev_latent": { "name": "Previous Latent", "tooltip": "Optional full previous clip latent." },
+      "clip_context": { "name": "Clip Context", "tooltip": "Recommended: connect clip_context from the Clip Bin Picker." }
+    },
+    "outputs": {
+      "0": { "name": "images" },
+      "1": { "name": "audio" },
+      "2": { "name": "total_frames" }
+    }
+  },
+  "MiniMaxClipBinLineageDecode": {
+    "display_name": "🎬 MiniMax H3 Clip Bin Lineage Decode",
+    "description": "Auto-detects per-window overlaps, stitches the full storyline or sub-range in latent space, and runs one continuous chunked Video + Audio VAE decode.",
+    "inputs": {
+      "video_vae": { "name": "Video VAE" },
+      "lineage": { "name": "Lineage", "tooltip": "Connect lineage output from Clip Bin Picker / Tree Picker." },
+      "audio_vae": { "name": "Audio VAE", "tooltip": "Optional: leave disconnected for video-only export." },
+      "use_context_halo": { "name": "Context Halo", "tooltip": "Borrows adjacent clip context when exporting a single clip or sub-range." }
+    },
+    "outputs": {
+      "0": { "name": "images" },
+      "1": { "name": "audio" },
+      "2": { "name": "total_frames" },
+      "3": { "name": "export_report" }
+    }
+  },
+  "MiniMaxClipBinTreePicker": {
+    "display_name": "MiniMax H3 Clip Bin Tree Picker",
+    "description": "2D Canvas storyboard tree studio: browse branches, pick continuation sources, set export ranges, and run Export-Only.",
+    "inputs": {
+      "project_name": { "name": "Project" },
+      "mode": { "name": "Mode" },
+      "filter_rating": { "name": "Rating Filter" },
+      "clip_selection": { "name": "Clip Selection" },
+      "custom_clip_path": { "name": "Custom Path" },
+      "export_start_clip_id": { "name": "Export Start ID" },
+      "view_mode": { "name": "View Mode" }
+    },
+    "outputs": {
+      "0": { "name": "latent" },
+      "1": { "name": "tail_frame" },
+      "2": { "name": "first_frame" },
+      "3": { "name": "prompt" },
+      "4": { "name": "clip_id" },
+      "5": { "name": "lineage" },
+      "6": { "name": "clip_context" }
+    }
+  },
+  "MiniMaxClipBinPicker": {
+    "display_name": "MiniMax H3 Clip Bin Picker",
+    "description": "Visually browse and load historical clips from the Clip Bin as continuation context.",
+    "inputs": {
+      "project_name": { "name": "Project" },
+      "mode": { "name": "Mode" },
+      "filter_rating": { "name": "Rating Filter" },
+      "clip_selection": { "name": "Clip Selection" },
+      "custom_clip_path": { "name": "Custom Path" },
+      "export_start_clip_id": { "name": "Export Start ID" },
+      "view_mode": { "name": "View Mode" }
+    },
+    "outputs": {
+      "0": { "name": "latent" },
+      "1": { "name": "tail_frame" },
+      "2": { "name": "first_frame" },
+      "3": { "name": "prompt" },
+      "4": { "name": "clip_id" },
+      "5": { "name": "lineage" },
+      "6": { "name": "clip_context" }
+    }
+  },
+  "PrefixStreamClipBinPicker": {
+    "display_name": "MiniMax H3 Clip Bin Picker (PrefixStream)",
+    "description": "Visually browse and load historical clips from the Clip Bin as continuation context.",
+    "inputs": {
+      "project_name": { "name": "Project" },
+      "mode": { "name": "Mode" },
+      "filter_rating": { "name": "Rating Filter" },
+      "clip_selection": { "name": "Clip Selection" },
+      "custom_clip_path": { "name": "Custom Path" },
+      "export_start_clip_id": { "name": "Export Start ID" },
+      "view_mode": { "name": "View Mode" }
+    },
+    "outputs": {
+      "0": { "name": "latent" },
+      "1": { "name": "tail_frame" },
+      "2": { "name": "first_frame" },
+      "3": { "name": "prompt" },
+      "4": { "name": "clip_id" },
+      "5": { "name": "lineage" },
+      "6": { "name": "clip_context" }
+    }
+  },
+  "MiniMaxClipBinSaver": {
+    "display_name": "MiniMax H3 Clip Bin Saver",
+    "description": "Archives AV latent, tail-frame preview, prompt, and MP4 video into the Clip Bin.",
+    "inputs": {
+      "latent": { "name": "Latent" },
+      "project_name": { "name": "Project" },
+      "clip_context": { "name": "Clip Context" },
+      "images": { "name": "Images" },
+      "video_file_name": { "name": "Video File" },
+      "prompt": { "name": "Prompt" }
+    },
+    "outputs": {
+      "0": { "name": "clip_id" },
+      "1": { "name": "preview_image" },
+      "2": { "name": "bin_path" }
+    }
+  },
+  "PrefixStreamClipBinSaver": {
+    "display_name": "MiniMax H3 Clip Bin Saver (PrefixStream)",
+    "description": "Archives AV latent, tail-frame preview, prompt, and MP4 video into the Clip Bin.",
+    "inputs": {
+      "latent": { "name": "Latent" },
+      "project_name": { "name": "Project" },
+      "clip_context": { "name": "Clip Context" },
+      "images": { "name": "Images" },
+      "video_file_name": { "name": "Video File" },
+      "prompt": { "name": "Prompt" }
+    },
+    "outputs": {
+      "0": { "name": "clip_id" },
+      "1": { "name": "preview_image" },
+      "2": { "name": "bin_path" }
+    }
+  },
+  "MiniMaxTrimPrefix": {
+    "display_name": "MiniMax H3 Trim Prefix (AV Synced)",
+    "description": "Trim overlapped prefix frames, audio waveform, and latents with strict A/V alignment.",
+    "inputs": { "trim_frames": { "name": "Trim Frames" }, "images": { "name": "Images" }, "audio": { "name": "Audio" }, "latent": { "name": "Latent" }, "session": { "name": "Session" }, "cache_config": { "name": "Config" }, "fps": { "name": "FPS" }, "match_tail": { "name": "Match Tail" }, "video_latent": { "name": "Video Latent" } },
+    "outputs": { "0": { "name": "trimmed_images" }, "1": { "name": "trimmed_audio" }, "2": { "name": "trimmed_latent" } }
+  },
+  "MiniMaxTrimPrefixLatent": {
+    "display_name": "MiniMax H3 Trim Prefix Latent (AV Synced)",
+    "description": "Compatibility alias for MiniMaxTrimPrefix to trim overlapped prefix video, audio, and latents.",
+    "inputs": { "trim_frames": { "name": "Trim Frames" }, "images": { "name": "Images" }, "audio": { "name": "Audio" }, "latent": { "name": "Latent" }, "session": { "name": "Session" }, "cache_config": { "name": "Config" }, "fps": { "name": "FPS" }, "match_tail": { "name": "Match Tail" }, "video_latent": { "name": "Video Latent" } },
+    "outputs": { "0": { "name": "trimmed_images" }, "1": { "name": "trimmed_audio" }, "2": { "name": "trimmed_latent" } }
+  },
+  "MiniMaxLongVideoStitcher": {
+    "display_name": "MiniMax H3 Long Video Stitcher",
+    "description": "Seamlessly stitch two video/audio clips with luminance matching and audio crossfade.",
+    "inputs": { "trim_frames": { "name": "Trim Frames" }, "crossfade_frames": { "name": "Crossfade Frames" }, "luminance_match": { "name": "Luminance Match" }, "luminance_fade_frames": { "name": "Luminance Fade" }, "crossfade_ms": { "name": "Audio Crossfade (ms)" }, "fps": { "name": "FPS" }, "prev_images": { "name": "Prev Images" }, "curr_images": { "name": "Curr Images" }, "prev_audio": { "name": "Prev Audio" }, "curr_audio": { "name": "Curr Audio" }, "session": { "name": "Session" }, "cache_config": { "name": "Config" } },
+    "outputs": { "0": { "name": "stitched_images" }, "1": { "name": "stitched_audio" }, "2": { "name": "total_frames" } }
+  },
+  "MiniMaxDiskVideoStream": {
+    "display_name": "MiniMax H3 Disk Video Stream",
+    "description": "Stream video and audio segments to disk and export a combined MP4 on demand.",
+    "inputs": { "project_name": { "name": "Project" }, "stream_name": { "name": "Stream Name" }, "trim_frames": { "name": "Trim Frames" }, "fps": { "name": "FPS" }, "export": { "name": "Export MP4" }, "images": { "name": "Images" }, "audio": { "name": "Audio" }, "session": { "name": "Session" } },
+    "outputs": { "0": { "name": "manifest_path" }, "1": { "name": "video_path" }, "2": { "name": "total_frames" } }
+  },
+  "MiniMaxCacheMonitor": {
+    "display_name": "MiniMax H3 Cache Telemetry Monitor",
+    "description": "Inspect continuation session status, overlap steps, and frame counts.",
+    "inputs": { "session": { "name": "Session" } },
+    "outputs": { "0": { "name": "telemetry_report" } }
+  },
+  "MiniMaxSaveLatent": {
+    "display_name": "MiniMax H3 Save AV Latent",
+    "description": "Save a MiniMax H3 AV Latent tensor and metadata to disk.",
+    "inputs": { "latent": { "name": "Latent" }, "filename_prefix": { "name": "Filename Prefix" }, "clip_index": { "name": "Clip Index" } },
+    "outputs": { "0": { "name": "saved_path" }, "1": { "name": "latent_info" } }
+  },
+  "MiniMaxLoadLatent": {
+    "display_name": "MiniMax H3 Load AV Latent",
+    "description": "Load a previously saved MiniMax H3 AV Latent from disk.",
+    "inputs": { "latent_path": { "name": "Latent Path" }, "clip_index": { "name": "Clip Index" } },
+    "outputs": { "0": { "name": "latent" }, "1": { "name": "loaded_path" }, "2": { "name": "latent_info" } }
+  },
+  "MiniMaxSafeVAEDecode": {
+    "display_name": "MiniMax H3 Safe VAE Decode (Video)",
+    "description": "Safe video VAE decoder supporting NestedTensor AV latents.",
+    "inputs": { "vae": { "name": "VAE" }, "samples": { "name": "Samples" } },
+    "outputs": { "0": { "name": "IMAGE" } }
+  },
+  "MiniMaxSafeVAEDecodeAudio": {
+    "display_name": "MiniMax H3 Safe VAE Decode (Audio)",
+    "description": "Safe audio VAE decoder supporting NestedTensor AV latents.",
+    "inputs": { "vae": { "name": "VAE" }, "samples": { "name": "Samples" } },
+    "outputs": { "0": { "name": "AUDIO" } }
+  },
+  "MiniMaxVideoChunkSlicer": {
+    "display_name": "🎬 MiniMax Video Chunk Slicer",
+    "description": "Slice long videos into fixed-length chunks with previous-chunk reference frames for segmented editing.",
+    "inputs": { "video_file": { "name": "Video File" }, "project_name": { "name": "Project" }, "chunk_length": { "name": "Chunk Length" }, "chunk_index": { "name": "Chunk Index" }, "target_width": { "name": "Target Width" }, "target_height": { "name": "Target Height" }, "force_fps": { "name": "Force FPS" }, "slice_mode": { "name": "Slice Mode" }, "custom_start_frame": { "name": "Custom Start" }, "custom_end_frame": { "name": "Custom End" }, "auto_advance": { "name": "Auto Advance" }, "prev_ref_frames_count": { "name": "Prev Ref Frames" }, "first_chunk_ref_mode": { "name": "First Chunk Ref" }, "images": { "name": "Images" }, "audio": { "name": "Audio" }, "fps": { "name": "FPS" }, "optional_first_frame_ref": { "name": "First Frame Ref" }, "optional_prev_chunk_result": { "name": "Prev Chunk Result" } },
+    "outputs": { "0": { "name": "chunk_images" }, "1": { "name": "chunk_audio" }, "2": { "name": "slice_context" }, "3": { "name": "video_info" }, "4": { "name": "timeline_preview" }, "5": { "name": "fps" }, "6": { "name": "frame_count" }, "7": { "name": "slice_info" }, "8": { "name": "prev_last_frame" }, "9": { "name": "prev_ref_frames" }, "10": { "name": "prev_edited_last_frame" }, "11": { "name": "prev_orig_last_frame" }, "12": { "name": "prev_edited_ref_frames" }, "13": { "name": "prev_orig_ref_frames" } }
+  },
+  "MiniMaxVideoPatchReassembler": {
+    "display_name": "🧩 MiniMax Video Patch Reassembler",
+    "description": "Reassemble edited video and audio chunks back into the full timeline with smooth seam blending.",
+    "inputs": { "edited_images": { "name": "Edited Images" }, "slice_context": { "name": "Slice Context" }, "seam_blend_frames": { "name": "Seam Blend Frames" }, "output_mode": { "name": "Output Mode" }, "save_to_session": { "name": "Save to Session" }, "edited_audio": { "name": "Edited Audio" } },
+    "outputs": { "0": { "name": "output_images" }, "1": { "name": "output_audio" }, "2": { "name": "is_all_completed" }, "3": { "name": "timeline_summary" } }
+  }
+}
