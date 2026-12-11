@@ -1,12 +1,22 @@
 # ComfyUI-MiniMaxH3-PrefixStream
 
 [![GitHub License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Version](https://img.shields.io/badge/version-2.0.0-blue.svg)]()
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-green.svg)]()
 [![Model](https://img.shields.io/badge/model-MiniMax--H3-orange.svg)]()
 
 English | [简体中文](README.md)
 
-A ComfyUI node suite for **MiniMax H3 long-video generation**. It turns short generated clips into a manageable, selectable, and seamlessly connected long-video workflow: generate a clip, archive it in the Clip Bin, visually choose the shot to continue from, then generate the next clip.
+A ComfyUI node suite for **MiniMax H3 long-video generation**. It turns short generated clips into a manageable, branching, and seamlessly decoded long-video studio: generate clips, archive them into the Clip Bin, pick any shot on a 2D Canvas storyboard tree, continue sampling, or export an entire storyline in one continuous pass.
+
+---
+
+## What's New in v2.0.0
+
+- 🚀 **Multi-Window Continuous AV Latent Decode (`MiniMaxClipBinLineageDecode`)**: Auto-detects per-window overlap (even across mixed `5f / 22f / 39f` chains), stitches the full lineage or sub-range in latent space, and runs one continuous chunked Video + BigVGAN Audio VAE decode (`256 core + 32 halo` ticks + global normalization) inspired by [sfumato-ai/tela](https://github.com/sfumato-ai/tela).
+- 🎬 **Full-Previous-Clip Context Single-Clip Decode (`MiniMaxContextAVVAEDecode`)**: Automatically prepends the full previous clip latent before decoding newly sampled clips and crops cleanly, eliminating opening-frame blur and loudness jumps while replacing `VAEDecode + VAEDecodeAudio + TrimPrefix`.
+- 🎨 **Rebuilt 2D Canvas Storyboard Tree Picker (`MiniMaxClipBinTreePicker`)**: Crisp flat two-column studio layout with HiDPI 2D `<canvas>` tree, dt-independent iOS-style pan/zoom physics, branch selection pulse, hover lineage preview, in-place muted hover video playback, auto-appearing minimap, keyboard navigation (`← / → / ↑ / ↓ / Space / F`), and an isolated **Export-Only** button that never triggers the sampler.
+- 🔗 **Streamlined `clip_context` Bus & Cache Safety**: Automatically syncs active project, parent clip ID, and previous latent across Saver and Decoder; adds `IS_CHANGED` cache invalidation and collision-proof `PrefixStreamClipBinSaver` / `PrefixStreamClipBinPicker` node IDs.
 
 It integrates with existing native MiniMax H3 workflows with minimal intrusion: keep your model, prompts, sampler, and decode chain, then add configuration and application nodes only where continuation is needed. The default **Native Masked AV** path follows ideas from [Herrgott's H3 Infinite Continuation Suite](https://github.com/HerrgottMargott/Herrgotts-H3-Infinite-Continuation-Suite), protecting the previous audiovisual context with ComfyUI's native denoise masks. `Safe Native` remains available as a compatibility fallback.
 
