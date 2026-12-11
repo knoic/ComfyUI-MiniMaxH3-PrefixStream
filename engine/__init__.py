@@ -1,8 +1,14 @@
-"""Engine package for MiniMax H3 Prefix KV Caching."""
+"""Engine package for MiniMax H3 PrefixStream."""
 
-from .cache_manager import PrefixKVCacheManager, KVCacheConfig
-from .rope_aligner import TemporalCursorTracker, video_t_spans, video_t_grid
-from .fused_attention import asymmetric_cached_attention
+from .h3_grid import (
+    FRAME_PER_TOKEN,
+    VIDEO_RUN_GRID,
+    KVCacheConfig,
+    snap_to_run_grid,
+    steps_for_frames,
+    pixel_frames_to_latent_steps,
+    latent_steps_to_pixel_frames,
+)
 from .clip_bin_manager import (
     ClipMeta,
     get_base_bin_dir,
@@ -29,12 +35,13 @@ from .timeline_session_manager import (
 )
 
 __all__ = [
-    "PrefixKVCacheManager",
+    "FRAME_PER_TOKEN",
+    "VIDEO_RUN_GRID",
     "KVCacheConfig",
-    "TemporalCursorTracker",
-    "video_t_spans",
-    "video_t_grid",
-    "asymmetric_cached_attention",
+    "snap_to_run_grid",
+    "steps_for_frames",
+    "pixel_frames_to_latent_steps",
+    "latent_steps_to_pixel_frames",
     "ClipMeta",
     "get_base_bin_dir",
     "get_project_dir",

@@ -1,6 +1,6 @@
 [project]
 name = "comfyui-minimaxh3-prefixstream"
-version = "1.0.0"
+version = "2.0.0"
 description = "ComfyUI MiniMax H3 native masked AV continuation and streaming suite for long video generation."
 readme = "README.md"
 license = { text = "MIT" }

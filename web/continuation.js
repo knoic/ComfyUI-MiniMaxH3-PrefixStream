@@ -2,7 +2,7 @@ import { app } from "../../../scripts/app.js";
 
 const retiredInputs = new Set([
     "anchor_latent", "context_video_latent", "anchor_video_latent",
-    "context_audio", "session", "audio_feather_ticks", "audio_tail_carryover",
+    "context_audio", "session", "audio_feather_ticks", "audio_tail_carryover", "vae",
 ]);
 
 function removeRetiredInputs(node) {

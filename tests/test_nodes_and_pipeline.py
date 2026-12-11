@@ -48,7 +48,7 @@ class TestNodesAndPipeline(unittest.TestCase):
 
     def test_applier_exposes_only_continuation_inputs(self):
         optional = nodes.MiniMaxPrefixCacheApplierNode.INPUT_TYPES()["optional"]
-        self.assertEqual(set(optional), {"cache_config", "context_latent", "target_latent", "identity_latent", "continuation_model", "vae"})
+        self.assertEqual(set(optional), {"cache_config", "context_latent", "target_latent", "identity_latent", "continuation_model"})
         parameters = inspect.signature(nodes.MiniMaxPrefixCacheApplierNode.apply_cache).parameters
         self.assertFalse(any(p.kind == inspect.Parameter.VAR_KEYWORD for p in parameters.values()))
         self.assertTrue({"anchor_latent", "context_video_latent", "anchor_video_latent", "context_audio", "session"}.isdisjoint(parameters))
@@ -202,24 +202,31 @@ class TestNodesAndPipeline(unittest.TestCase):
 
     def test_workflow_graph_integrity(self):
         import json
-        wf_file = os.path.join(_repo_dir, "examples", "MiniMaxH3_PrefixStream_v1.0.json")
-        self.assertTrue(os.path.exists(wf_file), f"Workflow file not found at {wf_file}")
-
-        with open(wf_file, "r", encoding="utf-8") as f:
-            wf = json.load(f)
-        nodes_dict = {n["id"]: n for n in wf.get("nodes", [])}
-        links_dict = {l[0]: l for l in wf.get("links", []) if l}
-        for nid, n in nodes_dict.items():
-            if n.get("type") == "MiniMaxPrefixCacheApplier":
-                current = nodes.MiniMaxPrefixCacheApplierNode.INPUT_TYPES()
-                allowed = set(current["required"]) | set(current["optional"])
-                self.assertTrue({inp["name"] for inp in n.get("inputs", [])} <= allowed)
-            for slot, inp in enumerate(n.get("inputs", [])):
-                lid = inp.get("link")
-                if lid is not None:
-                    self.assertIn(lid, links_dict, f"Link {lid} on Node {nid} slot {slot} missing from global links!")
-                    l = links_dict[lid]
-                    self.assertEqual((l[3], l[4]), (nid, slot), f"Link {lid} target mismatch!")
+        workflow_files = [
+            os.path.join(_repo_dir, "examples", "MiniMaxH3_PrefixStream_v1.0.json"),
+            os.path.join(_repo_dir, "examples", "MiniMaxH3_LatentChain_ContinuousDecode.json"),
+        ]
+        for wf_file in workflow_files:
+            self.assertTrue(os.path.exists(wf_file), f"Workflow file not found at {wf_file}")
+            with open(wf_file, "r", encoding="utf-8") as f:
+                wf = json.load(f)
+            nodes_dict = {n["id"]: n for n in wf.get("nodes", [])}
+            links_dict = {l[0]: l for l in wf.get("links", []) if l}
+            for nid, n in nodes_dict.items():
+                ntype = n.get("type")
+                if ntype in nodes.NODE_CLASS_MAPPINGS:
+                    current = nodes.NODE_CLASS_MAPPINGS[ntype].INPUT_TYPES()
+                    allowed = set(current.get("required", {})) | set(current.get("optional", {}))
+                    self.assertTrue(
+                        {inp["name"] for inp in n.get("inputs", [])} <= allowed,
+                        f"{os.path.basename(wf_file)} node {nid} ({ntype}) has unknown inputs",
+                    )
+                for slot, inp in enumerate(n.get("inputs", [])):
+                    lid = inp.get("link")
+                    if lid is not None:
+                        self.assertIn(lid, links_dict, f"Link {lid} on Node {nid} slot {slot} missing from global links!")
+                        l = links_dict[lid]
+                        self.assertEqual((l[3], l[4]), (nid, slot), f"Link {lid} target mismatch!")
 
 
 if __name__ == "__main__":

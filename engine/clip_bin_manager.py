@@ -110,6 +110,7 @@ class ClipMeta:
     notes: Optional[str] = None
     minimax_video_start_step: int = 0
     minimax_audio_start_tick: int = 0
+    minimax_prefix_frames: Optional[int] = None
     minimax_identity_refs_json: str = "[]"
 
 
@@ -566,7 +567,7 @@ def save_clip_asset(
     audio_cpu = audio_tensor.detach().cpu().contiguous() if audio_tensor is not None else None
 
     # Frame count calculation (MiniMax H3 VAE temporal grid: steps to frames)
-    from .cache_manager import latent_steps_to_pixel_frames
+    from .h3_grid import latent_steps_to_pixel_frames
     frame_count = latent_steps_to_pixel_frames(video_cpu.shape[2])
     duration = round(frame_count / float(fps), 2)
 
@@ -575,6 +576,9 @@ def save_clip_asset(
         tensors["audio"] = audio_cpu
     state_tensors, state_metadata = encode_state(continuation_state or {})
     tensors.update(state_tensors)
+
+    raw_prefix = (continuation_state or {}).get("minimax_prefix_frames")
+    prefix_frames_val = int(raw_prefix) if raw_prefix is not None else None
 
     meta_obj = ClipMeta(
         clip_id=clip_id,
@@ -593,6 +597,7 @@ def save_clip_asset(
         associated_video_path=associated_video_path,
         minimax_video_start_step=int(state_metadata["minimax_video_start_step"]),
         minimax_audio_start_tick=int(state_metadata["minimax_audio_start_tick"]),
+        minimax_prefix_frames=prefix_frames_val,
         minimax_identity_refs_json=state_metadata["minimax_identity_refs_json"],
     )
 

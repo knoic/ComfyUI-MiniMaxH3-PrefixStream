@@ -21,8 +21,6 @@ from comfy.model_base import MiniMaxH3
 from comfy.model_sampling import CONST
 from comfy.ldm.minimax.model import PackedLayout, MiniMaxH3Model
 from comfy.ldm.minimax.model import time_shift_sigma
-from comfy_extras.nodes_images import ImageAddNoise
-from pipeline.context_noise import noise_reference_frames
 plugin_spec = importlib.util.spec_from_file_location("prefixstream_test_nodes", repo / "nodes.py")
 nodes = importlib.util.module_from_spec(plugin_spec)
 plugin_spec.loader.exec_module(nodes)
@@ -97,10 +95,6 @@ def check_scaled_audio_sampling():
 
 def main():
     nodes._require_native_masked_av_support()
-    pixels = torch.full((22, 4, 4, 3), 0.5)
-    noised = noise_reference_frames(pixels)
-    assert torch.equal(noised[:1], ImageAddNoise.execute(pixels[:1], 0, 0.4)[0])
-    assert torch.equal(noised[-1:], pixels[-1:])
     torch.manual_seed(42)
     v, a = torch.randn(1, 24, 37, 2, 2), torch.randn(1, 32, 2, 207)
     original = v[:, :, :1].clone()

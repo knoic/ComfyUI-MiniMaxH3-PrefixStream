@@ -30,16 +30,24 @@ logger = logging.getLogger("minimax_prefix_stream")
 
 try:
     from .engine.continuation_state import encode_state, decode_state, prepare_identity_references, ANCHOR_KEY
-    from .engine.cache_manager import (
+    from .engine.h3_grid import (
         KVCacheConfig,
-        PrefixKVCacheManager,
         pixel_frames_to_latent_steps,
         latent_steps_to_pixel_frames,
     )
     from .pipeline.long_video_director import LongVideoSession
     from .pipeline.disk_stream import MiniMaxDiskVideoStreamNode
     from .pipeline.native_masked_av import apply_native_masked_av, latent_boundaries
-    from .pipeline.context_noise import encode_noisy_prefix
+    from .pipeline.latent_stitcher import (
+        stitch_latent_chain,
+        load_clip_bin_lineage_latents,
+        decode_clip_bin_lineage_range,
+        decode_single_clip_with_context,
+        decode_video_continuous,
+        decode_audio_chunked,
+        DEFAULT_AUDIO_CHUNK_CORE_TICKS,
+        DEFAULT_AUDIO_CHUNK_HALO_TICKS,
+    )
     from .pipeline.seam_protector import (
         audio_equal_power_crossfade,
         latent_soft_blend,
@@ -77,16 +85,24 @@ try:
     )
 except (ImportError, ValueError):
     from engine.continuation_state import encode_state, decode_state, prepare_identity_references, ANCHOR_KEY
-    from engine.cache_manager import (
+    from engine.h3_grid import (
         KVCacheConfig,
-        PrefixKVCacheManager,
         pixel_frames_to_latent_steps,
         latent_steps_to_pixel_frames,
     )
     from pipeline.long_video_director import LongVideoSession
     from pipeline.disk_stream import MiniMaxDiskVideoStreamNode
     from pipeline.native_masked_av import apply_native_masked_av, latent_boundaries
-    from pipeline.context_noise import encode_noisy_prefix
+    from pipeline.latent_stitcher import (
+        stitch_latent_chain,
+        load_clip_bin_lineage_latents,
+        decode_clip_bin_lineage_range,
+        decode_single_clip_with_context,
+        decode_video_continuous,
+        decode_audio_chunked,
+        DEFAULT_AUDIO_CHUNK_CORE_TICKS,
+        DEFAULT_AUDIO_CHUNK_HALO_TICKS,
+    )
     from pipeline.seam_protector import (
         audio_equal_power_crossfade,
         latent_soft_blend,
@@ -166,15 +182,11 @@ class MiniMaxPrefixCacheConfigNode:
                 }),
                 "audio_feather_ticks": ("INT", {
                     "default": 0, "min": 0, "max": 16, "step": 1,
-                    "tooltip": "仅 Masked Prefix 模式生效：音频前缀末尾允许重新生成的 tick 数。0 完全保护；大于 0 会释放部分音频，可能改变交接声音。开启 reference_noise 时强制为 0。"
+                    "tooltip": "仅 Masked Prefix 模式生效：音频前缀末尾允许重新生成的 tick 数。0 完全保护；大于 0 会释放部分音频，可能改变交接声音。"
                 }),
                 "video_context_denoise": ("FLOAT", {
                     "default": 0.0, "min": 0.0, "max": 1.0, "step": 0.01,
                     "tooltip": "实验项：0 完全冻结视频前缀；大于 0 使用原生软遮罩允许修正历史上下文。可对比 0/0.03/0.06；可能改善历史斑纹，也可能破坏接缝和运动一致性，尚无 H3 画质验证。"
-                }),
-                "reference_noise": ("BOOLEAN", {
-                    "default": False, "label_on": "开启", "label_off": "关闭",
-                    "tooltip": "参考帧渐变注噪：所有档位均从 0.4 平滑降至末帧 0。使用带噪/干净两次 VAE 编码的差值作用于原始 latent，避免直接替换造成额外编码偏差。继承的音频不注噪。需接视频 vae 和上一段完整 latent；仅支持 Native Masked AV。"
                 }),
                 "audio_continuation_mode": (["Masked Prefix", "Native Audio Guide"], {
                     "default": "Masked Prefix",
@@ -195,7 +207,6 @@ class MiniMaxPrefixCacheConfigNode:
         audio_tail_carryover: str = "Match Video Handover",
         audio_feather_ticks: int = 0,
         video_context_denoise: float = 0.0,
-        reference_noise: bool = False,
         audio_continuation_mode: str = "Masked Prefix",
         **kwargs
     ) -> Tuple[KVCacheConfig]:
@@ -212,7 +223,6 @@ class MiniMaxPrefixCacheConfigNode:
             audio_tail_carryover=audio_tail_carryover,
             audio_feather_ticks=int(audio_feather_ticks),
             video_context_denoise=float(video_context_denoise),
-            reference_noise=bool(reference_noise),
             audio_continuation_mode=audio_continuation_mode,
         )
         return (config,)
@@ -373,7 +383,6 @@ class MiniMaxPrefixCacheApplierNode:
                 "target_latent": ("LATENT", {"tooltip": "连接 MiniMaxH3ReferenceToVideo 的目标 LATENT；Native Masked AV 会输出带独立音视频 noise_mask 的采样 latent。"}),
                 "identity_latent": ("LATENT", {"tooltip": "可选的固定人物/外观参考：原始参考图经 H3 VAE 编码的 latent，或首段完整 latent（仅取首帧）。续写时作为独立参考，不覆盖运动前缀。"}),
                 "continuation_model": ("MODEL", {"tooltip": "可选，仅在有 context_latent 的续写段使用。可连接经原生 LoRA 节点加载纠偏 LoRA 的模型；首段仍使用 model。不会自动下载或加载 LoRA。"}),
-                "vae": ("VAE", {"tooltip": "仅开启 reference_noise 时需要，连接原生 H3 视频 VAE。关闭注噪时不使用。"}),
             }
         }
 
@@ -391,18 +400,10 @@ class MiniMaxPrefixCacheApplierNode:
         target_latent: Optional[Dict[str, Any]] = None,
         identity_latent: Optional[Dict[str, Any]] = None,
         continuation_model: Optional[Any] = None,
-        vae: Optional[Any] = None,
     ) -> Tuple[Any, Any, LongVideoSession, Optional[Dict[str, Any]]]:
         cfg = cache_config or KVCacheConfig()
         sess = LongVideoSession(cfg)
         ctx_target = context_latent
-        if cfg.reference_noise and ctx_target is not None:
-            if not cfg.is_native_masked_av_mode():
-                raise ValueError("参考帧注噪需要 Native Masked AV 模式")
-            if vae is None:
-                raise ValueError("开启 reference_noise 后，请将 H3 视频 VAE 连接到 Applier 的 vae 输入")
-            if int(ctx_target.get("minimax_video_start_step", 0)) != 0:
-                raise ValueError("参考帧注噪需要上一段完整 latent，请使用采样器完整输出而非裁切后的 latent")
         if ctx_target is not None and continuation_model is not None:
             model = continuation_model
 
@@ -475,14 +476,12 @@ class MiniMaxPrefixCacheApplierNode:
                     source_audio=a_ctx_from_latent,
                     context_frames=cfg.rolling_frames,
                     audio_tail_carryover=cfg.audio_tail_carryover,
-                    audio_feather_ticks=0 if cfg.reference_noise else cfg.audio_feather_ticks,
+                    audio_feather_ticks=cfg.audio_feather_ticks,
                     source_start_step=int(ctx_target.get("minimax_video_start_step", 0)),
                     source_audio_start_tick=int(ctx_target.get("minimax_audio_start_tick", 0)),
                     video_context_denoise=cfg.video_context_denoise,
                 )
             except ValueError as exc:
-                if cfg.reference_noise:
-                    raise
                 geometry_errors = (
                     "at least 5 source frames",
                     "consume the whole target",
@@ -491,11 +490,6 @@ class MiniMaxPrefixCacheApplierNode:
                 if any(text in str(exc) for text in geometry_errors):
                     return safe_native_result(exc)
                 raise
-            if cfg.reference_noise:
-                prefix = encode_noisy_prefix(vae, v_ctx, plan)
-                out_v[:, :, :plan["context_steps"]] = prefix.to(out_v)
-                logger.info("Reference noise: %d frames, cosine 0.4 to final pixel frame 0, paired-encode delta; inherited audio unchanged.",
-                            plan["actual_context_frames"])
             out_cond = _drop_head_keyframes(conditioning, int(plan["actual_context_frames"]))
             if cfg.audio_continuation_mode == "Native Audio Guide":
                 # Use the same native condition consumed by MiniMaxH3AddGuide.
@@ -1030,24 +1024,14 @@ class MiniMaxClipBinSaverNode:
                 "latent": ("LATENT", {"tooltip": "【核心音画潜空间】采样器输出的原生联合音画 Latent (支持 MiniMax H3 官方 NestedTensor，包含完整视频与音频潜空间)"}),
                 "project_name": ("STRING", {
                     "default": "Default_Project",
-                    "tooltip": "【项目/分镜箱名称】指定当前镜头归档的项目库（例如：科幻短片、广告场景1）。不同项目之间素材完全隔离，方便多故事独立管理"
-                }),
-                "shot_tag": ("STRING", {
-                    "default": "Auto (自动编号)",
-                    "tooltip": "【镜头标签/备注】镜头的编号或简要动作描述（如：'Shot 1'、'男主回眸'、'远景空镜'）。填 'Auto (自动编号)' 时系统将根据项目内已有镜头数量自动顺延递增为 Shot 1, Shot 2..."
-                }),
-                "rating": ("INT", {
-                    "default": 4, "min": 1, "max": 5, "step": 1,
-                    "tooltip": "【镜头星标打分】1~5 星质量评级。后续使用 Clip Bin Picker 加载接力时，可按星级一键过滤掉废案镜头，只接力高分镜头"
+                    "tooltip": "【项目/分镜箱名称】未连接 clip_context 时手动指定归档项目；连接 clip_context 后自动跟随媒体库当前项目"
                 }),
             },
             "optional": {
-                "images": ("IMAGE", {"tooltip": "【渲染像素画面】连接当前片段解码后的画面 (来自 VAEDecode 或 TrimPrefix)。连接后系统将自动截取真实的首帧与尾帧，生成超高清并排缩略图卡片！"}),
-                "audio": ("AUDIO", {"tooltip": "【音频流】连接当前片段的音频 (来自 TrimPrefix 或 VAEDecodeAudio)。当自动编码保存 MP4 视频时，将作为音轨同步封装"}),
-                "prompt": ("STRING", {"default": "", "tooltip": "【本段正向提示词】连接输入文本 (Input Text/Prompt)。自动入库保存到 meta.json，以便后续回顾镜头剧情与接力参考"}),
-                "parent_clip_id": ("STRING", {"default": "", "tooltip": "【父镜头血缘ID】连接上一段 Clip Bin Picker 输出的 clip_id。用于在元数据中清晰记录多版本分支历史与承接血缘"}),
-                "video_file_name": (any_type, {"default": "", "tooltip": "【关联合成视频名】连接当前片段合成保存节点 (VHS_VideoCombine) 的 Filenames 输出，或手动输入关联的 MP4 文件名，系统将自动将该视频归档到资产包中"}),
-                "save_video": ("BOOLEAN", {"default": True, "tooltip": "【归档完整视频】是否在资产包内归档或编码生成完整 MP4 视频文件。开启后 Clip Bin Picker 画廊将支持悬停实时微动播放与声画视听弹窗！"}),
+                "clip_context": ("MINIMAX_CLIP_CONTEXT", {"tooltip": "【上下文总线（推荐）】直接连接媒体库选择器的 clip_context 输出，自动同步当前项目名与父镜头 ID。"}),
+                "images": ("IMAGE", {"tooltip": "【渲染像素画面】连接当前片段解码后的画面，用于生成首尾帧缩略图。"}),
+                "video_file_name": (any_type, {"forceInput": True, "tooltip": "【关联合成视频名】连接 VHS_VideoCombine 的 Filenames 输出，直接归档带音轨的 MP4。"}),
+                "prompt": ("STRING", {"forceInput": True, "tooltip": "【本段正向提示词】连接提示词文本，自动记录到镜头详情中。"}),
             }
         }
 
@@ -1062,17 +1046,26 @@ class MiniMaxClipBinSaverNode:
         latent: Dict[str, Any],
         project_name: str = "Default_Project",
         shot_tag: str = "Auto (自动编号)",
-        rating: int = 4,
+        rating: int = 3,
         images: Optional[torch.Tensor] = None,
         audio: Optional[Dict[str, Any]] = None,
         prompt: str = "",
         parent_clip_id: str = "",
         video_file_name: Any = "",
         save_video: bool = True,
+        clip_context: Optional[Dict[str, Any]] = None,
         **kwargs
     ) -> Dict[str, Any]:
         if latent is None:
             raise ValueError("MiniMaxClipBinSaver: 'latent' input is required.")
+
+        if isinstance(clip_context, dict):
+            ctx_proj = str(clip_context.get("project_name", "") or "").strip()
+            if ctx_proj:
+                project_name = ctx_proj
+            ctx_parent = str(clip_context.get("clip_id", "") or "").strip()
+            if not (parent_clip_id or "").strip() and ctx_parent and ctx_parent != "[INITIAL_GENERATION]":
+                parent_clip_id = ctx_parent
 
         video, audio_lat = _unpack_latent(latent)
         if video is None:
@@ -1190,6 +1183,10 @@ class MiniMaxClipBinPickerNode:
                     "default": "",
                     "tooltip": "【自定义物理路径覆盖】可选高级选项。填入绝对路径可直接载入任意磁盘目录下的 Clip Bin 镜头文件夹"
                 }),
+                "export_start_clip_id": ("STRING", {
+                    "default": "",
+                    "tooltip": "【导出起点镜头 ID】留空默认从根镜头导出到当前选中镜头；在树谱上点击某张卡片的“起点”即可仅导出该区间（或单段）"
+                }),
                 "view_mode": ([
                     "Deck (卡片流)",
                     "Tree (关系树)"
@@ -1200,10 +1197,48 @@ class MiniMaxClipBinPickerNode:
             }
         }
 
-    RETURN_TYPES = ("LATENT", "IMAGE", "IMAGE", "STRING", "STRING")
-    RETURN_NAMES = ("latent", "tail_frame", "first_frame", "prompt", "clip_id")
+    RETURN_TYPES = ("LATENT", "IMAGE", "IMAGE", "STRING", "STRING", "STRING", "MINIMAX_CLIP_CONTEXT")
+    RETURN_NAMES = ("latent", "tail_frame", "first_frame", "prompt", "clip_id", "lineage", "clip_context")
     FUNCTION = "pick_clip"
     CATEGORY = "MiniMaxH3/ClipBin"
+
+    @classmethod
+    def IS_CHANGED(
+        cls,
+        project_name: str = "Default_Project",
+        mode: str = "Auto (首段全新 / 后续自动接力)",
+        filter_rating: str = "All (1-5 ⭐)",
+        clip_selection: str = "latest",
+        custom_clip_path: str = "",
+        export_start_clip_id: str = "",
+        **kwargs,
+    ) -> str:
+        p_name = (project_name or "Default_Project").strip()
+        sig_parts = [
+            p_name,
+            str(mode or ""),
+            str(filter_rating or ""),
+            str(clip_selection or ""),
+            str(custom_clip_path or ""),
+            str(export_start_clip_id or ""),
+        ]
+        try:
+            proj_dir = get_project_dir(p_name)
+            idx_path = os.path.join(proj_dir, ".bin_index.json")
+            if os.path.isfile(idx_path):
+                st = os.stat(idx_path)
+                sig_parts.append(f"{st.st_mtime_ns}:{st.st_size}")
+            else:
+                sig_parts.append("no_index")
+            custom_p = (custom_clip_path or "").strip().strip('"').strip("'")
+            if custom_p and os.path.isdir(custom_p):
+                meta_p = os.path.join(custom_p, "meta.json")
+                if os.path.isfile(meta_p):
+                    mst = os.stat(meta_p)
+                    sig_parts.append(f"custom:{mst.st_mtime_ns}:{mst.st_size}")
+        except Exception:
+            sig_parts.append("stat_err")
+        return "|".join(sig_parts)
 
 
     def pick_clip(
@@ -1213,6 +1248,7 @@ class MiniMaxClipBinPickerNode:
         filter_rating: str = "All (1-5 ⭐)",
         clip_selection: str = "latest",
         custom_clip_path: str = "",
+        export_start_clip_id: str = "",
         view_mode: str = "Deck (卡片流)",
         **kwargs
     ) -> Dict[str, Any]:
@@ -1239,9 +1275,15 @@ class MiniMaxClipBinPickerNode:
                 logger.info("[Clip Bin Picker] Operating in Initial Generation mode for project '%s' (Zero prior context).", p_name)
                 card = create_placeholder_card("✨ Initial Clip Mode", f"Project: {p_name} | Ready for First Clip (No Context)")
                 placeholder_tensor = pil_to_tensor(card)
+                initial_ctx = {
+                    "project_name": p_name,
+                    "clip_id": "[INITIAL_GENERATION]",
+                    "prev_latent": None,
+                    "lineage": "",
+                }
                 return {
                     "ui": {"images": []},
-                    "result": (None, placeholder_tensor, placeholder_tensor, "", "[INITIAL_GENERATION]")
+                    "result": (None, placeholder_tensor, placeholder_tensor, "", "[INITIAL_GENERATION]", "", initial_ctx)
                 }
 
             if not clips:
@@ -1284,9 +1326,22 @@ class MiniMaxClipBinPickerNode:
         logger.info("[Clip Bin Picker] Loaded clip '%s' (%s frames | ⭐%s | tag: '%s')",
                     target_clip_id, frames, meta_dict.get("rating", 3), meta_dict.get("shot_tag", ""))
 
+        import json as _json
+        lineage_payload = _json.dumps({
+            "project": p_name,
+            "start_clip_id": (export_start_clip_id or "").strip(),
+            "end_clip_id": target_clip_id,
+        }, ensure_ascii=False)
+        clip_context = {
+            "project_name": p_name,
+            "clip_id": target_clip_id,
+            "prev_latent": out_latent,
+            "lineage": lineage_payload,
+        }
+
         return {
             "ui": {"images": []},
-            "result": (out_latent, tail_tensor, first_tensor, prompt_str, target_clip_id)
+            "result": (out_latent, tail_tensor, first_tensor, prompt_str, target_clip_id, lineage_payload, clip_context)
         }
 
 
@@ -1728,6 +1783,154 @@ class MiniMaxVideoPatchReassemblerNode:
         return (out_imgs, out_aud, is_all_done, status_text)
 
 
+class MiniMaxClipBinLineageDecodeNode:
+    """All-in-one seamless Clip Bin exporter: auto-detects per-window overlaps,
+    supports full lineage, sub-range, or single-clip export with automatic
+    leading/trailing context Halo, and runs one continuous chunked Video + Audio VAE decode.
+    """
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "video_vae": ("VAE",),
+                "lineage": ("STRING", {
+                    "forceInput": True,
+                    "tooltip": "直接连接 MiniMaxClipBinTreePicker / Picker 的 lineage（或 clip_id）输出。全自动识别项目、起点与终点区间及每段真实重叠帧数。",
+                }),
+            },
+            "optional": {
+                "audio_vae": ("VAE", {"tooltip": "可选：MiniMax H3 Audio VAE。未连接时仅导出视频。"}),
+                "use_context_halo": ("BOOLEAN", {
+                    "default": True,
+                    "tooltip": "推荐开启：导出单段或中间子区间时自动借用前后相邻镜头的 Latent 上下文做 Halo 连续解码后裁切，消除首尾 VAE 边界劣化。",
+                }),
+            },
+        }
+
+    RETURN_TYPES = ("IMAGE", "AUDIO", "INT", "STRING")
+    RETURN_NAMES = ("images", "audio", "total_frames", "export_report")
+    FUNCTION = "export_lineage"
+    CATEGORY = "MiniMaxH3/ClipBin"
+
+    def export_lineage(
+        self,
+        video_vae: Any,
+        lineage: str,
+        audio_vae: Optional[Any] = None,
+        use_context_halo: bool = True,
+        audio_chunk_core_ticks: int = DEFAULT_AUDIO_CHUNK_CORE_TICKS,
+        audio_chunk_halo_ticks: int = DEFAULT_AUDIO_CHUNK_HALO_TICKS,
+        global_audio_normalize: bool = True,
+    ) -> Tuple[torch.Tensor, Optional[Dict[str, Any]], int, str]:
+        import json as _json
+
+        raw = (lineage or "").strip()
+        if not raw or raw == "[INITIAL_GENERATION]":
+            raise ValueError("MiniMaxClipBinLineageDecode: 请先在媒体库中选择一个已生成的镜头作为导出目标")
+
+        project_name = ""
+        start_clip_id = ""
+        end_clip_id = raw
+        if raw.startswith("{"):
+            try:
+                parsed = _json.loads(raw)
+                project_name = str(parsed.get("project", "") or "").strip()
+                start_clip_id = str(parsed.get("start_clip_id", "") or "").strip()
+                end_clip_id = str(parsed.get("end_clip_id", "") or "").strip()
+            except Exception as exc:
+                raise ValueError(f"Invalid lineage JSON: {exc}") from exc
+
+        if not end_clip_id or end_clip_id == "[INITIAL_GENERATION]":
+            raise ValueError("MiniMaxClipBinLineageDecode: 未找到有效的末端 clip_id")
+
+        images, audio_out, info = decode_clip_bin_lineage_range(
+            project_name=project_name,
+            end_clip_id=end_clip_id,
+            video_vae=video_vae,
+            audio_vae=audio_vae,
+            start_clip_id=start_clip_id,
+            use_context_halo=bool(use_context_halo),
+            audio_chunk_core_ticks=int(audio_chunk_core_ticks),
+            audio_chunk_halo_ticks=int(audio_chunk_halo_ticks),
+            global_audio_normalize=bool(global_audio_normalize),
+        )
+        out_frames = int(info["output_frames"])
+        halo_desc = (
+            f"lead_crop={info['lead_crop_frames']}f, tail_halo={info['tail_halo_video_steps']}v/{info['tail_halo_audio_ticks']}a"
+        )
+        report = (
+            f"Exported {info['window_count']} clip(s) [{info['project_name']}] -> "
+            f"{out_frames} frames (~{out_frames / 24.0:.2f}s) | {halo_desc}"
+        )
+        logger.info("[Clip Bin Lineage Decode] %s", report)
+        return (images, audio_out, out_frames, report)
+
+
+class MiniMaxContextAVVAEDecodeNode:
+    """Single-clip AV VAE decoder that merges the full previous clip latent (when provided)
+    into one continuous chunked Video + Audio VAE decode pass and crops out only the new clip body.
+
+    Eliminates opening-frame flicker, boundary blur, and loudness jumps during live continuation
+    sampling without requiring separate VAEDecode, VAEDecodeAudio, and TrimPrefix nodes.
+    """
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "video_vae": ("VAE",),
+                "curr_latent": ("LATENT", {
+                    "tooltip": "当前采样器输出的联合 AV Latent。",
+                }),
+            },
+            "optional": {
+                "audio_vae": ("VAE", {
+                    "tooltip": "可选：MiniMax H3 Audio VAE。未连接时仅解码视频。",
+                }),
+                "prev_latent": ("LATENT", {
+                    "tooltip": "可选：上一段的完整 Latent（接自媒体库选择器）。连接后自动将完整上一段拼在前面合并解码再精准裁切，最大化消除首段画质与音量劣化；首段无上文时自动直出。",
+                }),
+                "clip_context": ("MINIMAX_CLIP_CONTEXT", {
+                    "tooltip": "可选：连接媒体库选择器的 clip_context 总线（与 prev_latent 二选一），自动读取上一段完整 Latent 参与合并无损解码。",
+                }),
+            },
+        }
+
+    RETURN_TYPES = ("IMAGE", "AUDIO", "INT")
+    RETURN_NAMES = ("images", "audio", "total_frames")
+    FUNCTION = "decode_with_context"
+    CATEGORY = "MiniMaxH3/PrefixStream"
+
+    def decode_with_context(
+        self,
+        video_vae: Any,
+        curr_latent: Dict[str, Any],
+        audio_vae: Optional[Any] = None,
+        prev_latent: Optional[Dict[str, Any]] = None,
+        clip_context: Optional[Dict[str, Any]] = None,
+        **kwargs,
+    ) -> Tuple[torch.Tensor, Optional[Dict[str, Any]], int]:
+        if prev_latent is None and isinstance(clip_context, dict):
+            prev_latent = clip_context.get("prev_latent")
+        images, audio_out, info = decode_single_clip_with_context(
+            video_vae=video_vae,
+            curr_latent=curr_latent,
+            audio_vae=audio_vae,
+            prev_latent=prev_latent,
+        )
+        out_frames = int(info["output_frames"])
+        logger.info(
+            "[Context AV VAE Decode] used_prev_context=%s, decoded_steps=%d, lead_crop=%df -> output=%df (~%.2fs)",
+            info["used_prev_context"],
+            info["decoded_video_steps"],
+            info["lead_crop_frames"],
+            out_frames,
+            out_frames / 24.0,
+        )
+        return (images, audio_out, out_frames)
+
+
 NODE_CLASS_MAPPINGS = {
     "MiniMaxDiskVideoStream": MiniMaxDiskVideoStreamNode,
     "MiniMaxPrefixCacheConfig": MiniMaxPrefixCacheConfigNode,
@@ -1735,11 +1938,15 @@ NODE_CLASS_MAPPINGS = {
     "MiniMaxTrimPrefix": MiniMaxTrimPrefixLatentNode,
     "MiniMaxTrimPrefixLatent": MiniMaxTrimPrefixLatentNode,
     "MiniMaxLongVideoStitcher": MiniMaxLongVideoStitcherNode,
+    "MiniMaxClipBinLineageDecode": MiniMaxClipBinLineageDecodeNode,
+    "MiniMaxContextAVVAEDecode": MiniMaxContextAVVAEDecodeNode,
     "MiniMaxCacheMonitor": MiniMaxCacheMonitorNode,
     "MiniMaxSaveLatent": MiniMaxSaveLatentNode,
     "MiniMaxLoadLatent": MiniMaxLoadLatentNode,
     "MiniMaxClipBinSaver": MiniMaxClipBinSaverNode,
+    "PrefixStreamClipBinSaver": MiniMaxClipBinSaverNode,
     "MiniMaxClipBinPicker": MiniMaxClipBinPickerNode,
+    "PrefixStreamClipBinPicker": MiniMaxClipBinPickerNode,
     "MiniMaxClipBinTreePicker": MiniMaxClipBinTreePickerNode,
     "MiniMaxSafeVAEDecode": MiniMaxSafeVAEDecodeNode,
     "MiniMaxSafeVAEDecodeAudio": MiniMaxSafeVAEDecodeAudioNode,
@@ -1754,11 +1961,15 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "MiniMaxTrimPrefix": "MiniMax H3 Trim Prefix (AV Master, Zero Flicker)",
     "MiniMaxTrimPrefixLatent": "MiniMax H3 Trim Prefix Latent (AV Master)",
     "MiniMaxLongVideoStitcher": "MiniMax H3 Long Video Stitcher (AV Seamless)",
+    "MiniMaxClipBinLineageDecode": "🎬 MiniMax H3 Clip Bin Lineage Decode (一键无缝导出)",
+    "MiniMaxContextAVVAEDecode": "🎬 MiniMax H3 Context AV VAE Decode (带前段上下文无损解码)",
     "MiniMaxCacheMonitor": "MiniMax H3 Cache Telemetry Monitor",
     "MiniMaxSaveLatent": "MiniMax H3 Save AV Latent (Standalone)",
     "MiniMaxLoadLatent": "MiniMax H3 Load AV Latent (Standalone)",
     "MiniMaxClipBinSaver": "MiniMax H3 Clip Bin Saver (Media Pool)",
+    "PrefixStreamClipBinSaver": "MiniMax H3 Clip Bin Saver (PrefixStream)",
     "MiniMaxClipBinPicker": "MiniMax H3 Clip Bin Picker (Gallery Loader)",
+    "PrefixStreamClipBinPicker": "MiniMax H3 Clip Bin Picker (PrefixStream)",
     "MiniMaxClipBinTreePicker": "MiniMax H3 Clip Bin Tree Picker (Lineage Graph)",
     "MiniMaxSafeVAEDecode": "MiniMax H3 Safe VAE Decode (Video)",
     "MiniMaxSafeVAEDecodeAudio": "MiniMax H3 Safe VAE Decode (Audio)",

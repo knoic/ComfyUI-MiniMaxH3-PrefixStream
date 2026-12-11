@@ -36,8 +36,8 @@ from .timeline_session_manager import (
 )
 
 @project_locked
-def get_project_clips_api(project_name: str) -> Dict[str, Any]:
-    """Retrieves full clip metadata and relative thumbnail paths for the frontend."""
+def _get_single_project_clips_locked(project_name: str) -> Dict[str, Any]:
+    """Retrieves full clip metadata and relative thumbnail paths for one project under its lock."""
     p_name = (project_name or "Default_Project").strip()
     idx = load_project_index(p_name)
     clips = idx.get("clips", [])
@@ -111,6 +111,8 @@ def get_project_clips_api(project_name: str) -> Dict[str, Any]:
         enriched["thumbnail_file"] = preview_file
         enriched["subfolder"] = subfolder
         enriched["thumbnail_url"] = "/view?" + urlencode({"filename": preview_file, "subfolder": subfolder, "type": "output"}) if preview_file else ""
+        enriched["tail_frame_url"] = "/view?" + urlencode({"filename": "tail_frame.png", "subfolder": subfolder, "type": "output"}) if os.path.isfile(tail_path) else ""
+        enriched["first_frame_url"] = "/view?" + urlencode({"filename": "first_frame.png", "subfolder": subfolder, "type": "output"}) if os.path.isfile(first_path) else ""
         enriched["has_video"] = has_video
         enriched["video_file"] = video_file if has_video else ""
         enriched["video_url"] = video_url
@@ -119,9 +121,28 @@ def get_project_clips_api(project_name: str) -> Dict[str, Any]:
     return {
         "project_name": p_name,
         "total_clips": len(enriched_clips),
-        "available_projects": list_projects(),
         "clips": enriched_clips,
     }
+
+
+def get_project_clips_api(project_name: str) -> Dict[str, Any]:
+    """Retrieves full clip metadata and project summaries without nesting per-project locks."""
+    result = _get_single_project_clips_locked(project_name)
+    p_name = result["project_name"]
+    enriched_clips = result["clips"]
+
+    available = list_projects()
+    project_summaries = []
+    for proj in available:
+        try:
+            p_clips = enriched_clips if proj == p_name else load_project_index(proj).get("clips", [])
+            project_summaries.append({"name": proj, "count": len(p_clips)})
+        except Exception:
+            project_summaries.append({"name": proj, "count": 0})
+
+    result["available_projects"] = available
+    result["project_summaries"] = project_summaries
+    return result
 
 
 @project_locked

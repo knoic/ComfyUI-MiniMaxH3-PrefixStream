@@ -8,8 +8,7 @@ import logging
 import torch
 
 try:
-    from ..engine.cache_manager import (
-        PrefixKVCacheManager,
+    from ..engine.h3_grid import (
         KVCacheConfig,
         latent_steps_to_pixel_frames,
         pixel_frames_to_latent_steps,
@@ -17,11 +16,9 @@ try:
         steps_for_frames,
         VIDEO_RUN_GRID,
     )
-    from ..engine.rope_aligner import TemporalCursorTracker
     from .seam_protector import audio_equal_power_crossfade, latent_soft_blend, trim_prefix_frames
 except (ImportError, ValueError):
-    from engine.cache_manager import (
-        PrefixKVCacheManager,
+    from engine.h3_grid import (
         KVCacheConfig,
         latent_steps_to_pixel_frames,
         pixel_frames_to_latent_steps,
@@ -29,7 +26,6 @@ except (ImportError, ValueError):
         steps_for_frames,
         VIDEO_RUN_GRID,
     )
-    from engine.rope_aligner import TemporalCursorTracker
     from pipeline.seam_protector import audio_equal_power_crossfade, latent_soft_blend, trim_prefix_frames
 
 logger = logging.getLogger("minimax_prefix_stream")
@@ -134,8 +130,6 @@ class LongVideoSession:
 
     def __init__(self, config: Optional[KVCacheConfig] = None):
         self.config = config or KVCacheConfig()
-        self.cache_manager = PrefixKVCacheManager(self.config)
-        self.cursor_tracker = TemporalCursorTracker()
 
         self.current_clip_index: int = 0
         self.last_rolling_steps: int = 0
@@ -160,9 +154,6 @@ class LongVideoSession:
         2. Injects keyframe anchors into conditioning while purging colliding prior anchors.
         3. Configures model: in Safe Native mode, retains 100% native ComfyUI DiT attention.
         """
-        # Reset cache manager state for upcoming clip's Step-1 online capture if enabled
-        self.cache_manager.reset_for_next_clip()
-
         tail_video = None
         tail_audio = None
         self.last_rolling_steps = 0
@@ -235,9 +226,7 @@ class LongVideoSession:
         return delivered_video, delivered_audio
 
     def reset(self):
-        """Clears all caches and restarts session from scratch."""
-        self.cache_manager.clear_all()
-        self.cursor_tracker.reset()
+        """Resets session state from scratch."""
         self.current_clip_index = 0
         self.last_rolling_steps = 0
         self.last_rolling_frames = 0

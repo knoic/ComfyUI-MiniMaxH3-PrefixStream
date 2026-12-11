@@ -93,6 +93,30 @@ class TestClipBinAPI(unittest.TestCase):
         self.assertEqual(data_after_del["total_clips"], 1)
         self.assertEqual(data_after_del["clips"][0]["clip_id"], meta1.clip_id)
 
+    def test_concurrent_multi_project_list_does_not_deadlock(self):
+        import threading
+        # Ensure two distinct projects exist on disk
+        get_project_clips_api("Concurrent_Proj_A")
+        get_project_clips_api("Concurrent_Proj_B")
+
+        errors = []
+        def worker(proj_name):
+            try:
+                for _ in range(25):
+                    res = get_project_clips_api(proj_name)
+                    assert "project_summaries" in res
+            except Exception as exc:
+                errors.append(exc)
+
+        t1 = threading.Thread(target=worker, args=("Concurrent_Proj_A",))
+        t2 = threading.Thread(target=worker, args=("Concurrent_Proj_B",))
+        t1.start()
+        t2.start()
+        t1.join(timeout=5.0)
+        t2.join(timeout=5.0)
+        self.assertFalse(t1.is_alive() or t2.is_alive(), "Deadlock detected in concurrent get_project_clips_api")
+        self.assertEqual(errors, [])
+
     def test_register_routes_safe_without_server(self):
         # Should execute cleanly without raising exception even when server is absent
         register_clip_bin_routes()

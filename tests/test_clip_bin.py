@@ -42,7 +42,9 @@ class TestClipBin(unittest.TestCase):
             ), mock.patch.object(nodes, "load_clip_asset") as load:
                 result = picker_class().pick_clip(clip_selection="initial")["result"]
                 self.assertIsNone(result[0])
-                self.assertEqual(result[3:], ("", "[INITIAL_GENERATION]"))
+                self.assertEqual(result[3:6], ("", "[INITIAL_GENERATION]", ""))
+                self.assertEqual(result[6]["project_name"], "Default_Project")
+                self.assertIsNone(result[6]["prev_latent"])
                 load.assert_not_called()
                 with self.assertRaisesRegex(ValueError, "Strict Chaining requires a clip"):
                     picker_class().pick_clip(clip_selection="initial", mode="Strict Chaining")
@@ -93,12 +95,36 @@ class TestClipBin(unittest.TestCase):
             )
 
             assert "result" in res_pick and "ui" in res_pick
-            out_latent, tail_frame, first_frame, prompt_str, loaded_id = res_pick["result"]
+            out_latent, tail_frame, first_frame, prompt_str, loaded_id, lineage_json, clip_ctx = res_pick["result"]
 
             assert loaded_id == clip_id
             assert prompt_str == "A spaceship descending through clouds"
             assert tail_frame.shape == (1, 64, 64, 3)
             assert first_frame.shape == (1, 64, 64, 3)
+            assert clip_ctx["project_name"] == "SciFi_Film"
+            assert clip_ctx["clip_id"] == clip_id
+            assert clip_ctx["prev_latent"] is out_latent
+
+            # Verify Saver auto-syncs project_name and parent_clip_id from clip_context
+            res_save_2 = saver.save_clip(
+                latent=latent,
+                project_name="Default_Project",
+                shot_tag="Auto (自动编号)",
+                clip_context=clip_ctx,
+            )
+            clip_id_2, _, bin_path_2 = res_save_2["result"]
+            assert "SciFi_Film" in bin_path_2
+            with open(os.path.join(bin_path_2, "meta.json"), "r", encoding="utf-8") as mf:
+                meta2 = json.load(mf)
+            assert meta2["parent_clip_id"] == clip_id
+
+            # Verify IS_CHANGED invalidates cache when new clip is saved
+            sig_before = nodes.MiniMaxClipBinPickerNode.IS_CHANGED(project_name="SciFi_Film", clip_selection="latest")
+            sig_same = nodes.MiniMaxClipBinPickerNode.IS_CHANGED(project_name="SciFi_Film", clip_selection="latest")
+            self.assertEqual(sig_before, sig_same)
+            saver.save_clip(latent=latent, project_name="SciFi_Film", shot_tag="Shot_3")
+            sig_after = nodes.MiniMaxClipBinPickerNode.IS_CHANGED(project_name="SciFi_Film", clip_selection="latest")
+            self.assertNotEqual(sig_before, sig_after)
 
             # Verify AV Latent integrity
             unpacked_v, unpacked_a = nodes._unpack_latent(out_latent)
@@ -137,9 +163,10 @@ class TestClipBin(unittest.TestCase):
                 filter_rating="All (1-5 ⭐)",
                 clip_selection=clip_id
             )
-            out_latent, tail_frame, first_frame, prompt_str, loaded_id = res_pick["result"]
+            out_latent, tail_frame, first_frame, prompt_str, loaded_id, lineage_json, clip_ctx = res_pick["result"]
             assert loaded_id == clip_id
             assert tail_frame.ndim == 4
+            assert clip_ctx["project_name"] == "CyberCity"
 
             print("test_clip_bin_saver_without_images_fallback passed!")
         finally:

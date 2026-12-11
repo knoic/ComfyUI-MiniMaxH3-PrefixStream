@@ -67,7 +67,6 @@
 | `cache_config` | 连接 `MiniMax H3 Continuation Config`。 |
 | `context_latent` | 上一段完整的 H3 联合音视频 latent；首段生成时留空。可连接 Clip Bin Picker 的 `latent` 输出。 |
 | `target_latent` | 新一段原生 H3 目标 latent，通常来自 `MiniMaxH3ReferenceToVideo`。 |
-| `vae` | 仅开启 Config 的 `reference_noise` 时连接 H3 视频 VAE。关闭时不使用。 |
 | `continuation_model` | 可选。仅续写段使用的模型，例如通过原生 LoRA 节点加载纠偏 LoRA 的模型；首段仍使用 `model`。 |
 | `identity_latent` | 可选的固定外观参考：原始图片经 H3 VAE 编码的 latent，或首段完整 latent（只取首帧）。旧素材可在这里补接原始参考。 |
 
@@ -81,13 +80,7 @@
 
 首段没有 `context_latent` 时，节点会直接传递目标 latent，不创建保护前缀。若 Native Masked AV 的源片段或目标片段过短，节点会自动回退至 `Safe Native`，并在 ComfyUI 控制台记录原因。
 
-**参考帧注噪开关**：Config 的 `reference_noise` 默认关闭。开启后，所有档位均按实际长度从 0.4 余弦渐变到最后一帧的 0。5 帧档约为 `0.4 / 0.3414 / 0.2 / 0.0586 / 0`；22 帧等较长档位也只保留最后一帧不加噪，不再把末尾 5 帧的旧 latent 强制回填。时间 VAE 会混合相邻帧信息，所以这只保证编码前末帧不加噪，不是最终生成画面零噪点的保证。
-
-注噪现在使用配对编码：`输出上下文 = 原始上下文 latent + 编码(带噪像素) - 编码(干净像素)`。相同 VAE 对干净上下文的重复编码结果作为基线被减掉，避免直接用重编码结果替换原始 latent。若注入的噪声为零且编码确定，两次编码相等，输出便保持原始 latent；这项性质不等于画质改善已经得到验证。
-
-使用 `Native Masked AV`，将 H3 视频 VAE 接到 Applier 的 `vae`，`context_latent` 使用上一段完整采样输出。每次续写增加一次历史片段解码和两次所选上下文编码，耗时高于此前的单次编码。日志会记录 latent 实际改变量和原始信号的 RMS，便于排查像素噪声是否被 VAE 大幅滤掉。首段没有历史时不注噪，也不需要 VAE。目前不支持裁切后的 latent 注噪。原始人物参考、历史 latent、视频冻结逻辑保持不变。
-
-**声音交接**：`audio_feather_ticks` 新默认值为 0。开启参考帧注噪时，即使旧工作流保存了 2，也会将音频前缀完整硬保护，避免交接处音频被重新生成。Stitcher 使用权重和为 1 的余弦交叉淡化，避免同源重叠声音被抬高音量后削波。H3 仍会联合生成后续音视频，视频上下文可能影响新生成音频；这些保护不能保证后续声音与关闭注噪时完全相同。需要原声不变时，应在成片阶段直接使用原始音轨。
+**声音交接**：`audio_feather_ticks` 默认值为 0，完整保护音频前缀以避免交接处音频被重新生成。若需彻底消除跨窗接缝与响度跳变，推荐使用 `MiniMax H3 Latent Chain Stitcher` + `MiniMax H3 Continuous AV VAE Decode` 在 Latent 空间拼接后单次连续分块解码。
 
 只要源片段至少有 5 帧、目标长于 5 帧，节点会优先缩短重叠并保留原生遮罩，而不是因不足 39 帧退回关键帧引导。5 帧目标没有可供续写的新内容，仍走兼容路径。
 
