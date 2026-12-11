@@ -349,6 +349,14 @@ def _require_native_masked_av_support() -> None:
         return found
 
     extra_names = code_names(extra_conds) if callable(extra_conds) else set()
+    has_mask_conds_method = (
+        callable(base_cls.__dict__.get("denoise_mask_conds"))
+        or callable(base_cls.__dict__.get("_denoise_mask_conds"))
+    ) if base_cls is not None else False
+    extra_uses_mask_conds = (
+        "denoise_mask_conds" in extra_names
+        or "_denoise_mask_conds" in extra_names
+    )
 
     available = all((
         base_cls is not None,
@@ -356,9 +364,9 @@ def _require_native_masked_av_support() -> None:
         callable(forward) and has_params(forward, "denoise_mask", "audio_denoise_mask"),
         callable(inner) and has_params(inner, "denoise_mask", "audio_denoise_mask"),
         callable(base_cls.__dict__.get("_token_grid_masks")) if base_cls is not None else False,
-        callable(base_cls.__dict__.get("_denoise_mask_conds")) if base_cls is not None else False,
+        has_mask_conds_method,
         callable(scale) and has_params(scale, "x", "denoise_mask"),
-        callable(extra_conds) and "denoise_mask" in extra_names and "_denoise_mask_conds" in extra_names,
+        callable(extra_conds) and "denoise_mask" in extra_names and extra_uses_mask_conds,
     ))
     if not available:
         raise RuntimeError(
