@@ -30,10 +30,10 @@ In traditional clip-by-clip video continuation, **most visible degradation (soft
 ## What's New in v2.0.4
 
 - **Anti-Degradation Anchor Sink Suite (Global RoPE + Fixed Shot Keystone + Tail Noise Aug)**:
-  - **Origin 1f (Global RoPE)**: Anchors the clean Segment-1 keyframe at true timeline origin within H3's native 15s (362-frame) RoPE span, sharply curbing skin texture decay, color drift, and subject drift across long continuations;
+  - **Origin 1f (Global RoPE)**: Anchors the clean Segment-1 keyframe at true timeline origin within H3's native 15s (362-frame) RoPE span, helping reduce texture decay, color shift, and subject drift across long continuations;
   - **Fixed Shot Keystone**: Dedicated tripod/locked-camera preset featuring slot-0 locking and Late Lock Tail Capstone stabilization;
-  - **Tail Conditioning Light Noise (`tail_noise_aug`)**: Gently injects flow-matching prefix noise (recommended `0.08`) to diffuse accumulated high-frequency tail artifacts without sacrificing motion continuity.
-- **Zero-Manual 2D Canvas Storyboard Studio**:
+  - **Tail Conditioning Light Noise (`tail_noise_aug`)**: Injects light flow-matching prefix noise (e.g. `0.08`) to diffuse accumulated high-frequency tail artifacts while preserving tail motion continuity.
+- **2D Canvas Storyboard Studio**:
   - **✂️ New Scene Cut**: Arm a fresh zero-carryover scene cleanly ordered right after the active clip (automatically resumes **Auto Continue** once the new root lands); supports post-hoc timeline reparenting in the detail modal, per-scene continuous VAE decoding during full-film export, and 0-frame hard cut + 2ms audio de-click joins;
   - **🌿 Mid-Clip Branching**: Scrub the left-rail slider or modal time marker to truncate any clip on the H3 phase grid and branch out alternate storylines while preserving the full parent clip;
   - **⏳ Virtual Next-Shot Ghost Placeholder**: Live dashed preview node and connector in both Storyboard Tree and Card Deck views (`Continue / Branch / Scene Cut / Independent Root / Blocked`), automatically focusing the viewport onto the ghost node when switching modes.
