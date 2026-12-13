@@ -19,6 +19,65 @@ function escapeHTML(value) {
     })[char]);
 }
 
+const H3_FRAME_PER_TOKEN = [1, 4, 4, 4, 4];
+
+function computeClipCutPoints(clip) {
+    if (!clip) return [];
+    const fps = Number(clip.fps) > 0 ? Number(clip.fps) : 24;
+    const startStep = Number(clip.minimax_video_start_step || 0);
+    const prefix = Math.max(0, Number(clip.minimax_prefix_frames || 0));
+    let totalSteps = Array.isArray(clip.video_shape) && clip.video_shape.length >= 3
+        ? Number(clip.video_shape[2])
+        : 0;
+    if (!(totalSteps > 2)) {
+        const approxFull = Number(clip.latent_frames || 0) > 0
+            ? Number(clip.latent_frames)
+            : (Number(clip.frames || 0) + prefix);
+        if (!(approxFull > 5)) return [];
+        let cov = 0;
+        let k = 0;
+        while (cov < approxFull && k < 512) {
+            cov += H3_FRAME_PER_TOKEN[(startStep + k) % 5];
+            k += 1;
+        }
+        totalSteps = k;
+    }
+    const points = [];
+    let covered = 0;
+    for (let i = 0; i < totalSteps; i++) {
+        covered += H3_FRAME_PER_TOKEN[(startStep + i) % 5];
+        const endSteps = i + 1;
+        const isEnd = endSteps === totalSteps;
+        if ((startStep + endSteps) % 5 === 2 || isEnd) {
+            const bodyFrames = covered - prefix;
+            if (bodyFrames > 0) {
+                points.push({
+                    bodyFrames,
+                    endSteps,
+                    endFrames: covered,
+                    sec: bodyFrames / fps,
+                    isEnd,
+                });
+            }
+        }
+    }
+    return points;
+}
+
+function snapCutPointForSeconds(points, targetSec) {
+    if (!Array.isArray(points) || points.length === 0) return null;
+    let best = points[points.length - 1];
+    let bestDiff = Infinity;
+    for (const pt of points) {
+        const diff = Math.abs(pt.sec - targetSec);
+        if (diff < bestDiff) {
+            bestDiff = diff;
+            best = pt;
+        }
+    }
+    return best;
+}
+
 const I18N = {
     zh: {
         projectBarTitle: "📁 项目库",
@@ -32,10 +91,12 @@ const I18N = {
         projLibrary: "项目库",
         sectionMode: "续写模式",
         modeAutoLabel: "自动续写",
-        modeInitialLabel: "全新首段",
+        modeCutLabel: "切镜新场景",
+        modeInitialLabel: "独立新片头",
         modeStrictLabel: "严格接力",
         modeAutoTitle: "空库时新建首段，有素材时自动接力最新镜头",
-        modeInitialTitle: "无历史上下文，全新生成一段首镜",
+        modeCutTitle: "不继承上一段画面，紧接在当前选中镜头后开拍新场景（拍完自动切回自动续写）",
+        modeInitialTitle: "彻底断开前置关联，另起一段无上下文的独立新片头",
         modeStrictTitle: "必须从当前选中镜头接力，无素材时报错",
         sectionViewFilter: "视图与筛选",
         viewTree: "关系树",
@@ -44,6 +105,10 @@ const I18N = {
         viewDeckTitle: "横向卡片流视图",
         searchPlaceholder: "搜索标签 / 提示词...",
         ratingAll: "全部",
+        ratingAllTitleValue: "全部 (1-5 ⭐)",
+        rating3TitleValue: "3 星及以上 (⭐⭐⭐+)",
+        rating4TitleValue: "4 星及以上 (⭐⭐⭐⭐+)",
+        rating5TitleValue: "仅 5 星 (⭐⭐⭐⭐⭐)",
         ratingOnlyTitle: "仅显示 {value}",
         focusMainline: "仅看当前主线",
         focusMainlineTitle: "仅展示当前选中镜头的血缘主线，隐藏无关分支",
@@ -93,7 +158,18 @@ const I18N = {
         lineageModeRange: "区间",
         lineageModeFull: "全链",
         lineageStats: "({count}段 · ~{sec}s)",
-        initialSelectionLabel: "✨ 全新首段 (无历史上下文)",
+        initialSelectionLabel: "✨ 独立新片头 (无历史上下文)",
+        sceneCutSelectionBadge: "✂️ 切镜新场景",
+        sceneCutSelectionLabel: "将在 \"{tag}\" 之后全新生成（不继承画面，拍完自动恢复接力）",
+        sceneCutNoTargetToast: "当前库为空，已直接设为全新首段",
+        sceneCutAutoSwitchedToast: "已生成切镜 \"{tag}\"，自动切回连续接力",
+        treeEdgeSceneCutBadge: "✂️ 切镜",
+        deckSceneCutFrom: "✂️ 切镜自: {id}",
+        modalEditOrderLabel: "剪辑串联 (切镜前后关系):",
+        modalOrderStandalone: "🌱 独立开篇 (不接在前镜头后)",
+        modalOrderAfterClip: "✂️ 切镜接在 [{tag}] 之后",
+        modalReparentToast: "已更新剪辑前后关系",
+        modalReparentErrorToast: "更新关联失败",
         starTitle: "评级: {star} 星 (点击修改)",
         modalCloseTitle: "关闭 (Esc)",
         modalMetaTitle: "镜头属性看板",
@@ -109,8 +185,16 @@ const I18N = {
         modalCopyPromptDone: "✅ 已复制",
         modalCopyPromptFail: "❌ 复制失败",
         modalSelectBtn: "🎯 设为当前接力源",
+        modalBranchBtnDefault: "✂️ 从当前画面续写",
+        modalBranchBtnAt: "✂️ 从 {sec}s 处续写",
         modalCloseBtn: "关闭",
         modalDeleteBtn: "🗑️ 删除镜头",
+        branchCutLabel: "下一段从哪接续",
+        branchCutResetBtn: "↺ 回到片尾",
+        branchCutAtEnd: "片尾 (完整 {sec}s)",
+        branchCutAtMid: "{sec}s 处接续（舍弃后 {drop}s）",
+        toastBranchCut: "已定在 {sec}s 处接续 · {tag}",
+        toastBranchReset: "已恢复从片尾接续",
         errBackendOffline: "未连接到后台服务或素材库为空 (HTTP {status})",
         deckActiveBadge: "当前接力源",
         deckAutoTitle: "✨ Auto / 自动最新",
@@ -126,6 +210,25 @@ const I18N = {
         deckDerivedFrom: "↳ 衍生自: {id}",
         deckParentTitle: "父镜头: {id}",
         treeEmpty: "当前项目暂无镜头，执行一次生成后会自动呈现故事板血缘树",
+        ghostBadgeContinue: "⏳ 即将生成 · 续写",
+        ghostTitleContinue: "续写下一段",
+        ghostSubContinue: "无缝接力「{tag}」片尾",
+        ghostBadgeBranch: "⏳ 即将生成 · ✂️ {sec}s",
+        ghostTitleBranch: "分叉新支线",
+        ghostSubBranch: "从「{tag}」{sec}s 处分叉",
+        ghostBadgeCut: "⏳ 即将生成 · 切镜",
+        ghostTitleCut: "新场景首镜",
+        ghostSubCut: "零继承 · 紧接「{tag}」后",
+        ghostBadgeInitial: "⏳ 即将生成 · 新片头",
+        ghostTitleInitial: "独立新片头",
+        ghostSubInitial: "零上下文 · 另起新主线",
+        ghostBadgeBlocked: "⚠ 缺少源镜头",
+        ghostTitleBlocked: "无法严格接力",
+        ghostSubBlocked: "请先切换为自动/切镜，或先生成首段",
+        ghostHintContinue: "执行队列后将落盘于此",
+        ghostHintCut: "拍完自动切回连续接力",
+        ghostHintInitial: "与现有分支互不干扰",
+        ghostHintBlocked: "当前库空 · 执行将报错",
     },
     en: {
         projectBarTitle: "📁 Project",
@@ -139,10 +242,12 @@ const I18N = {
         projLibrary: "Projects",
         sectionMode: "Continuation",
         modeAutoLabel: "Auto Continue",
-        modeInitialLabel: "Fresh Initial",
+        modeCutLabel: "New Scene Cut",
+        modeInitialLabel: "Independent Root",
         modeStrictLabel: "Strict Chain",
         modeAutoTitle: "Start fresh when empty, or auto-continue from the latest clip",
-        modeInitialTitle: "Generate a brand-new initial clip with zero prior context",
+        modeCutTitle: "Start a fresh shot ordered cleanly after the selected clip (auto-resumes chaining after generating)",
+        modeInitialTitle: "Generate a brand-new standalone root clip disconnected from previous shots",
         modeStrictTitle: "Require continuation from the selected/latest clip (errors if empty)",
         sectionViewFilter: "View & Filter",
         viewTree: "Tree",
@@ -151,6 +256,10 @@ const I18N = {
         viewDeckTitle: "Horizontal card deck view",
         searchPlaceholder: "Search tag / prompt...",
         ratingAll: "All",
+        ratingAllTitleValue: "All (1-5 ⭐)",
+        rating3TitleValue: "3+ ⭐ (⭐⭐⭐+)",
+        rating4TitleValue: "4+ ⭐ (⭐⭐⭐⭐+)",
+        rating5TitleValue: "5 ⭐ (⭐⭐⭐⭐⭐)",
         ratingOnlyTitle: "Show only {value}",
         focusMainline: "Mainline Only",
         focusMainlineTitle: "Show only the active lineage path and hide unrelated branches",
@@ -200,7 +309,18 @@ const I18N = {
         lineageModeRange: "Range",
         lineageModeFull: "Full",
         lineageStats: "({count} clips · ~{sec}s)",
-        initialSelectionLabel: "✨ Fresh Initial (No Prior Context)",
+        initialSelectionLabel: "✨ Independent Root (No Prior Context)",
+        sceneCutSelectionBadge: "✂️ New Scene Cut",
+        sceneCutSelectionLabel: "Fresh shot after \"{tag}\" (no latent carryover; auto-resumes chaining after run)",
+        sceneCutNoTargetToast: "Project empty — armed as initial clip",
+        sceneCutAutoSwitchedToast: "Scene cut \"{tag}\" saved — auto-resumed continuation",
+        treeEdgeSceneCutBadge: "✂️ Cut",
+        deckSceneCutFrom: "✂️ Cut from: {id}",
+        modalEditOrderLabel: "Timeline Order (Scene Cut):",
+        modalOrderStandalone: "🌱 Standalone Root (No Preceding Clip)",
+        modalOrderAfterClip: "✂️ Cut after [{tag}]",
+        modalReparentToast: "Updated timeline order",
+        modalReparentErrorToast: "Failed to update link",
         starTitle: "Rating: {star} stars (click to update)",
         modalCloseTitle: "Close (Esc)",
         modalMetaTitle: "Clip Details",
@@ -216,8 +336,16 @@ const I18N = {
         modalCopyPromptDone: "✅ Copied",
         modalCopyPromptFail: "❌ Copy Failed",
         modalSelectBtn: "🎯 Set as Active Source",
+        modalBranchBtnDefault: "✂️ Continue from Here",
+        modalBranchBtnAt: "✂️ Continue from {sec}s",
         modalCloseBtn: "Close",
         modalDeleteBtn: "🗑️ Delete Clip",
+        branchCutLabel: "Continue Next Clip From",
+        branchCutResetBtn: "↺ End",
+        branchCutAtEnd: "End (full {sec}s)",
+        branchCutAtMid: "At {sec}s (drop last {drop}s)",
+        toastBranchCut: "Branch from {sec}s · {tag}",
+        toastBranchReset: "Restored continuation from clip end",
         errBackendOffline: "Backend unavailable or clip bin empty (HTTP {status})",
         deckActiveBadge: "Active Source",
         deckAutoTitle: "✨ Auto / Latest",
@@ -233,6 +361,25 @@ const I18N = {
         deckDerivedFrom: "↳ Parent: {id}",
         deckParentTitle: "Parent clip: {id}",
         treeEmpty: "No clips in this project yet — run a generation to build the storyboard tree",
+        ghostBadgeContinue: "⏳ Next · Continue",
+        ghostTitleContinue: "Next Continuation",
+        ghostSubContinue: "Seamlessly follows \"{tag}\" tail",
+        ghostBadgeBranch: "⏳ Next · ✂️ {sec}s",
+        ghostTitleBranch: "Mid-Clip Branch",
+        ghostSubBranch: "Branch from \"{tag}\" at {sec}s",
+        ghostBadgeCut: "⏳ Next · Cut",
+        ghostTitleCut: "New Scene Shot",
+        ghostSubCut: "Zero carryover · After \"{tag}\"",
+        ghostBadgeInitial: "⏳ Next · Root",
+        ghostTitleInitial: "Standalone Root",
+        ghostSubInitial: "Fresh context · Separate storyline",
+        ghostBadgeBlocked: "⚠ No Source Clip",
+        ghostTitleBlocked: "Strict Chain Blocked",
+        ghostSubBlocked: "Switch to Auto or New Scene Cut first",
+        ghostHintContinue: "Will appear here after Queue",
+        ghostHintCut: "Auto-resumes chaining after run",
+        ghostHintInitial: "Independent from existing branches",
+        ghostHintBlocked: "Bin empty · Queue will error",
     },
 };
 
@@ -459,16 +606,17 @@ app.registerExtension({
 });
 
 const MODE_OPTIONS = [
-    { key: "auto", label: "⚡ 自动最新", value: "Auto (首段全新 / 后续自动接力)", title: "空库时新建首段，有素材时自动接力最新镜头" },
-    { key: "initial", label: "✨ 全新首段", value: "Auto (首段全新 / 后续自动接力)", title: "无历史上下文，全新生成一段首镜" },
-    { key: "strict", label: "🔒 严格接力", value: "Strict Chaining (必须接力指定或最新镜头)", title: "必须从当前选中镜头接力，无素材时报错" },
+    { key: "auto", labelKey: "modeAutoLabel", value: "Auto (首段全新 / 后续自动接力)", titleKey: "modeAutoTitle" },
+    { key: "cut", labelKey: "modeCutLabel", value: "Auto (首段全新 / 后续自动接力)", titleKey: "modeCutTitle" },
+    { key: "initial", labelKey: "modeInitialLabel", value: "Auto (首段全新 / 后续自动接力)", titleKey: "modeInitialTitle" },
+    { key: "strict", labelKey: "modeStrictLabel", value: "Strict Chaining (必须接力指定或最新镜头)", titleKey: "modeStrictTitle" },
 ];
 
 const RATING_OPTIONS = [
-    { key: "all", label: "全部", value: "All (1-5 ⭐)", min: 1 },
-    { key: "3", label: "★3+", value: "⭐⭐⭐+ (3+ ⭐)", min: 3 },
-    { key: "4", label: "★4+", value: "⭐⭐⭐⭐+ (4+ ⭐)", min: 4 },
-    { key: "5", label: "★5", value: "⭐⭐⭐⭐⭐ (5 ⭐)", min: 5 },
+    { key: "all", titleKey: "ratingAllTitleValue", value: "All (1-5 ⭐)", min: 1 },
+    { key: "3", titleKey: "rating3TitleValue", value: "⭐⭐⭐+ (3+ ⭐)", min: 3 },
+    { key: "4", titleKey: "rating4TitleValue", value: "⭐⭐⭐⭐+ (4+ ⭐)", min: 4 },
+    { key: "5", titleKey: "rating5TitleValue", value: "⭐⭐⭐⭐⭐ (5 ⭐)", min: 5 },
 ];
 
 function hideNativeWidget(widget) {
@@ -667,11 +815,40 @@ function setupClipBinPickerWidget(node) {
     const ratingFilterWidget = node.widgets?.find(w => w.name === "filter_rating");
     const customPathWidget = node.widgets?.find(w => w.name === "custom_clip_path");
     const exportStartWidget = node.widgets?.find(w => w.name === "export_start_clip_id");
+    const branchCutWidget = node.widgets?.find(w => w.name === "branch_cut_frames");
+    const sceneCutAfterWidget = node.widgets?.find(w => w.name === "scene_cut_after_id");
     const viewModeWidget = node.widgets?.find(w => w.name === "view_mode");
 
     function hideAllNativeWidgets() {
-        [projectWidget, modeWidget, ratingFilterWidget, selectionWidget, customPathWidget, exportStartWidget, viewModeWidget]
+        [projectWidget, modeWidget, ratingFilterWidget, selectionWidget, customPathWidget, exportStartWidget, branchCutWidget, sceneCutAfterWidget, viewModeWidget]
             .forEach(hideNativeWidget);
+    }
+
+    function setSceneCutAfter(clipId) {
+        const val = String(clipId || "").trim();
+        if (sceneCutAfterWidget) {
+            sceneCutAfterWidget.value = val;
+            sceneCutAfterWidget.callback?.(val);
+        }
+        return val;
+    }
+
+    function setBranchCutFrames(framesVal) {
+        const cleanVal = Math.max(0, Math.round(Number(framesVal || 0)));
+        if (branchCutWidget) {
+            branchCutWidget.value = cleanVal;
+            branchCutWidget.callback?.(cleanVal);
+        }
+        return cleanVal;
+    }
+
+    function selectSourceClip(nextSelection, cutBodyFrames = 0, sceneCutParentId = "") {
+        setSceneCutAfter(sceneCutParentId);
+        if (selectionWidget) {
+            selectionWidget.value = nextSelection;
+            selectionWidget.callback?.(nextSelection);
+        }
+        setBranchCutFrames(cutBodyFrames);
     }
     hideAllNativeWidgets();
     node._minimaxHideNativeWidgets = hideAllNativeWidgets;
@@ -686,6 +863,8 @@ function setupClipBinPickerWidget(node) {
     let treeZoom = 1.0;
     const collapsedNodes = new Set();
     let cachedProjectCounts = new Map();
+    let lastLoadedClips = [];
+    const seenClipIds = new Set();
 
     // Container DOM — Desktop Studio Shell (Left Control Rail + Full-Height Canvas)
     const container = document.createElement("div");
@@ -730,6 +909,7 @@ function setupClipBinPickerWidget(node) {
                 projectWidget.value = clean;
                 projectWidget.callback?.(clean);
             }
+            setBranchCutFrames(0);
             projectPopoverOpen = false;
             projPopover.style.display = "none";
             projTriggerBtn.className = "minimax-proj-trigger";
@@ -779,32 +959,56 @@ function setupClipBinPickerWidget(node) {
     const modeButtons = [];
     const RAIL_MODE_META = {
         auto: { icon: "⚡", labelKey: "modeAutoLabel", titleKey: "modeAutoTitle" },
+        cut: { icon: "✂️", labelKey: "modeCutLabel", titleKey: "modeCutTitle" },
         initial: { icon: "✦", labelKey: "modeInitialLabel", titleKey: "modeInitialTitle" },
         strict: { icon: "⛓", labelKey: "modeStrictLabel", titleKey: "modeStrictTitle" },
     };
     MODE_OPTIONS.forEach(opt => {
-        const meta = RAIL_MODE_META[opt.key] || { icon: "•", labelKey: null, titleKey: null };
+        const meta = RAIL_MODE_META[opt.key] || { icon: "•", labelKey: opt.labelKey, titleKey: opt.titleKey };
         const btn = document.createElement("button");
         btn.className = "minimax-seg-btn minimax-rail-mode-btn";
         if (btn.dataset) btn.dataset.modeKey = opt.key;
-        btn.innerText = `${meta.icon}  ${meta.labelKey ? t(meta.labelKey) : opt.label}`;
-        btn.title = meta.titleKey ? t(meta.titleKey) : opt.title;
+        btn.innerText = `${meta.icon}  ${t(meta.labelKey || opt.labelKey)}`;
+        btn.title = t(meta.titleKey || opt.titleKey);
         btn.onclick = (e) => {
             e?.stopPropagation?.();
             if (modeWidget) {
                 modeWidget.value = opt.value;
                 modeWidget.callback?.(opt.value);
             }
-            if (opt.key === "initial" && selectionWidget) {
-                selectionWidget.value = "initial";
-                selectionWidget.callback?.("initial");
+            if (opt.key === "cut") {
+                const curSel = String(selectionWidget?.value || "latest").trim();
+                const isLatestLike = ["latest", "auto", "", "0", "default", "initial"].includes(curSel.toLowerCase());
+                const fallbackId = lastLoadedClips[0]?.clip_id || "";
+                const activeClipId = !isLatestLike && lastLoadedClips.some(c => c.clip_id === curSel)
+                    ? curSel
+                    : fallbackId;
+                if (!activeClipId) {
+                    selectSourceClip("initial", 0, "");
+                    updateSelectionDisplay("initial");
+                    showCanvasToast(t("sceneCutNoTargetToast"));
+                } else {
+                    selectSourceClip("initial", 0, activeClipId);
+                    updateSelectionDisplay("initial");
+                }
+            } else if (opt.key === "initial") {
+                selectSourceClip("initial", 0, "");
                 updateSelectionDisplay("initial");
-            } else if (opt.key === "auto" && selectionWidget) {
-                selectionWidget.value = "latest";
-                selectionWidget.callback?.("latest");
+            } else if (opt.key === "auto") {
+                selectSourceClip("latest", 0, "");
                 updateSelectionDisplay("latest");
+            } else {
+                setSceneCutAfter("");
+                setBranchCutFrames(0);
             }
+            pendingFocusGhost = true;
             syncToolbarState();
+            refreshGhostPreview();
+            if (currentView === "tree" && treeScene?.ghostNode) {
+                focusCanvasOnGhost(true);
+            } else if (currentView === "deck" && deckGhostCardEl) {
+                deckGhostCardEl.scrollIntoView?.({ behavior: "smooth", block: "nearest", inline: "center" });
+            }
             loadClips();
         };
         modeButtons.push({ btn, opt, meta });
@@ -856,7 +1060,7 @@ function setupClipBinPickerWidget(node) {
         btn.className = "minimax-filter-chip";
         if (btn.dataset) btn.dataset.ratingKey = opt.key;
         btn.innerText = getRatingShortLabel(opt.key);
-        btn.title = t("ratingOnlyTitle", { value: opt.value });
+        btn.title = t("ratingOnlyTitle", { value: t(opt.titleKey) });
         btn.onclick = (e) => {
             e?.stopPropagation?.();
             if (ratingFilterWidget) {
@@ -885,10 +1089,48 @@ function setupClipBinPickerWidget(node) {
     filterSection.appendChild(focusPathBtn);
     studioRail.appendChild(filterSection);
 
-    // Flexible spacer pushes Export Card & Utilities cleanly to bottom
+    // Flexible spacer pushes Branch Cut, Export Card & Utilities cleanly to bottom
     const railSpacer = document.createElement("div");
     railSpacer.className = "minimax-rail-spacer";
     studioRail.appendChild(railSpacer);
+
+    // 3.5 Zero-Manual "Continue Next Clip From" Scrub Card (hidden when Initial or too short)
+    let activeScrubClip = null;
+    let activeCutPoints = [];
+    const deckCardRefs = new Map();
+    const branchCutCard = document.createElement("div");
+    branchCutCard.className = "minimax-branch-cut-card";
+    branchCutCard.style.display = "none";
+
+    const branchCutHead = document.createElement("div");
+    branchCutHead.className = "minimax-branch-cut-head";
+    const branchCutLabel = document.createElement("span");
+    branchCutLabel.className = "minimax-branch-cut-label";
+    branchCutLabel.textContent = t("branchCutLabel");
+    const branchCutResetBtn = document.createElement("button");
+    branchCutResetBtn.type = "button";
+    branchCutResetBtn.className = "minimax-branch-cut-reset";
+    branchCutResetBtn.innerText = t("branchCutResetBtn");
+    branchCutResetBtn.style.display = "none";
+    branchCutHead.appendChild(branchCutLabel);
+    branchCutHead.appendChild(branchCutResetBtn);
+
+    const branchCutSlider = document.createElement("input");
+    branchCutSlider.type = "range";
+    branchCutSlider.className = "minimax-branch-slider";
+    branchCutSlider.min = "0";
+    branchCutSlider.max = "0";
+    branchCutSlider.step = "1";
+    branchCutSlider.value = "0";
+    branchCutSlider.addEventListener("keydown", (e) => e?.stopPropagation?.());
+
+    const branchCutStatus = document.createElement("div");
+    branchCutStatus.className = "minimax-branch-cut-status";
+
+    branchCutCard.appendChild(branchCutHead);
+    branchCutCard.appendChild(branchCutSlider);
+    branchCutCard.appendChild(branchCutStatus);
+    studioRail.appendChild(branchCutCard);
 
     // 4. Anchored Export Action Card (populated below with selectionInfo + clearStartBtn + exportOnlyBtn)
     const exportCard = document.createElement("div");
@@ -975,8 +1217,8 @@ function setupClipBinPickerWidget(node) {
         projTriggerBtn.title = t("projTriggerTitle");
         modeLabel.textContent = t("sectionMode");
         modeButtons.forEach(({ btn, opt, meta }) => {
-            btn.innerText = `${meta.icon}  ${meta.labelKey ? t(meta.labelKey) : opt.label}`;
-            btn.title = meta.titleKey ? t(meta.titleKey) : opt.title;
+            btn.innerText = `${meta.icon}  ${t(meta.labelKey || opt.labelKey)}`;
+            btn.title = t(meta.titleKey || opt.titleKey);
         });
         filterLabel.textContent = t("sectionViewFilter");
         treeBtn.innerText = t("viewTree");
@@ -986,10 +1228,12 @@ function setupClipBinPickerWidget(node) {
         searchInput.placeholder = t("searchPlaceholder");
         ratingButtons.forEach(({ btn, opt }) => {
             btn.innerText = getRatingShortLabel(opt.key);
-            btn.title = t("ratingOnlyTitle", { value: opt.value });
+            btn.title = t("ratingOnlyTitle", { value: t(opt.titleKey) });
         });
         focusPathBtn.innerText = t("focusMainline");
         focusPathBtn.title = t("focusMainlineTitle");
+        branchCutLabel.textContent = t("branchCutLabel");
+        branchCutResetBtn.innerText = t("branchCutResetBtn");
         advInput.placeholder = t("advPathPlaceholder");
         refreshBtn.innerText = t("btnRefresh");
         refreshBtn.title = t("btnRefreshTitle");
@@ -1016,9 +1260,10 @@ function setupClipBinPickerWidget(node) {
         applyLocaleTexts();
         const mVal = String(modeWidget?.value || "Auto");
         const sVal = String(selectionWidget?.value || "latest").trim().toLowerCase();
+        const cutAfterVal = String(sceneCutAfterWidget?.value || "").trim();
         const activeModeKey = mVal.startsWith("Strict")
             ? "strict"
-            : (mVal.startsWith("Force Initial") || sVal === "initial" ? "initial" : "auto");
+            : ((mVal.startsWith("Force Initial") || sVal === "initial") ? (cutAfterVal ? "cut" : "initial") : "auto");
         modeButtons.forEach(({ btn, opt }) => {
             btn.className = "minimax-seg-btn minimax-rail-mode-btn" + (opt.key === activeModeKey ? " active" : "");
         });
@@ -1146,8 +1391,12 @@ function setupClipBinPickerWidget(node) {
     let rafId = null;
     let hoverVidTimer = null;
     let hoverVidClipId = null;
+    let scrubVidClipId = null;
+    let pendingScrubSeekSec = null;
     let pulseStartTime = 0;
     let pulseTargetId = null;
+    let pendingFocusGhost = false;
+    const GHOST_PULSE_ID = "__minimax_ghost_next__";
     const PULSE_DURATION_MS = 650;
     let minimapRect = null;
     let isDraggingMinimap = false;
@@ -1178,13 +1427,72 @@ function setupClipBinPickerWidget(node) {
         }
         if (hoverVidClipId !== null) {
             hoverVidClipId = null;
+            if (!scrubVidClipId) {
+                try {
+                    canvasHoverVideo.pause?.();
+                    canvasHoverVideo.src = "";
+                } catch (_) {}
+            }
+            requestCanvasDraw();
+        }
+    }
+
+    function seekCanvasScrubFrame(clip, targetSec) {
+        if (!clip?.has_video || !clip?.video_url) {
+            scrubVidClipId = null;
+            pendingScrubSeekSec = null;
+            requestCanvasDraw();
+            return;
+        }
+        if (hoverVidTimer) {
+            clearTimeout(hoverVidTimer);
+            hoverVidTimer = null;
+        }
+        hoverVidClipId = null;
+        scrubVidClipId = clip.clip_id;
+        const clampedSec = Math.max(0, Number(targetSec || 0));
+        pendingScrubSeekSec = clampedSec;
+        try {
+            if (!canvasHoverVideo.src || !String(canvasHoverVideo.src).endsWith(clip.video_url)) {
+                canvasHoverVideo.src = clip.video_url;
+            }
+            canvasHoverVideo.pause?.();
+            if ((canvasHoverVideo.readyState || 0) >= 1) {
+                const dur = Number(canvasHoverVideo.duration);
+                const safeT = Number.isFinite(dur) && dur > 0.08 ? Math.min(dur - 0.04, clampedSec) : clampedSec;
+                canvasHoverVideo.currentTime = Math.max(0, safeT);
+                pendingScrubSeekSec = null;
+            }
+        } catch (_) {}
+        requestCanvasDraw();
+    }
+
+    function clearCanvasScrubFrame() {
+        if (!scrubVidClipId) return;
+        scrubVidClipId = null;
+        pendingScrubSeekSec = null;
+        if (!hoverVidClipId) {
             try {
                 canvasHoverVideo.pause?.();
                 canvasHoverVideo.src = "";
             } catch (_) {}
-            requestCanvasDraw();
         }
+        requestCanvasDraw();
     }
+
+    canvasHoverVideo.addEventListener("loadeddata", () => {
+        if (scrubVidClipId && pendingScrubSeekSec != null) {
+            try {
+                const dur = Number(canvasHoverVideo.duration);
+                const safeT = Number.isFinite(dur) && dur > 0.08 ? Math.min(dur - 0.04, pendingScrubSeekSec) : pendingScrubSeekSec;
+                canvasHoverVideo.pause?.();
+                canvasHoverVideo.currentTime = Math.max(0, safeT);
+            } catch (_) {}
+            pendingScrubSeekSec = null;
+        }
+        requestCanvasDraw();
+    });
+    canvasHoverVideo.addEventListener("seeked", () => requestCanvasDraw());
 
     function scheduleCanvasHoverVideo(entry) {
         const clip = entry?.item?.clip;
@@ -1196,6 +1504,8 @@ function setupClipBinPickerWidget(node) {
         stopCanvasHoverVideo();
         hoverVidTimer = setTimeout(() => {
             if (disposed || isPanningCanvas || hoveredCardId !== entry.item.id) return;
+            scrubVidClipId = null;
+            pendingScrubSeekSec = null;
             hoverVidClipId = entry.item.id;
             canvasHoverVideo.src = clip.video_url;
             canvasHoverVideo.play?.().catch?.(() => {});
@@ -1342,6 +1652,92 @@ function setupClipBinPickerWidget(node) {
         return null;
     }
 
+    function drawGhostCanvasNode(ctx, ghost, pulseActive = false, pulseT = 1) {
+        if (!ghost || !ghost.spec) return;
+        const { x, y, spec } = ghost;
+        const R = 13;
+
+        ctx.save();
+        // Soft tinted translucent base
+        roundRectPath(ctx, x, y, TREE_CARD_W, TREE_CARD_H, R);
+        ctx.fillStyle = spec.bg;
+        ctx.fill();
+
+        // Clipped interior
+        ctx.save();
+        roundRectPath(ctx, x, y, TREE_CARD_W, TREE_CARD_H, R);
+        ctx.clip();
+
+        // Top badge pill
+        ctx.font = "700 11.5px 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif";
+        const badgeW = Math.min(TREE_CARD_W - 20, ctx.measureText(spec.badge).width + 18);
+        roundRectPath(ctx, x + 10, y + 10, badgeW, 24, 6);
+        ctx.fillStyle = spec.pillBg;
+        ctx.fill();
+        ctx.fillStyle = spec.pillText;
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        ctx.fillText(spec.badge, x + 19, y + 22.5);
+
+        // Center icon & title inside virtual poster region
+        ctx.fillStyle = spec.accent;
+        ctx.font = "700 26px system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(spec.icon, x + TREE_CARD_W / 2, y + TREE_POSTER_H * 0.46);
+
+        ctx.fillStyle = "#f8fafc";
+        ctx.font = "700 14px 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif";
+        ctx.fillText(spec.title, x + TREE_CARD_W / 2, y + TREE_POSTER_H * 0.67);
+
+        ctx.fillStyle = "#cbd5e1";
+        ctx.font = "500 11.5px 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif";
+        let sub = String(spec.subtitle || "");
+        while (sub.length > 4 && ctx.measureText(sub).width > TREE_CARD_W - 24) {
+            sub = sub.slice(0, -1);
+        }
+        if (sub !== String(spec.subtitle || "")) sub += "…";
+        ctx.fillText(sub, x + TREE_CARD_W / 2, y + TREE_POSTER_H * 0.83);
+
+        // Bottom metadata bar with dashed divider
+        ctx.fillStyle = "rgba(15, 23, 42, 0.72)";
+        ctx.fillRect(x, y + TREE_POSTER_H, TREE_CARD_W, TREE_CARD_H - TREE_POSTER_H);
+        ctx.strokeStyle = "rgba(148, 163, 184, 0.25)";
+        ctx.lineWidth = 1;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.moveTo(x + 8, y + TREE_POSTER_H);
+        ctx.lineTo(x + TREE_CARD_W - 8, y + TREE_POSTER_H);
+        ctx.stroke();
+
+        ctx.setLineDash([]);
+        ctx.fillStyle = "#94a3b8";
+        ctx.font = "600 11px 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(spec.hint, x + TREE_CARD_W / 2, y + TREE_POSTER_H + (TREE_CARD_H - TREE_POSTER_H) / 2);
+        ctx.restore();
+
+        // Outer crisp dashed frame
+        roundRectPath(ctx, x, y, TREE_CARD_W, TREE_CARD_H, R);
+        ctx.setLineDash([7, 5]);
+        ctx.strokeStyle = spec.accent;
+        ctx.lineWidth = (pulseActive && pulseTargetId === GHOST_PULSE_ID) ? 2.8 : 2;
+        ctx.stroke();
+
+        if (pulseActive && pulseTargetId === GHOST_PULSE_ID) {
+            const expand = pulseT * 12;
+            const alpha = Math.max(0, (1 - pulseT) * 0.85);
+            ctx.setLineDash([7, 5]);
+            roundRectPath(ctx, x - expand, y - expand, TREE_CARD_W + expand * 2, TREE_CARD_H + expand * 2, R + expand * 0.5);
+            ctx.strokeStyle = spec.accent;
+            ctx.globalAlpha = alpha;
+            ctx.lineWidth = 2.4;
+            ctx.stroke();
+        }
+        ctx.restore();
+    }
+
     function drawTreeCanvas() {
         if (typeof treeCanvas.getContext !== "function") return;
         const ctx = treeCanvas.getContext("2d");
@@ -1374,7 +1770,7 @@ function setupClipBinPickerWidget(node) {
             }
         }
 
-        if (treeScene.placed.length === 0) return;
+        if (treeScene.placed.length === 0 && !treeScene.ghostNode) return;
 
         ctx.save();
         ctx.translate(camX, camY);
@@ -1421,7 +1817,11 @@ function setupClipBinPickerWidget(node) {
             ctx.beginPath();
             ctx.moveTo(x1, y1);
             ctx.bezierCurveTo(mx, y1, mx, y2, x2, y2);
-            if (edge.inPath) {
+            if (edge.isSceneCut) {
+                ctx.setLineDash([6, 5]);
+                ctx.strokeStyle = edge.inPath ? "#f59e0b" : (isHoverPreviewEdge ? "#fbbf24" : "#92400e");
+                ctx.lineWidth = edge.inPath ? 2.8 : 2.0;
+            } else if (edge.inPath) {
                 ctx.strokeStyle = "#3b82f6";
                 ctx.lineWidth = 3;
             } else if (isHoverPreviewEdge) {
@@ -1446,12 +1846,44 @@ function setupClipBinPickerWidget(node) {
 
             // Crisp port anchor dots on active & hover-preview junctions
             if (edge.inPath || isHoverPreviewEdge) {
-                const dotColor = edge.inPath ? (pulseActive ? "#bfdbfe" : "#3b82f6") : "#94a3b8";
+                const dotColor = edge.isSceneCut
+                    ? (edge.inPath ? "#fbbf24" : "#f59e0b")
+                    : (edge.inPath ? (pulseActive ? "#bfdbfe" : "#3b82f6") : "#94a3b8");
                 ctx.fillStyle = dotColor;
                 ctx.beginPath();
                 ctx.arc(x1, y1, 3.5, 0, Math.PI * 2);
                 ctx.arc(x2, y2, 3.5, 0, Math.PI * 2);
                 ctx.fill();
+            }
+
+            // Scene-cut or mid-clip branch cut badge on edge
+            if (edge.isSceneCut || edge.cutSec != null) {
+                const badgeTxt = edge.isSceneCut ? t("treeEdgeSceneCutBadge") : `✂️ ${edge.cutSec.toFixed(1)}s`;
+                ctx.setLineDash([]);
+                ctx.font = "700 10px 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif";
+                const bw = ctx.measureText(badgeTxt).width + 12;
+                const bh = 18;
+                const bx = mx - bw / 2;
+                const by = (y1 + y2) / 2 - bh / 2;
+                roundRectPath(ctx, bx, by, bw, bh, 5);
+                if (edge.isSceneCut) {
+                    ctx.fillStyle = edge.inPath ? "#78350f" : "#271b0c";
+                    ctx.fill();
+                    ctx.strokeStyle = edge.inPath ? "#fbbf24" : "#b45309";
+                    ctx.lineWidth = 1;
+                    ctx.stroke();
+                    ctx.fillStyle = "#fde68a";
+                } else {
+                    ctx.fillStyle = edge.inPath ? "#1e3a8a" : "#181a20";
+                    ctx.fill();
+                    ctx.strokeStyle = edge.inPath ? "#60a5fa" : "#475569";
+                    ctx.lineWidth = 1;
+                    ctx.stroke();
+                    ctx.fillStyle = edge.inPath ? "#e0f2fe" : "#cbd5e1";
+                }
+                ctx.textAlign = "center";
+                ctx.textBaseline = "middle";
+                ctx.fillText(badgeTxt, mx, (y1 + y2) / 2 + 0.5);
             }
             ctx.restore();
         }
@@ -1497,7 +1929,11 @@ function setupClipBinPickerWidget(node) {
                 canvasHoverVideo &&
                 (canvasHoverVideo.readyState || 0) >= 2 &&
                 !canvasHoverVideo.paused;
-            if (isPlayingLiveVid) {
+            const isScrubbingThis = !isPlayingLiveVid &&
+                scrubVidClipId === entry.item.id &&
+                canvasHoverVideo &&
+                (canvasHoverVideo.readyState || 0) >= 2;
+            if (isPlayingLiveVid || isScrubbingThis) {
                 const vw = canvasHoverVideo.videoWidth || 16;
                 const vh = canvasHoverVideo.videoHeight || 9;
                 const sc = Math.max(TREE_CARD_W / vw, TREE_POSTER_H / vh);
@@ -1525,6 +1961,38 @@ function setupClipBinPickerWidget(node) {
             vig.addColorStop(1, "rgba(6, 9, 15, 0.78)");
             ctx.fillStyle = vig;
             ctx.fillRect(x, y, TREE_CARD_W, TREE_POSTER_H);
+
+            // Visual Kept-vs-Discarded Track on Active Card when Mid-Clip Branching is Set
+            const activeCutVal = Number(branchCutWidget?.value || 0);
+            if (isActive && activeCutVal > 0 && activeScrubClip && activeScrubClip.clip_id === clip.clip_id && activeCutPoints.length >= 2) {
+                const totalBodyF = activeCutPoints[activeCutPoints.length - 1].bodyFrames;
+                const cutRatio = Math.max(0.05, Math.min(0.95, activeCutVal / Math.max(1, totalBodyF)));
+                const splitX = x + cutRatio * TREE_CARD_W;
+                const trackY = y + TREE_POSTER_H - 6;
+                ctx.fillStyle = "rgba(15, 23, 42, 0.85)";
+                ctx.fillRect(splitX, trackY, x + TREE_CARD_W - splitX, 6);
+                ctx.fillStyle = "#3b82f6";
+                ctx.fillRect(x, trackY, splitX - x, 6);
+                ctx.fillStyle = "#fbbf24";
+                ctx.fillRect(splitX - 1.5, trackY - 3, 3, 9);
+
+                const cutFps = Number(clip.fps) > 0 ? Number(clip.fps) : 24;
+                const cutSecTxt = `✂️ ${(activeCutVal / cutFps).toFixed(1)}s`;
+                ctx.font = "700 11px 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif";
+                const pillW = ctx.measureText(cutSecTxt).width + 12;
+                const pillX = Math.max(x + 8, Math.min(x + TREE_CARD_W - pillW - 8, splitX - pillW / 2));
+                const pillY = trackY - 24;
+                roundRectPath(ctx, pillX, pillY, pillW, 20, 5);
+                ctx.fillStyle = "#1e3a8a";
+                ctx.fill();
+                ctx.strokeStyle = "#60a5fa";
+                ctx.lineWidth = 1;
+                ctx.stroke();
+                ctx.fillStyle = "#ffffff";
+                ctx.textAlign = "center";
+                ctx.textBaseline = "middle";
+                ctx.fillText(cutSecTxt, pillX + pillW / 2, pillY + 10.5);
+            }
 
             // Top-Left Shot Title Pill (Crisp High-Contrast Flat Pill)
             const shotLabel = String(clip.shot_tag || "Shot");
@@ -1675,6 +2143,51 @@ function setupClipBinPickerWidget(node) {
             ctx.restore();
         }
 
+        // 3.5 Virtual Next-Shot Ghost Edge + Ghost Card
+        if (treeScene.ghostEdge) {
+            const ge = treeScene.ghostEdge;
+            const x1 = ge.from.x + TREE_CARD_W;
+            const y1 = ge.from.y + TREE_CARD_H / 2;
+            const x2 = ge.toX;
+            const y2 = ge.toY + TREE_CARD_H / 2;
+            const mx = (x1 + x2) / 2;
+            ctx.save();
+            ctx.setLineDash([7, 5]);
+            ctx.beginPath();
+            ctx.moveTo(x1, y1);
+            ctx.bezierCurveTo(mx, y1, mx, y2, x2, y2);
+            ctx.strokeStyle = ge.accent;
+            ctx.lineWidth = 2.4;
+            ctx.lineCap = "round";
+            ctx.stroke();
+            ctx.fillStyle = ge.accent;
+            ctx.beginPath();
+            ctx.arc(x1, y1, 3.5, 0, Math.PI * 2);
+            ctx.arc(x2, y2, 3.5, 0, Math.PI * 2);
+            ctx.fill();
+            if (ge.isSceneCut || ge.cutSec != null) {
+                const badgeTxt = ge.isSceneCut ? t("treeEdgeSceneCutBadge") : `✂️ ${ge.cutSec.toFixed(1)}s`;
+                ctx.setLineDash([]);
+                ctx.font = "700 10px 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif";
+                const bw = ctx.measureText(badgeTxt).width + 12;
+                const bh = 18;
+                roundRectPath(ctx, mx - bw / 2, (y1 + y2) / 2 - bh / 2, bw, bh, 5);
+                ctx.fillStyle = ge.isSceneCut ? "#78350f" : "#0369a1";
+                ctx.fill();
+                ctx.strokeStyle = ge.accent;
+                ctx.lineWidth = 1;
+                ctx.stroke();
+                ctx.fillStyle = "#f8fafc";
+                ctx.textAlign = "center";
+                ctx.textBaseline = "middle";
+                ctx.fillText(badgeTxt, mx, (y1 + y2) / 2 + 0.5);
+            }
+            ctx.restore();
+        }
+        if (treeScene.ghostNode) {
+            drawGhostCanvasNode(ctx, treeScene.ghostNode, pulseActive, pulseT);
+        }
+
         ctx.restore();
 
         // 4. Auto-Appearing Flat Minimap (bottom-left corner when tree exceeds viewport!)
@@ -1708,6 +2221,19 @@ function setupClipBinPickerWidget(node) {
                 ctx.fillStyle = treeScene.exportRangeIds.has(p.item.id) ? "#3b82f6" : "#475569";
                 ctx.fillRect(px, py, pw, ph);
             }
+            if (treeScene.ghostNode) {
+                const g = treeScene.ghostNode;
+                ctx.strokeStyle = g.spec?.accent || "#60a5fa";
+                ctx.lineWidth = 1;
+                ctx.setLineDash([2, 2]);
+                ctx.strokeRect(
+                    offWorldX + g.x * scale,
+                    offWorldY + g.y * scale,
+                    Math.max(3, TREE_CARD_W * scale),
+                    Math.max(2, TREE_CARD_H * scale)
+                );
+                ctx.setLineDash([]);
+            }
 
             // Current Viewport Box on Minimap
             const vpWorldX = -camX / treeZoom;
@@ -1734,13 +2260,20 @@ function setupClipBinPickerWidget(node) {
     }
 
     function getTreeWorldBounds() {
-        if (!treeScene.placed.length) return { minX: 0, minY: 0, maxX: 0, maxY: 0, width: 0, height: 0 };
+        if (!treeScene.placed.length && !treeScene.ghostNode) return { minX: 0, minY: 0, maxX: 0, maxY: 0, width: 0, height: 0 };
         let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
         for (const p of treeScene.placed) {
             if (p.x < minX) minX = p.x;
             if (p.y < minY) minY = p.y;
             if (p.x + TREE_CARD_W > maxX) maxX = p.x + TREE_CARD_W;
             if (p.y + TREE_CARD_H > maxY) maxY = p.y + TREE_CARD_H;
+        }
+        if (treeScene.ghostNode) {
+            const g = treeScene.ghostNode;
+            if (g.x < minX) minX = g.x;
+            if (g.y < minY) minY = g.y;
+            if (g.x + TREE_CARD_W > maxX) maxX = g.x + TREE_CARD_W;
+            if (g.y + TREE_CARD_H > maxY) maxY = g.y + TREE_CARD_H;
         }
         return { minX, minY, maxX, maxY, width: maxX - minX, height: maxY - minY };
     }
@@ -1766,7 +2299,7 @@ function setupClipBinPickerWidget(node) {
     }
 
     function getCameraSnapRange(zoomVal = treeZoom) {
-        if (!treeScene.placed.length) return { minX: 0, maxX: 0, minY: 0, maxY: 0 };
+        if (!treeScene.placed.length && !treeScene.ghostNode) return { minX: 0, maxX: 0, minY: 0, maxY: 0 };
         const { w: cssW, h: cssH } = getCanvasCssSize();
         const b = getTreeWorldBounds();
         const scaledW = b.width * zoomVal;
@@ -1809,7 +2342,7 @@ function setupClipBinPickerWidget(node) {
     }
 
     function clampCamera() {
-        if (!treeScene.placed.length) return;
+        if (!treeScene.placed.length && !treeScene.ghostNode) return;
         const r = getCameraSnapRange();
         camX = Math.max(r.minX, Math.min(r.maxX, camX));
         camY = Math.max(r.minY, Math.min(r.maxY, camY));
@@ -1954,16 +2487,41 @@ function setupClipBinPickerWidget(node) {
         physicsRafId = requestAnimationFrame(tick);
     }
 
+    function focusCanvasOnGhost(animate = true) {
+        const g = treeScene?.ghostNode;
+        if (!g) {
+            centerCanvasOnActive(false, animate);
+            return;
+        }
+        const { w: cssW, h: cssH } = getCanvasCssSize();
+        const r = getCameraSnapRange(treeZoom);
+        const anchorRatioX = treeScene.ghostEdge?.from ? 0.62 : 0.50;
+        let tx = cssW * anchorRatioX - (g.x + TREE_CARD_W / 2) * treeZoom;
+        let ty = cssH * 0.46 - (g.y + TREE_CARD_H / 2) * treeZoom;
+        tx = Math.max(r.minX, Math.min(r.maxX, tx));
+        ty = Math.max(r.minY, Math.min(r.maxY, ty));
+        triggerSelectionPulse(GHOST_PULSE_ID);
+        if (animate) {
+            animateCameraTo(tx, ty, treeZoom, 210);
+        } else {
+            stopCameraPhysics();
+            camX = tx;
+            camY = ty;
+            requestCanvasDraw();
+        }
+    }
+
     function centerCanvasOnActive(resetZoom = false, animate = true) {
         const targetZoom = resetZoom ? 1.0 : treeZoom;
         const { w: cssW, h: cssH } = getCanvasCssSize();
         const target = treeScene.placed.find(p => p.item.id === treeScene.currentSelection) ||
             treeScene.placed.find(p => p.item.id === treeScene.latestActiveId) ||
-            treeScene.placed[0];
+            treeScene.placed[0] ||
+            treeScene.ghostNode;
         let tx = 0, ty = 0;
         if (target) {
             const r = getCameraSnapRange(targetZoom);
-            tx = cssW * 0.58 - (target.x + TREE_CARD_W / 2) * targetZoom;
+            tx = cssW * 0.50 - (target.x + TREE_CARD_W / 2) * targetZoom;
             ty = cssH * 0.46 - (target.y + TREE_CARD_H / 2) * targetZoom;
             tx = Math.max(r.minX, Math.min(r.maxX, tx));
             ty = Math.max(r.minY, Math.min(r.maxY, ty));
@@ -1981,7 +2539,7 @@ function setupClipBinPickerWidget(node) {
     }
 
     function fitTreeToViewport() {
-        if (!treeScene.placed.length) return;
+        if (!treeScene.placed.length && !treeScene.ghostNode) return;
         const { w: cssW, h: cssH } = getCanvasCssSize();
         const b = getTreeWorldBounds();
         const pad = 32;
@@ -1996,7 +2554,8 @@ function setupClipBinPickerWidget(node) {
     function ensureActiveTargetVisible() {
         const target = treeScene.placed.find(p => p.item.id === treeScene.currentSelection) ||
             treeScene.placed.find(p => p.item.id === treeScene.latestActiveId) ||
-            treeScene.placed[0];
+            treeScene.placed[0] ||
+            treeScene.ghostNode;
         if (!target) return;
         const { w: cssW, h: cssH } = getCanvasCssSize();
         const sx = camX + target.x * treeZoom;
@@ -2275,8 +2834,7 @@ function setupClipBinPickerWidget(node) {
                 });
                 if (resp.ok && (await resp.json()).success) {
                     if (treeScene.currentSelection === clip.clip_id && selectionWidget) {
-                        selectionWidget.value = "latest";
-                        selectionWidget.callback?.(selectionWidget.value);
+                        selectSourceClip("latest", 0);
                         updateSelectionDisplay("latest");
                     }
                     showCanvasToast(t("toastDeleted", { tag: clip.shot_tag || clip.clip_id.slice(-6) }));
@@ -2301,10 +2859,7 @@ function setupClipBinPickerWidget(node) {
                 console.error("[Clip Bin] Failed to update rating from canvas:", err);
             }
         } else if (hit.kind === "card") {
-            if (selectionWidget) {
-                selectionWidget.value = clip.clip_id;
-                selectionWidget.callback?.(selectionWidget.value);
-            }
+            selectSourceClip(clip.clip_id, 0);
             updateSelectionDisplay(clip.shot_tag ? `${clip.shot_tag} (${clip.clip_id.slice(-8)})` : clip.clip_id);
             triggerSelectionPulse(clip.clip_id);
             showCanvasToast(t("toastSelected", { tag: clip.shot_tag || clip.clip_id.slice(-6) }));
@@ -2370,10 +2925,7 @@ function setupClipBinPickerWidget(node) {
         if (nextItem) {
             e.preventDefault?.();
             e.stopPropagation?.();
-            if (selectionWidget) {
-                selectionWidget.value = nextItem.id;
-                selectionWidget.callback?.(nextItem.id);
-            }
+            selectSourceClip(nextItem.id, 0);
             triggerSelectionPulse(nextItem.id);
             showCanvasToast(t("toastSelected", { tag: nextItem.clip.shot_tag || nextItem.id.slice(-6) }));
             loadClips();
@@ -2383,6 +2935,11 @@ function setupClipBinPickerWidget(node) {
         hoveredCardId = null;
         hoveredAction = null;
         stopCanvasHoverVideo();
+        const cutVal = Number(branchCutWidget?.value || 0);
+        if (cutVal > 0 && activeScrubClip) {
+            const fps = Number(activeScrubClip.fps) > 0 ? Number(activeScrubClip.fps) : 24;
+            seekCanvasScrubFrame(activeScrubClip, cutVal / fps);
+        }
         if (!isPanningCanvas) requestCanvasDraw();
     });
     treeCanvas.addEventListener("dblclick", (e) => {
@@ -2429,6 +2986,8 @@ function setupClipBinPickerWidget(node) {
     container.appendChild(canvasStage);
 
     function clearHoverPreview() {
+        clearCanvasScrubFrame();
+        syncDeckScrubPreview(null, null, 0);
         stopCanvasHoverVideo();
     }
 
@@ -2533,6 +3092,347 @@ function setupClipBinPickerWidget(node) {
     };
     quickPicks.appendChild(exportOnlyBtn);
 
+    function syncDeckScrubPreview(clip, pt, totalBodyFrames) {
+        deckCardRefs.forEach((ref, cid) => {
+            const isTarget = Boolean(clip && pt && !pt.isEnd && cid === clip.clip_id);
+            if (ref.card) {
+                const baseCls = String(ref.card.className || "").replace(/\bis-branch-cut\b/g, "").trim();
+                ref.card.className = isTarget ? `${baseCls} is-branch-cut`.trim() : baseCls;
+            }
+            if (!isTarget) {
+                if (ref.cutOverlay) ref.cutOverlay.style.display = "none";
+                if (ref.scrubVideo) {
+                    try {
+                        ref.scrubVideo.pause?.();
+                        ref.scrubVideo.src = "";
+                        ref.scrubVideo.remove?.();
+                    } catch (_) {}
+                    ref.scrubVideo = null;
+                }
+                return;
+            }
+            const ratioPct = Math.max(5, Math.min(95, (pt.bodyFrames / Math.max(1, totalBodyFrames)) * 100));
+            const pillPct = Math.max(18, Math.min(82, ratioPct));
+            if (ref.cutOverlay) {
+                ref.cutOverlay.style.display = "block";
+                ref.cutFill.style.width = `${ratioPct.toFixed(2)}%`;
+                ref.cutTick.style.left = `${ratioPct.toFixed(2)}%`;
+                ref.cutPill.style.left = `${pillPct.toFixed(2)}%`;
+                ref.cutPill.innerText = `✂️ ${pt.sec.toFixed(1)}s`;
+            }
+            if (clip.has_video && clip.video_url) {
+                if (!ref.scrubVideo) {
+                    const sv = document.createElement("video");
+                    sv.className = "minimax-clip-scrub-video";
+                    sv.src = clip.video_url;
+                    sv.muted = true;
+                    sv.playsInline = true;
+                    sv.preload = "auto";
+                    sv.addEventListener("loadeddata", () => {
+                        if (ref.pendingSeekSec != null) {
+                            try {
+                                const dur = Number(sv.duration);
+                                const safeT = Number.isFinite(dur) && dur > 0.08
+                                    ? Math.min(dur - 0.04, ref.pendingSeekSec)
+                                    : ref.pendingSeekSec;
+                                sv.pause?.();
+                                sv.currentTime = Math.max(0, safeT);
+                            } catch (_) {}
+                            ref.pendingSeekSec = null;
+                        }
+                    });
+                    ref.thumbWrap.appendChild(sv);
+                    ref.scrubVideo = sv;
+                }
+                ref.pendingSeekSec = Math.max(0, Number(pt.sec || 0));
+                try {
+                    ref.scrubVideo.pause?.();
+                    if ((ref.scrubVideo.readyState || 0) >= 1) {
+                        const dur = Number(ref.scrubVideo.duration);
+                        const safeT = Number.isFinite(dur) && dur > 0.08
+                            ? Math.min(dur - 0.04, ref.pendingSeekSec)
+                            : ref.pendingSeekSec;
+                        ref.scrubVideo.currentTime = Math.max(0, safeT);
+                        ref.pendingSeekSec = null;
+                    }
+                } catch (_) {}
+            }
+        });
+    }
+
+    let deckGhostCardEl = null;
+
+    function computeNextGhostSpec(allClips, currentSelection) {
+        const list = allClips || [];
+        const byId = new Map();
+        list.forEach(c => {
+            if (c && c.clip_id) byId.set(c.clip_id, c);
+        });
+        const mVal = String(modeWidget?.value || "Auto");
+        const normSel = String(currentSelection || "").trim().toLowerCase();
+        const isStrict = mVal.startsWith("Strict");
+        const isForceInit = mVal.startsWith("Force Initial");
+        const isInitialSel = isForceInit || normSel === "initial";
+        const cutAfterId = String(sceneCutAfterWidget?.value || "").trim();
+        const cutParent = cutAfterId ? byId.get(cutAfterId) : null;
+
+        if (isInitialSel && cutParent) {
+            const pTag = cutParent.shot_tag || cutParent.clip_id.slice(-6);
+            return {
+                kind: "scene_cut",
+                parentClip: cutParent,
+                isSceneCut: true,
+                cutSec: null,
+                accent: "#f59e0b",
+                bg: "rgba(38, 27, 11, 0.88)",
+                pillBg: "#78350f",
+                pillText: "#fde68a",
+                icon: "✂️",
+                badge: t("ghostBadgeCut"),
+                title: t("ghostTitleCut"),
+                subtitle: t("ghostSubCut", { tag: pTag }),
+                hint: t("ghostHintCut"),
+            };
+        }
+        if (isInitialSel || (list.length === 0 && !isStrict)) {
+            return {
+                kind: "initial",
+                parentClip: null,
+                isSceneCut: false,
+                cutSec: null,
+                accent: "#10b981",
+                bg: "rgba(12, 34, 27, 0.88)",
+                pillBg: "#065f46",
+                pillText: "#a7f3d0",
+                icon: "✨",
+                badge: t("ghostBadgeInitial"),
+                title: t("ghostTitleInitial"),
+                subtitle: t("ghostSubInitial"),
+                hint: t("ghostHintInitial"),
+            };
+        }
+        if (list.length === 0 && isStrict) {
+            return {
+                kind: "blocked",
+                parentClip: null,
+                isSceneCut: false,
+                cutSec: null,
+                accent: "#ef4444",
+                bg: "rgba(42, 16, 18, 0.88)",
+                pillBg: "#7f1d1d",
+                pillText: "#fecaca",
+                icon: "⚠️",
+                badge: t("ghostBadgeBlocked"),
+                title: t("ghostTitleBlocked"),
+                subtitle: t("ghostSubBlocked"),
+                hint: t("ghostHintBlocked"),
+            };
+        }
+        const isLatestSel = ["latest", "auto", "", "0", "default"].includes(normSel);
+        const srcClip = byId.get(currentSelection) || (isLatestSel ? list[0] : list[0]);
+        const srcTag = srcClip.shot_tag || srcClip.clip_id.slice(-6);
+        const rawCut = Number(branchCutWidget?.value || 0);
+        const fps = Number(srcClip.fps) > 0 ? Number(srcClip.fps) : 24;
+        if (rawCut > 0) {
+            const cutSec = rawCut / fps;
+            const secStr = cutSec.toFixed(1);
+            return {
+                kind: "branch",
+                parentClip: srcClip,
+                isSceneCut: false,
+                cutSec,
+                accent: "#38bdf8",
+                bg: "rgba(14, 31, 51, 0.90)",
+                pillBg: "#0369a1",
+                pillText: "#e0f2fe",
+                icon: "🌿",
+                badge: t("ghostBadgeBranch", { sec: secStr }),
+                title: t("ghostTitleBranch"),
+                subtitle: t("ghostSubBranch", { tag: srcTag, sec: secStr }),
+                hint: t("ghostHintContinue"),
+            };
+        }
+        return {
+            kind: "continue",
+            parentClip: srcClip,
+            isSceneCut: false,
+            cutSec: null,
+            accent: "#60a5fa",
+            bg: "rgba(18, 26, 45, 0.90)",
+            pillBg: "#1d4ed8",
+            pillText: "#dbeafe",
+            icon: "⚡",
+            badge: t("ghostBadgeContinue"),
+            title: t("ghostTitleContinue"),
+            subtitle: t("ghostSubContinue", { tag: srcTag }),
+            hint: t("ghostHintContinue"),
+        };
+    }
+
+    function buildGhostCanvasState(placed, totalRows, allClips, currentSelection) {
+        const spec = computeNextGhostSpec(allClips, currentSelection);
+        let col = 0;
+        let row = Math.max(0, totalRows);
+        let parentEntry = null;
+        if (spec.parentClip && placed && placed.length > 0) {
+            parentEntry = placed.find(p => p.item.id === spec.parentClip.clip_id) || null;
+        }
+        if (parentEntry) {
+            col = parentEntry.col + 1;
+            const occupiedRows = new Set(placed.filter(p => p.col === col).map(p => p.row));
+            row = parentEntry.row;
+            while (occupiedRows.has(row)) {
+                row += 1;
+            }
+        }
+        const gx = TREE_PAD_X + col * (TREE_CARD_W + TREE_COL_GAP);
+        const gy = TREE_PAD_Y + row * (TREE_CARD_H + TREE_ROW_GAP);
+        const ghostNode = { x: gx, y: gy, col, row, spec };
+        const ghostEdge = parentEntry ? {
+            from: parentEntry,
+            toX: gx,
+            toY: gy,
+            kind: spec.kind,
+            accent: spec.accent,
+            isSceneCut: spec.isSceneCut,
+            cutSec: spec.cutSec,
+        } : null;
+        return { ghostSpec: spec, ghostNode, ghostEdge };
+    }
+
+    function applyDeckGhostContent(cardEl, spec) {
+        if (!cardEl || !spec) return;
+        cardEl.className = `minimax-clip-card ghost-next-card kind-${spec.kind}`;
+        cardEl.innerHTML = `
+            <div class="minimax-ghost-thumb">
+                <div class="minimax-ghost-pill">${escapeHTML(spec.badge)}</div>
+                <div class="minimax-ghost-icon">${escapeHTML(spec.icon)}</div>
+                <div class="minimax-ghost-hint">${escapeHTML(spec.hint)}</div>
+            </div>
+            <div class="minimax-clip-body">
+                <div class="minimax-clip-shot-name">${escapeHTML(spec.title)}</div>
+                <div class="minimax-clip-lineage">${escapeHTML(spec.subtitle)}</div>
+            </div>
+        `;
+    }
+
+    function refreshGhostPreview() {
+        const meta = treeScene?._ghostLayoutMeta;
+        const liveSel = (selectionWidget?.value || "latest").trim();
+        if (meta && currentView === "tree") {
+            const gState = buildGhostCanvasState(meta.placed, meta.totalRows, meta.clips, liveSel);
+            treeScene.currentSelection = liveSel;
+            treeScene.ghostSpec = gState.ghostSpec;
+            treeScene.ghostNode = gState.ghostNode;
+            treeScene.ghostEdge = gState.ghostEdge;
+            requestCanvasDraw();
+        }
+        if (deckGhostCardEl && currentView === "deck") {
+            const clips = lastLoadedClips || [];
+            applyDeckGhostContent(deckGhostCardEl, computeNextGhostSpec(clips, liveSel));
+        }
+    }
+
+    function renderBranchCutCard(activeClip) {
+        activeScrubClip = activeClip || null;
+        activeCutPoints = activeClip ? computeClipCutPoints(activeClip) : [];
+        if (!activeClip || activeCutPoints.length < 2) {
+            branchCutCard.style.display = "none";
+            clearCanvasScrubFrame();
+            syncDeckScrubPreview(null, null, 0);
+            return;
+        }
+        branchCutCard.style.display = "flex";
+        const maxIdx = activeCutPoints.length - 1;
+        branchCutSlider.min = "0";
+        branchCutSlider.max = String(maxIdx);
+
+        const rawCut = Number(branchCutWidget?.value || 0);
+        let chosenIdx = maxIdx;
+        if (rawCut > 0 && rawCut < activeCutPoints[maxIdx].bodyFrames) {
+            let bestDiff = Infinity;
+            for (let i = 0; i < maxIdx; i++) {
+                const diff = Math.abs(activeCutPoints[i].bodyFrames - rawCut);
+                if (diff < bestDiff) {
+                    bestDiff = diff;
+                    chosenIdx = i;
+                }
+            }
+        } else if (rawCut !== 0) {
+            setBranchCutFrames(0);
+        }
+
+        branchCutSlider.value = String(chosenIdx);
+        const pt = activeCutPoints[chosenIdx];
+        const totalBody = activeCutPoints[maxIdx].bodyFrames;
+        const totalSec = activeCutPoints[maxIdx].sec;
+        if (pt.isEnd) {
+            branchCutCard.className = "minimax-branch-cut-card";
+            branchCutResetBtn.style.display = "none";
+            branchCutStatus.textContent = t("branchCutAtEnd", { sec: totalSec.toFixed(1) });
+            clearCanvasScrubFrame();
+            syncDeckScrubPreview(null, null, totalBody);
+        } else {
+            const dropSec = Math.max(0.1, totalSec - pt.sec);
+            branchCutCard.className = "minimax-branch-cut-card is-cut";
+            branchCutResetBtn.style.display = "inline-flex";
+            branchCutStatus.textContent = t("branchCutAtMid", {
+                sec: pt.sec.toFixed(1),
+                drop: dropSec.toFixed(1),
+            });
+            if (currentView === "tree" && hoveredCardId == null) {
+                seekCanvasScrubFrame(activeClip, pt.sec);
+            }
+            if (currentView === "deck") {
+                syncDeckScrubPreview(activeClip, pt, totalBody);
+            }
+        }
+    }
+
+    branchCutSlider.oninput = (e) => {
+        e?.stopPropagation?.();
+        if (!activeScrubClip || activeCutPoints.length < 2) return;
+        const maxIdx = activeCutPoints.length - 1;
+        const idx = Math.max(0, Math.min(maxIdx, Math.round(Number(branchCutSlider.value || 0))));
+        const pt = activeCutPoints[idx];
+        const totalBody = activeCutPoints[maxIdx].bodyFrames;
+        const totalSec = activeCutPoints[maxIdx].sec;
+        if (pt.isEnd) {
+            setBranchCutFrames(0);
+            branchCutCard.className = "minimax-branch-cut-card";
+            branchCutResetBtn.style.display = "none";
+            branchCutStatus.textContent = t("branchCutAtEnd", { sec: totalSec.toFixed(1) });
+            clearCanvasScrubFrame();
+            syncDeckScrubPreview(null, null, totalBody);
+        } else {
+            setBranchCutFrames(pt.bodyFrames);
+            const dropSec = Math.max(0.1, totalSec - pt.sec);
+            branchCutCard.className = "minimax-branch-cut-card is-cut";
+            branchCutResetBtn.style.display = "inline-flex";
+            branchCutStatus.textContent = t("branchCutAtMid", {
+                sec: pt.sec.toFixed(1),
+                drop: dropSec.toFixed(1),
+            });
+            if (currentView === "tree") {
+                seekCanvasScrubFrame(activeScrubClip, pt.sec);
+            } else {
+                syncDeckScrubPreview(activeScrubClip, pt, totalBody);
+            }
+        }
+        refreshGhostPreview();
+    };
+
+    branchCutResetBtn.onclick = (e) => {
+        e?.stopPropagation?.();
+        setBranchCutFrames(0);
+        clearCanvasScrubFrame();
+        syncDeckScrubPreview(null, null, 0);
+        if (activeScrubClip) renderBranchCutCard(activeScrubClip);
+        refreshGhostPreview();
+        showCanvasToast(t("toastBranchReset"));
+        requestCanvasDraw();
+    };
+
     function syncFooterAndExportState(allClips, currentSelection) {
         const normalizedSel = String(currentSelection || "").trim().toLowerCase();
         const isForceInit = String(modeWidget?.value || "").startsWith("Force Initial");
@@ -2559,6 +3459,9 @@ function setupClipBinPickerWidget(node) {
             pathClips.reverse();
         }
 
+        const activeLeafClip = pathClips.length > 0 ? pathClips[pathClips.length - 1] : null;
+        renderBranchCutCard(activeLeafClip);
+
         const customStartId = String(exportStartWidget?.value || "").trim();
         let rangeClips = pathClips;
         let hasValidCustomStart = false;
@@ -2578,10 +3481,17 @@ function setupClipBinPickerWidget(node) {
             const tags = rangeClips.map(c => escapeHTML(c.shot_tag || c.clip_id.slice(-6)));
             const chainLabel = tags.length <= 5 ? tags.join(" → ") : `${tags[0]} → … → ${tags[tags.length - 1]}`;
             const approxFrames = rangeClips.reduce((acc, c, i) => {
-                const f = Number(c.frames || 124);
+                let f = Number(c.frames || 124);
                 const lf = c.latent_frames != null ? Number(c.latent_frames) : null;
                 const alreadyCropped = lf != null && f < lf;
-                const overlap = (i > 0 && !alreadyCropped) ? Number(c.minimax_prefix_frames || 22) : 0;
+                const overlap = (i > 0 && c.link_type !== "scene_cut" && !alreadyCropped) ? Number(c.minimax_prefix_frames || 22) : 0;
+                const nextClip = i + 1 < rangeClips.length ? rangeClips[i + 1] : null;
+                if (nextClip && nextClip.parent_end_frames != null) {
+                    const pEnd = Number(nextClip.parent_end_frames);
+                    if (pEnd > 0) {
+                        f = alreadyCropped ? Math.max(1, pEnd - Number(c.minimax_prefix_frames || 22)) : pEnd;
+                    }
+                }
                 return acc + Math.max(1, f - overlap);
             }, 0);
             const approxSec = (approxFrames / 24.0).toFixed(1);
@@ -2597,12 +3507,22 @@ function setupClipBinPickerWidget(node) {
                 : t("exportOnlyMulti", { count: rangeClips.length });
             lastExportTitle = t("exportOnlyTitleActive", { mode: modeTag, count: rangeClips.length, sec: approxSec });
         } else {
-            updateSelectionDisplay(isInitialSel ? t("initialSelectionLabel") : currentSelection);
-            lastExportEnabled = false;
-            lastExportLabel = t("exportOnlyBtn");
-            lastExportTitle = isInitialSel
-                ? t("exportOnlyTitleInitial")
-                : t("exportOnlyTitleEmpty");
+            const cutAfterId = String(sceneCutAfterWidget?.value || "").trim();
+            const cutParentClip = cutAfterId ? byId.get(cutAfterId) : null;
+            if (isInitialSel && cutParentClip) {
+                const parentTag = cutParentClip.shot_tag || cutAfterId.slice(-6);
+                selectionInfo.innerHTML = `<span class="minimax-lineage-badge scene-cut">${escapeHTML(t("sceneCutSelectionBadge"))}</span> <span class="minimax-clip-bin-selected-target">${escapeHTML(t("sceneCutSelectionLabel", { tag: parentTag }))}</span>`;
+                lastExportEnabled = true;
+                lastExportLabel = t("exportOnlyBtn");
+                lastExportTitle = t("exportOnlyTitleDefault");
+            } else {
+                updateSelectionDisplay(isInitialSel ? t("initialSelectionLabel") : currentSelection);
+                lastExportEnabled = false;
+                lastExportLabel = t("exportOnlyBtn");
+                lastExportTitle = isInitialSel
+                    ? t("exportOnlyTitleInitial")
+                    : t("exportOnlyTitleEmpty");
+            }
         }
         applyExportButtonState();
         return { rangeClips, hasValidCustomStart };
@@ -2748,6 +3668,83 @@ function setupClipBinPickerWidget(node) {
             starsContainer.appendChild(renderStars(clip.rating || 3, clip.clip_id, projectName));
         }
 
+        // Inline timeline order (scene-cut attach/detach) for standalone or scene-cut clips
+        const canReparentSceneCut = !(Number(clip.minimax_prefix_frames || 0) > 0) || clip.link_type === "scene_cut";
+        if (canReparentSceneCut && lastLoadedClips.length > 1) {
+            const orderRow = document.createElement("div");
+            orderRow.className = "minimax-modal-prompt-wrap";
+            const orderLbl = document.createElement("div");
+            orderLbl.className = "label";
+            orderLbl.textContent = t("modalEditOrderLabel");
+            const orderSelect = document.createElement("select");
+            orderSelect.className = "minimax-modal-reparent-select";
+            const optNone = document.createElement("option");
+            optNone.value = "";
+            optNone.textContent = t("modalOrderStandalone");
+            orderSelect.appendChild(optNone);
+
+            // Prevent creating cycles: exclude clip itself and any descendants
+            const childMap = new Map();
+            lastLoadedClips.forEach(c => {
+                const p = c.parent_clip_id || "";
+                if (!childMap.has(p)) childMap.set(p, []);
+                childMap.get(p).push(c.clip_id);
+            });
+            const descendantIds = new Set([clip.clip_id]);
+            const queue = [clip.clip_id];
+            while (queue.length > 0) {
+                const curId = queue.shift();
+                for (const cid of (childMap.get(curId) || [])) {
+                    if (!descendantIds.has(cid)) {
+                        descendantIds.add(cid);
+                        queue.push(cid);
+                    }
+                }
+            }
+            const chronological = [...lastLoadedClips].sort((a, b) =>
+                String(a.created_at || a.clip_id).localeCompare(String(b.created_at || b.clip_id))
+            );
+            chronological.forEach(cand => {
+                if (descendantIds.has(cand.clip_id)) return;
+                const opt = document.createElement("option");
+                opt.value = cand.clip_id;
+                opt.textContent = t("modalOrderAfterClip", { tag: cand.shot_tag || cand.clip_id.slice(-6) });
+                orderSelect.appendChild(opt);
+            });
+            orderSelect.value = clip.parent_clip_id || "";
+            orderSelect.onchange = async () => {
+                const nextParent = orderSelect.value || "";
+                try {
+                    const r = await api.fetchApi("/minimax/clip_bin/reparent", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                            project: projectName,
+                            clip_id: clip.clip_id,
+                            parent_clip_id: nextParent,
+                            link_type: nextParent ? "scene_cut" : "continue",
+                        }),
+                    });
+                    const d = await r.json();
+                    if (d.success) {
+                        clip.parent_clip_id = nextParent || null;
+                        clip.link_type = nextParent ? "scene_cut" : "continue";
+                        showCanvasToast(t("modalReparentToast"));
+                        loadClips();
+                    } else {
+                        showCanvasToast(t("modalReparentErrorToast"));
+                        orderSelect.value = clip.parent_clip_id || "";
+                    }
+                } catch (_) {
+                    showCanvasToast(t("modalReparentErrorToast"));
+                    orderSelect.value = clip.parent_clip_id || "";
+                }
+            };
+            orderRow.appendChild(orderLbl);
+            orderRow.appendChild(orderSelect);
+            metaPanel.appendChild(orderRow);
+        }
+
         const copyPromptBtn = metaPanel.querySelector("#minimax-modal-copy-prompt-btn");
         if (copyPromptBtn && clip.prompt) {
             let copyResetTimer = null;
@@ -2798,14 +3795,45 @@ function setupClipBinPickerWidget(node) {
         selectBtn.className = "minimax-modal-select-btn";
         selectBtn.innerHTML = escapeHTML(t("modalSelectBtn"));
         selectBtn.onclick = () => {
-            if (selectionWidget) {
-                selectionWidget.value = clip.clip_id;
-                selectionWidget.callback?.(selectionWidget.value);
-            }
+            selectSourceClip(clip.clip_id, 0);
             updateSelectionDisplay(clip.shot_tag ? `${clip.shot_tag} (${clip.clip_id.slice(-8)})` : clip.clip_id);
             closeModal();
             loadClips();
         };
+
+        const modalCutPoints = computeClipCutPoints(clip);
+        let branchHereBtn = null;
+        if (modalCutPoints.length >= 2) {
+            branchHereBtn = document.createElement("button");
+            branchHereBtn.className = "minimax-modal-branch-btn";
+            const resolveModalCutPoint = () => {
+                const curT = Number(video.currentTime || 0);
+                if (!(curT > 0.05)) return null;
+                return snapCutPointForSeconds(modalCutPoints, curT);
+            };
+            const syncModalBranchBtn = () => {
+                const pt = resolveModalCutPoint();
+                branchHereBtn.innerText = pt && !pt.isEnd
+                    ? t("modalBranchBtnAt", { sec: pt.sec.toFixed(1) })
+                    : t("modalBranchBtnDefault");
+            };
+            syncModalBranchBtn();
+            video.addEventListener("timeupdate", syncModalBranchBtn);
+            video.addEventListener("seeked", syncModalBranchBtn);
+            video.addEventListener("pause", syncModalBranchBtn);
+            branchHereBtn.onclick = () => {
+                const pt = resolveModalCutPoint();
+                const cutFrames = pt && !pt.isEnd ? pt.bodyFrames : 0;
+                selectSourceClip(clip.clip_id, cutFrames);
+                updateSelectionDisplay(clip.shot_tag ? `${clip.shot_tag} (${clip.clip_id.slice(-8)})` : clip.clip_id);
+                triggerSelectionPulse(clip.clip_id);
+                showCanvasToast(cutFrames > 0
+                    ? t("toastBranchCut", { sec: pt.sec.toFixed(1), tag: clip.shot_tag || clip.clip_id.slice(-6) })
+                    : t("toastSelected", { tag: clip.shot_tag || clip.clip_id.slice(-6) }));
+                closeModal();
+                loadClips();
+            };
+        }
 
         const closeBtn = document.createElement("button");
         closeBtn.className = "minimax-modal-cancel-btn";
@@ -2834,6 +3862,9 @@ function setupClipBinPickerWidget(node) {
         };
 
         mFooter.appendChild(modalDelBtn);
+        if (branchHereBtn) {
+            mFooter.appendChild(branchHereBtn);
+        }
         mFooter.appendChild(selectBtn);
         mFooter.appendChild(closeBtn);
 
@@ -2874,7 +3905,7 @@ function setupClipBinPickerWidget(node) {
         if (disposed) return;
         const version = ++loadVersion;
         const currentProject = projectWidget?.value || "Default_Project";
-        const currentSelection = (selectionWidget?.value || "latest").trim();
+        let currentSelection = (selectionWidget?.value || "latest").trim();
         syncToolbarState();
 
         try {
@@ -2896,6 +3927,29 @@ function setupClipBinPickerWidget(node) {
                 updateProjectTriggerLabel();
             }
             const clips = data.clips || [];
+            lastLoadedClips = clips;
+
+            // Auto-resume Auto Continue right after generating a armed Scene-Cut clip
+            const armedCutParent = String(sceneCutAfterWidget?.value || "").trim();
+            if (armedCutParent && seenClipIds.size > 0) {
+                const newCutChild = clips.find(
+                    c => c.parent_clip_id === armedCutParent && c.link_type === "scene_cut" && !seenClipIds.has(c.clip_id)
+                );
+                if (newCutChild) {
+                    setSceneCutAfter("");
+                    if (modeWidget) {
+                        modeWidget.value = MODE_OPTIONS[0].value;
+                        modeWidget.callback?.(modeWidget.value);
+                    }
+                    selectSourceClip(newCutChild.clip_id, 0, "");
+                    currentSelection = newCutChild.clip_id;
+                    syncToolbarState();
+                    showCanvasToast(t("sceneCutAutoSwitchedToast", { tag: newCutChild.shot_tag || newCutChild.clip_id.slice(-6) }));
+                }
+            }
+            clips.forEach(c => {
+                if (c?.clip_id) seenClipIds.add(c.clip_id);
+            });
 
             // Filter clips by rating and optional search query
             let minRating = 1;
@@ -2929,6 +3983,7 @@ function setupClipBinPickerWidget(node) {
 
     function renderDeck(filteredClips, currentSelection, currentProject) {
         deck.innerHTML = "";
+        deckCardRefs.clear();
 
         // Latest and a context-free root are distinct selections.
         const autoCard = document.createElement("div");
@@ -2948,10 +4003,7 @@ function setupClipBinPickerWidget(node) {
             </div>
         `;
         autoCard.onclick = () => {
-            if (selectionWidget) {
-                selectionWidget.value = "latest";
-                selectionWidget.callback?.(selectionWidget.value);
-            }
+            selectSourceClip("latest", 0);
             updateSelectionDisplay("latest");
             loadClips();
         };
@@ -2961,14 +4013,20 @@ function setupClipBinPickerWidget(node) {
         initialCard.className = "minimax-clip-card initial-card" + (currentSelection.toLowerCase() === "initial" ? " active" : "");
         initialCard.innerHTML = `<div class="minimax-clip-body"><div class="minimax-clip-shot-name">${escapeHTML(t("deckInitialTitle"))}</div><div class="minimax-clip-lineage">${escapeHTML(t("deckInitialLineage"))}</div></div>`;
         initialCard.onclick = () => {
-            if (selectionWidget) {
-                selectionWidget.value = "initial";
-                selectionWidget.callback?.(selectionWidget.value);
-            }
+            selectSourceClip("initial", 0);
             updateSelectionDisplay("initial");
             loadClips();
         };
         deck.appendChild(initialCard);
+
+        const ghostCard = document.createElement("div");
+        applyDeckGhostContent(ghostCard, computeNextGhostSpec(filteredClips, currentSelection));
+        deckGhostCardEl = ghostCard;
+        deck.appendChild(ghostCard);
+        if (pendingFocusGhost) {
+            pendingFocusGhost = false;
+            ghostCard.scrollIntoView?.({ behavior: "smooth", block: "nearest", inline: "center" });
+        }
 
         if (filteredClips.length === 0) {
             const emptyMsg = document.createElement("div");
@@ -2978,9 +4036,14 @@ function setupClipBinPickerWidget(node) {
             return;
         }
 
+        const deckClipById = new Map();
+        filteredClips.forEach(c => {
+            if (c && c.clip_id) deckClipById.set(c.clip_id, c);
+        });
+
         filteredClips.forEach(clip => {
             const card = document.createElement("div");
-            const isActive = currentSelection === clip.clip_id;
+            const isActive = currentSelection === clip.clip_id || (isAutoActive && filteredClips[0]?.clip_id === clip.clip_id);
             card.className = `minimax-clip-card ${isActive ? "active" : ""}`;
 
             // Thumbnail
@@ -3074,6 +4137,35 @@ function setupClipBinPickerWidget(node) {
                 badge.innerText = t("deckActiveBadge");
                 thumbWrap.appendChild(badge);
             }
+
+            // Visual Kept-vs-Discarded Trim Overlay on Deck card thumbnail
+            const cutOverlay = document.createElement("div");
+            cutOverlay.className = "minimax-deck-cut-overlay";
+            cutOverlay.style.display = "none";
+            const cutTrack = document.createElement("div");
+            cutTrack.className = "minimax-deck-cut-track";
+            const cutFill = document.createElement("div");
+            cutFill.className = "minimax-deck-cut-fill";
+            cutTrack.appendChild(cutFill);
+            const cutTick = document.createElement("div");
+            cutTick.className = "minimax-deck-cut-tick";
+            const cutPill = document.createElement("div");
+            cutPill.className = "minimax-deck-cut-pill";
+            cutOverlay.appendChild(cutTrack);
+            cutOverlay.appendChild(cutTick);
+            cutOverlay.appendChild(cutPill);
+            thumbWrap.appendChild(cutOverlay);
+            deckCardRefs.set(clip.clip_id, {
+                card,
+                thumbWrap,
+                clip,
+                scrubVideo: null,
+                pendingSeekSec: null,
+                cutOverlay,
+                cutFill,
+                cutTick,
+                cutPill,
+            });
             card.appendChild(thumbWrap);
 
             // Delete button on card
@@ -3097,8 +4189,7 @@ function setupClipBinPickerWidget(node) {
                         setTimeout(() => {
                             card.remove();
                             if (currentSelection === clip.clip_id && selectionWidget) {
-                                selectionWidget.value = "latest";
-                                selectionWidget.callback?.(selectionWidget.value);
+                                selectSourceClip("latest", 0);
                                 updateSelectionDisplay("latest");
                             }
                         }, 200);
@@ -3121,7 +4212,7 @@ function setupClipBinPickerWidget(node) {
             // Shot tag
             const shotName = document.createElement("div");
             shotName.className = "minimax-clip-shot-name";
-            shotName.innerText = clip.shot_tag || "Shot";
+            shotName.innerText = clip.shot_tag || t("shotFallback");
             shotName.title = `${clip.shot_tag} (${clip.clip_id})`;
             body.appendChild(shotName);
 
@@ -3135,7 +4226,25 @@ function setupClipBinPickerWidget(node) {
             if (clip.parent_clip_id) {
                 const lineage = document.createElement("div");
                 lineage.className = "minimax-clip-lineage";
-                lineage.innerText = t("deckDerivedFrom", { id: clip.parent_clip_id.slice(-8) });
+                if (clip.link_type === "scene_cut") {
+                    const pClip = deckClipById.get(clip.parent_clip_id);
+                    const pLabel = pClip?.shot_tag || clip.parent_clip_id.slice(-8);
+                    lineage.innerHTML = `<span class="minimax-clip-lineage-scenecut">${escapeHTML(t("deckSceneCutFrom", { id: pLabel }))}</span>`;
+                } else {
+                    let cutTagHtml = "";
+                    if (clip.parent_end_frames != null && Number(clip.parent_end_frames) > 0) {
+                        const pClip = deckClipById.get(clip.parent_clip_id);
+                        const pFull = Number(pClip?.latent_frames || pClip?.frames || 0);
+                        const pEnd = Number(clip.parent_end_frames);
+                        if (!pFull || pEnd < pFull) {
+                            const pPrefix = Math.max(0, Number(pClip?.minimax_prefix_frames || 0));
+                            const pFps = Number(pClip?.fps) > 0 ? Number(pClip.fps) : 24;
+                            const cutSec = Math.max(0.1, (pEnd - pPrefix) / pFps);
+                            cutTagHtml = `<span class="minimax-clip-lineage-cut">✂️ ${cutSec.toFixed(1)}s</span>`;
+                        }
+                    }
+                    lineage.innerHTML = `${escapeHTML(t("deckDerivedFrom", { id: clip.parent_clip_id.slice(-8) }))}${cutTagHtml}`;
+                }
                 lineage.title = t("deckParentTitle", { id: clip.parent_clip_id });
                 body.appendChild(lineage);
             }
@@ -3144,30 +4253,58 @@ function setupClipBinPickerWidget(node) {
 
             // Click to select
             card.onclick = () => {
-                if (selectionWidget) {
-                    selectionWidget.value = clip.clip_id;
-                    selectionWidget.callback?.(selectionWidget.value);
-                }
+                selectSourceClip(clip.clip_id, 0);
                 updateSelectionDisplay(clip.shot_tag ? `${clip.shot_tag} (${clip.clip_id.slice(-8)})` : clip.clip_id);
                 loadClips();
             };
 
             deck.appendChild(card);
         });
+
+        // Apply active mid-clip cut overlay & scrub preview immediately after Deck cards mount
+        if (activeScrubClip && activeCutPoints.length >= 2) {
+            const rawCut = Number(branchCutWidget?.value || 0);
+            const maxIdx = activeCutPoints.length - 1;
+            if (rawCut > 0 && rawCut < activeCutPoints[maxIdx].bodyFrames) {
+                const matchPt = activeCutPoints.slice(0, maxIdx).reduce((best, p) =>
+                    Math.abs(p.bodyFrames - rawCut) < Math.abs(best.bodyFrames - rawCut) ? p : best
+                );
+                syncDeckScrubPreview(activeScrubClip, matchPt, activeCutPoints[maxIdx].bodyFrames);
+            }
+        }
     }
 
     function renderTree(filteredClips, currentSelection, currentProject) {
         stopCanvasHoverVideo();
 
         if (!filteredClips || filteredClips.length === 0) {
+            const gEmpty = buildGhostCanvasState([], 0, [], currentSelection);
             treeScene = {
                 placed: [], edges: [], projectName: currentProject, currentSelection,
                 latestActiveId: null, customStartId: "", hasValidCustomStart: false,
                 pathIds: new Set(), exportRangeIds: new Set(),
+                ghostSpec: gEmpty.ghostSpec, ghostNode: gEmpty.ghostNode, ghostEdge: gEmpty.ghostEdge,
+                _ghostLayoutMeta: { placed: [], totalRows: 0, clips: [], selection: currentSelection },
             };
-            treeEmptyOverlay.innerText = t("treeEmpty");
-            treeEmptyOverlay.style.display = "flex";
-            requestCanvasDraw();
+            node._minimaxTreeScene = treeScene;
+            node._minimaxHitTestTree = hitTestCanvas;
+            treeEmptyOverlay.style.display = "none";
+            if (pendingFocusGhost) {
+                pendingFocusGhost = false;
+                if (!hasInitializedCam || lastCamProject !== currentProject) {
+                    hasInitializedCam = true;
+                    lastCamProject = currentProject;
+                    focusCanvasOnGhost(false);
+                } else {
+                    focusCanvasOnGhost(true);
+                }
+            } else if (!hasInitializedCam || lastCamProject !== currentProject) {
+                hasInitializedCam = true;
+                lastCamProject = currentProject;
+                centerCanvasOnActive(false);
+            } else {
+                requestCanvasDraw();
+            }
             return;
         }
         treeEmptyOverlay.style.display = "none";
@@ -3273,12 +4410,24 @@ function setupClipBinPickerWidget(node) {
             children.forEach(ch => {
                 const childStart = cursorRow;
                 cursorRow = layoutSubtree(ch, col + 1, childStart);
+                let cutSec = null;
+                if (ch.clip && ch.clip.parent_end_frames != null) {
+                    const pEndFrames = Number(ch.clip.parent_end_frames);
+                    const pFullFrames = Number(item.clip?.latent_frames || item.clip?.frames || 0);
+                    if (pEndFrames > 0 && (!pFullFrames || pEndFrames < pFullFrames)) {
+                        const pPrefix = Math.max(0, Number(item.clip?.minimax_prefix_frames || 0));
+                        const pFps = Number(item.clip?.fps) > 0 ? Number(item.clip.fps) : 24;
+                        cutSec = Math.max(0.1, (pEndFrames - pPrefix) / pFps);
+                    }
+                }
                 edges.push({
                     from: entry,
                     toId: ch.id,
                     toX: TREE_PAD_X + (col + 1) * (TREE_CARD_W + TREE_COL_GAP),
                     toY: TREE_PAD_Y + childStart * (TREE_CARD_H + TREE_ROW_GAP),
                     inPath: exportRangeIds.has(item.id) && exportRangeIds.has(ch.id),
+                    isSceneCut: ch.clip?.link_type === "scene_cut",
+                    cutSec,
                 });
             });
             return cursorRow;
@@ -3292,6 +4441,8 @@ function setupClipBinPickerWidget(node) {
         const exportOrderMap = new Map();
         rangeNodes.forEach((rn, idx) => exportOrderMap.set(rn.id, idx + 1));
 
+        const gPopulated = buildGhostCanvasState(placed, totalRows, filteredClips, currentSelection);
+
         treeScene = {
             placed,
             edges,
@@ -3303,11 +4454,24 @@ function setupClipBinPickerWidget(node) {
             pathIds,
             exportRangeIds,
             exportOrderMap,
+            ghostSpec: gPopulated.ghostSpec,
+            ghostNode: gPopulated.ghostNode,
+            ghostEdge: gPopulated.ghostEdge,
+            _ghostLayoutMeta: { placed, totalRows, clips: filteredClips, selection: currentSelection },
         };
         node._minimaxTreeScene = treeScene;
         node._minimaxHitTestTree = hitTestCanvas;
 
-        if (!hasInitializedCam || lastCamProject !== currentProject) {
+        if (pendingFocusGhost) {
+            pendingFocusGhost = false;
+            if (!hasInitializedCam || lastCamProject !== currentProject) {
+                hasInitializedCam = true;
+                lastCamProject = currentProject;
+                focusCanvasOnGhost(false);
+            } else {
+                focusCanvasOnGhost(true);
+            }
+        } else if (!hasInitializedCam || lastCamProject !== currentProject) {
             hasInitializedCam = true;
             lastCamProject = currentProject;
             centerCanvasOnActive(false);

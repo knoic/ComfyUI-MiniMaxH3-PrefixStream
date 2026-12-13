@@ -552,6 +552,172 @@ class TestClipBin(unittest.TestCase):
         finally:
             shutil.rmtree(temp_dir, ignore_errors=True)
 
+    def test_mid_clip_branch_cut_picker_and_saver_preserve_parent(self):
+        temp_dir = setup_temp_folder_paths()
+        try:
+            # Root clip: 37 latent steps (124f), 207 audio ticks
+            v = torch.randn(1, 24, 37, 8, 8)
+            a = torch.randn(1, 32, 2, 207)
+            root_lat = nodes.pack_av_latent(v, a)
+            root_img = torch.rand(124, 32, 32, 3, dtype=torch.float32)
+
+            saver = nodes.MiniMaxClipBinSaverNode()
+            root_id, _, root_dir = saver.save_clip(
+                latent=root_lat,
+                project_name="BranchCutProj",
+                shot_tag="Shot 1",
+                images=root_img,
+                save_video=False,
+            )["result"]
+
+            picker = nodes.MiniMaxClipBinPickerNode()
+            sig_full = picker.IS_CHANGED(project_name="BranchCutProj", clip_selection=root_id, branch_cut_frames=0)
+            sig_cut = picker.IS_CHANGED(project_name="BranchCutProj", clip_selection=root_id, branch_cut_frames=73)
+            self.assertNotEqual(sig_full, sig_cut)
+
+            # Pick mid-clip cut at 73f (22 latent steps, 122 audio ticks)
+            res_pick = picker.pick_clip(
+                project_name="BranchCutProj",
+                clip_selection=root_id,
+                branch_cut_frames=73,
+            )["result"]
+            cut_lat, _, _, _, picked_id, _, clip_ctx = res_pick
+            self.assertEqual(picked_id, root_id)
+            cut_v, cut_a = nodes._unpack_latent(cut_lat)
+            self.assertEqual(cut_v.shape[2], 22)
+            self.assertEqual(cut_a.shape[-1], 122)
+            self.assertTrue(torch.equal(cut_v, v[:, :, :22]))
+            self.assertEqual(clip_ctx["parent_end_steps"], 22)
+            self.assertEqual(clip_ctx["parent_end_frames"], 73)
+
+            # Full parent on disk remains untouched (37 steps)
+            disk_v, disk_a, _, _, _ = nodes.load_clip_asset("BranchCutProj", root_id)
+            self.assertEqual(disk_v.shape[2], 37)
+            self.assertEqual(disk_a.shape[-1], 207)
+
+            # Save child branch using clip_context -> persists parent_end_steps/frames on child
+            child_v = torch.randn(1, 24, 37, 8, 8)
+            child_v[:, :, :7] = cut_v[:, :, -7:]
+            child_a = torch.randn(1, 32, 2, 207)
+            child_a[..., :37] = cut_a[..., -37:]
+            child_lat = nodes.pack_av_latent(child_v, child_a)
+            child_lat["minimax_prefix_frames"] = 22
+            _, _, child_dir = saver.save_clip(
+                latent=child_lat,
+                project_name="BranchCutProj",
+                shot_tag="Shot 2B",
+                clip_context=clip_ctx,
+                save_video=False,
+            )["result"]
+            with open(os.path.join(child_dir, "meta.json"), "r", encoding="utf-8") as mf:
+                child_meta = json.load(mf)
+            self.assertEqual(child_meta["parent_clip_id"], root_id)
+            self.assertEqual(child_meta["parent_end_steps"], 22)
+            self.assertEqual(child_meta["parent_end_frames"], 73)
+
+            # Manual parent override must NOT inherit stale cut metadata from clip_context
+            _, _, override_dir = saver.save_clip(
+                latent=child_lat,
+                project_name="BranchCutProj",
+                shot_tag="Shot Override",
+                parent_clip_id="other_parent_id",
+                clip_context=clip_ctx,
+                save_video=False,
+            )["result"]
+            with open(os.path.join(override_dir, "meta.json"), "r", encoding="utf-8") as mf:
+                ov_meta = json.load(mf)
+            self.assertIsNone(ov_meta.get("parent_end_steps"))
+            self.assertIsNone(ov_meta.get("parent_end_frames"))
+        finally:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+
+    def test_scene_cut_picker_saver_and_anchor_backfill_isolation(self):
+        temp_dir = setup_temp_folder_paths()
+        try:
+            v1 = torch.randn(1, 24, 15, 8, 8)
+            a1 = torch.randn(1, 32, 2, 70)
+            lat1 = nodes.pack_av_latent(v1, a1)
+            saver = nodes.MiniMaxClipBinSaverNode()
+            c1_id, _, _ = saver.save_clip(
+                latent=lat1,
+                project_name="SceneCutProj",
+                shot_tag="Scene1_Shot1",
+                save_video=False,
+            )["result"]
+
+            picker = nodes.MiniMaxClipBinPickerNode()
+            sig_plain = picker.IS_CHANGED(
+                project_name="SceneCutProj",
+                clip_selection="initial",
+                scene_cut_after_id="",
+            )
+            sig_cut = picker.IS_CHANGED(
+                project_name="SceneCutProj",
+                clip_selection="initial",
+                scene_cut_after_id=c1_id,
+            )
+            self.assertNotEqual(sig_plain, sig_cut)
+
+            # Pick Scene Cut after Shot 1 -> zero latent carryover, sets scene_cut_parent_id
+            cut_res = picker.pick_clip(
+                project_name="SceneCutProj",
+                mode="Auto (首段全新 / 后续自动接力)",
+                clip_selection="initial",
+                scene_cut_after_id=c1_id,
+            )["result"]
+            picked_lat, _, _, _, picked_id, cut_lineage, initial_ctx = cut_res
+            self.assertIsNone(picked_lat)
+            self.assertEqual(picked_id, "[INITIAL_GENERATION]")
+            self.assertEqual(initial_ctx["scene_cut_parent_id"], c1_id)
+            self.assertIn(c1_id, cut_lineage)
+
+            # Save Shot 2 in Scene 2 -> persists parent_clip_id=c1_id and link_type="scene_cut"
+            v2 = torch.randn(1, 24, 15, 8, 8)
+            a2 = torch.randn(1, 32, 2, 70)
+            lat2 = nodes.pack_av_latent(v2, a2)
+            c2_id, _, c2_dir = saver.save_clip(
+                latent=lat2,
+                project_name="SceneCutProj",
+                shot_tag="Scene2_Shot1",
+                clip_context=initial_ctx,
+                save_video=False,
+            )["result"]
+            with open(os.path.join(c2_dir, "meta.json"), "r", encoding="utf-8") as mf:
+                c2_meta = json.load(mf)
+            self.assertEqual(c2_meta["parent_clip_id"], c1_id)
+            self.assertEqual(c2_meta["link_type"], "scene_cut")
+
+            # Picking Shot 2 (the scene_cut root itself) must NOT cross scene_cut into Scene 1!
+            pick2 = picker.pick_clip(
+                project_name="SceneCutProj",
+                clip_selection=c2_id,
+            )["result"]
+            lat2_out, _, _, _, _, _, ctx2 = pick2
+            self.assertEqual(ctx2["clip_id"], c2_id)
+            self.assertNotIn(nodes.SINK_ANCHORS_KEY, lat2_out)
+
+            # Save Shot 3 continuing Shot 2 (without sink anchors), then pick Shot 3 -> legacy backfill
+            # must stop at Shot 2's scene_cut boundary so anchor comes from v2 (Scene 2), NOT v1 (Scene 1).
+            v3 = torch.randn(1, 24, 15, 8, 8)
+            a3 = torch.randn(1, 32, 2, 70)
+            c3_id, _, _ = saver.save_clip(
+                latent=nodes.pack_av_latent(v3, a3),
+                project_name="SceneCutProj",
+                shot_tag="Scene2_Shot2",
+                parent_clip_id=c2_id,
+                save_video=False,
+            )["result"]
+            pick3 = picker.pick_clip(
+                project_name="SceneCutProj",
+                clip_selection=c3_id,
+            )["result"]
+            lat3_out = pick3[0]
+            anchors3 = lat3_out[nodes.SINK_ANCHORS_KEY]
+            self.assertTrue(torch.equal(anchors3[0]["latent"], v2[:, :, :1]))
+            self.assertFalse(torch.equal(anchors3[0]["latent"], v1[:, :, :1]))
+        finally:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+
 if __name__ == "__main__":
     unittest.main()
 

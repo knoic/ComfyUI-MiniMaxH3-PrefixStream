@@ -1,232 +1,447 @@
 {
   "MiniMaxPrefixCacheConfig": {
     "display_name": "MiniMax H3 续写配置",
-    "description": "配置 Native Masked AV 或 Safe Native 续写模式、重叠上下文帧数及音频接续策略。",
+    "description": "配置原生 AV 遮罩或安全原生续写模式、重叠上下文帧数、首段锚点防劣化与音频接续策略。",
     "inputs": {
-      "cache_mode": { "name": "续写模式", "tooltip": "推荐 Native Masked AV；兼容性备选为 Safe Native。" },
-      "continuation_frames": { "name": "续写重叠帧数", "tooltip": "在 H3 帧网格上选择受保护的前缀重叠帧数（默认 39 帧）。" },
-      "audio_tail_carryover": { "name": "音频尾部延续", "tooltip": "控制上一段音频进入下一段的方式。" },
-      "audio_feather_ticks": { "name": "音频羽化 Ticks", "tooltip": "在重叠音频末尾释放羽化过渡的 tick 数（40Hz）。" },
-      "video_context_denoise": { "name": "视频上下文去噪", "tooltip": "0 表示完全锁定前缀；适当提高可允许轻微重绘。" },
-      "audio_continuation_mode": { "name": "音频接续模式", "tooltip": "Auto（推荐）：有参考音频时自动用 Native Audio Guide，无参考音频时用羽化 Masked Prefix；也可手动固定。" }
+      "cache_mode": {
+        "name": "续写模式",
+        "tooltip": "推荐使用原生 AV 遮罩；安全原生模式仅作为兼容备选。"
+      },
+      "continuation_frames": {
+        "name": "续写重叠帧数",
+        "tooltip": "在 H3 帧网格（17k+5）上复制并保护的前缀重叠帧数；推荐默认 39 帧（约 1.625 秒，65 音频刻，音画严格对齐）。"
+      },
+      "audio_tail_carryover": {
+        "name": "音频尾部延续",
+        "tooltip": "控制上一段音频如何交接到下一段：对齐视频交接点或保留全部上段尾音。"
+      },
+      "audio_feather_ticks": {
+        "name": "音频羽化刻度",
+        "tooltip": "仅在音频掩码前缀模式生效：在重叠音频末尾释放羽化过渡的 40Hz 刻度数（0 表示完全保护）。"
+      },
+      "video_context_denoise": {
+        "name": "视频上下文去噪",
+        "tooltip": "0 表示完全锁定前缀；适当提高（如 0.03~0.06）可允许轻微重绘以修正历史质感。"
+      },
+      "audio_continuation_mode": {
+        "name": "音频接续模式",
+        "tooltip": "自动选择（推荐）：检测到外部参考音频时自动用原生音频引导，否则用羽化音频掩码前缀；也可手动固定。"
+      },
+      "anchor_sink_mode": {
+        "name": "首段锚点模式",
+        "tooltip": "首帧锚点 1f（全局 RoPE）适合通用运镜与转场；固定机位首帧锁定（防劣化）专为人物/场景变化较小的长接力设计：自动用第 1 段首帧替身占位首步并在采样后无损还原、后半程自动外挂第 1 段首帧作尾部延迟锁钉（Late Lock Capstone，采样后裁除不损原片结尾）、联动跳过首步阶梯加噪、H3 光影肤色层注意力倾斜与采样后 5 步防斑校平。"
+      },
+      "tail_noise_aug": {
+        "name": "尾巴条件轻加噪",
+        "tooltip": "阶梯递减条件加噪（建议 0.05~0.12 搭配锚点模式）：前缀按前重（1.8x）后轻（0.2x）递减加噪，前半段弱化历史斑纹并回看第 1 段锚点，接缝末帧锁死动作粘性，输出接缝无损。"
+      }
     },
-    "outputs": { "0": { "name": "续写配置" } }
+    "outputs": {
+      "0": {
+        "name": "续写配置",
+        "tooltip": "输出给 MiniMax H3 续写应用器与裁切拼接节点的配置对象。"
+      }
+    }
   },
   "MiniMaxPrefixCacheApplier": {
     "display_name": "MiniMax H3 续写应用器",
     "description": "将上一段干净音视频 Latent 写入目标开头并构建原生双流去噪遮罩。",
     "inputs": {
-      "model": { "name": "模型" },
-      "conditioning": { "name": "正向条件" },
-      "cache_config": { "name": "续写配置" },
-      "context_latent": { "name": "上一段 Latent", "tooltip": "上一段完整的 H3 音视频 Latent；首段留空。" },
-      "target_latent": { "name": "目标空 Latent", "tooltip": "连接 MiniMaxH3ReferenceToVideo 输出的目标 Latent。" },
-      "identity_latent": { "name": "人物参考 Latent", "tooltip": "可选：固定人物外观参考图的 VAE Latent。" },
-      "continuation_model": { "name": "续写专用模型", "tooltip": "可选：仅在有上文续写时使用的模型（例如加载纠偏 LoRA）。" }
+      "model": {
+        "name": "模型",
+        "tooltip": "MiniMax H3 基础采样模型。"
+      },
+      "conditioning": {
+        "name": "正向条件",
+        "tooltip": "当前段落的正向条件提示词。"
+      },
+      "cache_config": {
+        "name": "续写配置",
+        "tooltip": "可选：连接 MiniMax H3 续写配置节点；留空时使用默认配置。"
+      },
+      "context_latent": {
+        "name": "上一段 Latent",
+        "tooltip": "上一段完整的 H3 音视频 Latent；首段全新生成时留空。"
+      },
+      "target_latent": {
+        "name": "目标空 Latent",
+        "tooltip": "连接参考图生成视频节点输出的目标 Latent。"
+      },
+      "identity_latent": {
+        "name": "人物参考 Latent",
+        "tooltip": "可选：固定人物外观参考图的 VAE Latent（仅作为辅助外观锚点）。"
+      },
+      "continuation_model": {
+        "name": "续写专用模型",
+        "tooltip": "可选：仅在有上文续写时启用（例如挂载纠偏 LoRA 的模型）；首段仍使用主模型。"
+      }
     },
     "outputs": {
-      "0": { "name": "模型" },
-      "1": { "name": "条件" },
-      "2": { "name": "会话" },
-      "3": { "name": "遮罩 Latent" }
+      "0": { "name": "模型", "tooltip": "已挂载续写上下文与锚点策略补丁的模型。" },
+      "1": { "name": "条件", "tooltip": "附加首段锚点参考后的条件信息。" },
+      "2": { "name": "会话", "tooltip": "记录重叠帧数与步数信息的续写会话状态。" },
+      "3": { "name": "遮罩 Latent", "tooltip": "写入了历史前缀与原生音视频去噪遮罩的目标 Latent。" }
     }
   },
   "MiniMaxContextAVVAEDecode": {
     "display_name": "🎬 MiniMax H3 上下文音视频无损解码",
     "description": "自动拼入完整上一段 Latent 做单次连续音视频 VAE 解码后精准裁切，消除单段开头画质与音量劣化。",
     "inputs": {
-      "video_vae": { "name": "视频 VAE" },
-      "curr_latent": { "name": "当前 Latent", "tooltip": "采样器输出的当前片段联合 AV Latent。" },
-      "audio_vae": { "name": "音频 VAE", "tooltip": "可选：未连接时仅解码视频。" },
-      "prev_latent": { "name": "上一段 Latent", "tooltip": "可选：直接接上一段完整 Latent。" },
-      "clip_context": { "name": "上下文总线", "tooltip": "推荐：直接连接媒体库选择器的 clip_context 输出。" }
+      "video_vae": {
+        "name": "视频 VAE",
+        "tooltip": "MiniMax H3 视频 VAE 模型。"
+      },
+      "curr_latent": {
+        "name": "当前 Latent",
+        "tooltip": "采样器输出的当前片段联合 AV Latent。"
+      },
+      "audio_vae": {
+        "name": "音频 VAE",
+        "tooltip": "可选：未连接时仅解码视频画面。"
+      },
+      "prev_latent": {
+        "name": "上一段 Latent",
+        "tooltip": "可选：直接传入上一段完整 Latent。"
+      },
+      "clip_context": {
+        "name": "上下文总线",
+        "tooltip": "推荐：直接连接媒体库选择器的上下文总线输出。"
+      }
     },
     "outputs": {
-      "0": { "name": "画面" },
-      "1": { "name": "音频" },
-      "2": { "name": "总帧数" }
+      "0": { "name": "画面", "tooltip": "裁切还原当前新片段后的视频帧序列。" },
+      "1": { "name": "音频", "tooltip": "裁切对齐后的当前片段音频。" },
+      "2": { "name": "总帧数", "tooltip": "解码输出的像素帧数。" }
     }
   },
   "MiniMaxClipBinLineageDecode": {
     "display_name": "🎬 MiniMax H3 媒体库主线一键无缝导出",
     "description": "自动检测每段真实重叠帧，在 Latent 空间拼接整条故事线或区间后做单次连续视频 + 分块音频解码。",
     "inputs": {
-      "video_vae": { "name": "视频 VAE" },
-      "lineage": { "name": "故事线路径", "tooltip": "连接媒体库选择器的 lineage 输出。" },
-      "audio_vae": { "name": "音频 VAE", "tooltip": "可选：未连接时仅导出视频。" },
-      "use_context_halo": { "name": "前后上下文 Halo", "tooltip": "导出单段或中间区间时自动借用相邻镜头做连续解码再裁切。" }
+      "video_vae": {
+        "name": "视频 VAE",
+        "tooltip": "MiniMax H3 视频 VAE 模型。"
+      },
+      "lineage": {
+        "name": "故事线路径",
+        "tooltip": "连接媒体库选择器或树谱节点的故事线输出。"
+      },
+      "audio_vae": {
+        "name": "音频 VAE",
+        "tooltip": "可选：未连接时仅导出视频画面。"
+      },
+      "use_context_halo": {
+        "name": "前后上下文 Halo",
+        "tooltip": "导出单段或中间区间时自动借用相邻镜头上下文做连续解码再裁切，消除首尾边界劣化。"
+      }
     },
     "outputs": {
-      "0": { "name": "画面" },
-      "1": { "name": "音频" },
-      "2": { "name": "总帧数" },
-      "3": { "name": "导出报告" }
+      "0": { "name": "画面", "tooltip": "全链或选定区间无缝拼接解码后的视频画面。" },
+      "1": { "name": "音频", "tooltip": "对齐合并后的完整音轨。" },
+      "2": { "name": "总帧数", "tooltip": "导出视频总帧数。" },
+      "3": { "name": "导出报告", "tooltip": "包含镜头数量、重叠裁切与时长详情的文本报告。" }
     }
   },
   "MiniMaxClipBinTreePicker": {
     "display_name": "MiniMax H3 媒体库故事板树谱",
-    "description": "2D Canvas 故事板血缘树工作台：浏览分支、选定接力源、设定导出区间与一键仅导出。",
+    "description": "2D 画布故事板血缘树工作台：浏览分支、选定接力源、设定导出区间与一键仅导出。",
     "inputs": {
-      "project_name": { "name": "项目名称" },
-      "mode": { "name": "续写模式" },
-      "filter_rating": { "name": "星级筛选" },
-      "clip_selection": { "name": "选中镜头" },
-      "custom_clip_path": { "name": "外部路径" },
-      "export_start_clip_id": { "name": "导出起点 ID" },
-      "view_mode": { "name": "视图模式" }
+      "project_name": { "name": "项目名称", "tooltip": "要浏览与加载镜头的媒体库项目文件夹名称。" },
+      "mode": { "name": "续写模式", "tooltip": "自动模式按库状态决定首段或接力；强制新建忽略历史；严格接力要求必须选中已有镜头。" },
+      "filter_rating": { "name": "星级筛选", "tooltip": "仅展示不低于选定星级的候选镜头。" },
+      "clip_selection": { "name": "选中镜头", "tooltip": "填写镜头 ID、镜头标签，或使用 latest（最新）/ initial（全新首段）。" },
+      "custom_clip_path": { "name": "外部路径", "tooltip": "可选：指定磁盘任意目录加载外部 Clip Bin 镜头。" },
+      "export_start_clip_id": { "name": "导出起点 ID", "tooltip": "可选：自定义故事线导出的起始镜头 ID；留空从根镜头导出到当前节点。" },
+      "branch_cut_frames": { "name": "截断接续帧数", "tooltip": "0 表示从片尾接续；大于 0 时按 H3 网格相位从该帧截断并分叉新支线。" },
+      "view_mode": { "name": "视图模式", "tooltip": "在关系树拓扑图与卡片流之间切换。" },
+      "scene_cut_after_id": { "name": "切镜衔接镜头 ID", "tooltip": "可选：切镜新场景时记录紧接在哪段镜头之后，实现零潜空间继承、多场景有序全片导出。" }
     },
     "outputs": {
-      "0": { "name": "Latent" },
-      "1": { "name": "尾帧" },
-      "2": { "name": "首帧" },
-      "3": { "name": "提示词" },
-      "4": { "name": "镜头 ID" },
-      "5": { "name": "故事线" },
-      "6": { "name": "上下文总线" }
+      "0": { "name": "Latent", "tooltip": "选中镜头（或经分叉截断后）的完整 AV Latent。" },
+      "1": { "name": "尾帧", "tooltip": "选中镜头末尾预览画面，可作可视化参考。" },
+      "2": { "name": "首帧", "tooltip": "当前主线根镜头的首帧图像。" },
+      "3": { "name": "提示词", "tooltip": "选中镜头存档的正向提示词。" },
+      "4": { "name": "镜头 ID", "tooltip": "当前选中的镜头 ID（或全新生成标记）。" },
+      "5": { "name": "故事线", "tooltip": "传入无缝导出节点的血缘故事线路径。" },
+      "6": { "name": "上下文总线", "tooltip": "传入归档器与上下文解码器的共享总线数据。" }
     }
   },
   "MiniMaxClipBinPicker": {
     "display_name": "MiniMax H3 媒体库选择器",
     "description": "可视化浏览与加载媒体库中的历史镜头作为续写上下文。",
     "inputs": {
-      "project_name": { "name": "项目名称" },
-      "mode": { "name": "续写模式" },
-      "filter_rating": { "name": "星级筛选" },
-      "clip_selection": { "name": "选中镜头" },
-      "custom_clip_path": { "name": "外部路径" },
-      "export_start_clip_id": { "name": "导出起点 ID" },
-      "view_mode": { "name": "视图模式" }
+      "project_name": { "name": "项目名称", "tooltip": "要浏览与加载镜头的媒体库项目文件夹名称。" },
+      "mode": { "name": "续写模式", "tooltip": "自动模式按库状态决定首段或接力；强制新建忽略历史；严格接力要求必须选中已有镜头。" },
+      "filter_rating": { "name": "星级筛选", "tooltip": "仅展示不低于选定星级的候选镜头。" },
+      "clip_selection": { "name": "选中镜头", "tooltip": "填写镜头 ID、镜头标签，或使用 latest（最新）/ initial（全新首段）。" },
+      "custom_clip_path": { "name": "外部路径", "tooltip": "可选：指定磁盘任意目录加载外部 Clip Bin 镜头。" },
+      "export_start_clip_id": { "name": "导出起点 ID", "tooltip": "可选：自定义故事线导出的起始镜头 ID；留空从根镜头导出到当前节点。" },
+      "branch_cut_frames": { "name": "截断接续帧数", "tooltip": "0 表示从片尾接续；大于 0 时按 H3 网格相位从该帧截断并分叉新支线。" },
+      "view_mode": { "name": "视图模式", "tooltip": "在卡片流与关系树之间切换。" },
+      "scene_cut_after_id": { "name": "切镜衔接镜头 ID", "tooltip": "可选：切镜新场景时记录紧接在哪段镜头之后，实现零潜空间继承、多场景有序全片导出。" }
     },
     "outputs": {
-      "0": { "name": "Latent" },
-      "1": { "name": "尾帧" },
-      "2": { "name": "首帧" },
-      "3": { "name": "提示词" },
-      "4": { "name": "镜头 ID" },
-      "5": { "name": "故事线" },
-      "6": { "name": "上下文总线" }
+      "0": { "name": "Latent", "tooltip": "选中镜头（或经分叉截断后）的完整 AV Latent。" },
+      "1": { "name": "尾帧", "tooltip": "选中镜头末尾预览画面，可作可视化参考。" },
+      "2": { "name": "首帧", "tooltip": "当前主线根镜头的首帧图像。" },
+      "3": { "name": "提示词", "tooltip": "选中镜头存档的正向提示词。" },
+      "4": { "name": "镜头 ID", "tooltip": "当前选中的镜头 ID（或全新生成标记）。" },
+      "5": { "name": "故事线", "tooltip": "传入无缝导出节点的血缘故事线路径。" },
+      "6": { "name": "上下文总线", "tooltip": "传入归档器与上下文解码器的共享总线数据。" }
     }
   },
   "PrefixStreamClipBinPicker": {
     "display_name": "MiniMax H3 媒体库选择器 (PrefixStream)",
     "description": "可视化浏览与加载媒体库中的历史镜头作为续写上下文。",
     "inputs": {
-      "project_name": { "name": "项目名称" },
-      "mode": { "name": "续写模式" },
-      "filter_rating": { "name": "星级筛选" },
-      "clip_selection": { "name": "选中镜头" },
-      "custom_clip_path": { "name": "外部路径" },
-      "export_start_clip_id": { "name": "导出起点 ID" },
-      "view_mode": { "name": "视图模式" }
+      "project_name": { "name": "项目名称", "tooltip": "要浏览与加载镜头的媒体库项目文件夹名称。" },
+      "mode": { "name": "续写模式", "tooltip": "自动模式按库状态决定首段或接力；强制新建忽略历史；严格接力要求必须选中已有镜头。" },
+      "filter_rating": { "name": "星级筛选", "tooltip": "仅展示不低于选定星级的候选镜头。" },
+      "clip_selection": { "name": "选中镜头", "tooltip": "填写镜头 ID、镜头标签，或使用 latest（最新）/ initial（全新首段）。" },
+      "custom_clip_path": { "name": "外部路径", "tooltip": "可选：指定磁盘任意目录加载外部 Clip Bin 镜头。" },
+      "export_start_clip_id": { "name": "导出起点 ID", "tooltip": "可选：自定义故事线导出的起始镜头 ID；留空从根镜头导出到当前节点。" },
+      "branch_cut_frames": { "name": "截断接续帧数", "tooltip": "0 表示从片尾接续；大于 0 时按 H3 网格相位从该帧截断并分叉新支线。" },
+      "view_mode": { "name": "视图模式", "tooltip": "在卡片流与关系树之间切换。" },
+      "scene_cut_after_id": { "name": "切镜衔接镜头 ID", "tooltip": "可选：切镜新场景时记录紧接在哪段镜头之后，实现零潜空间继承、多场景有序全片导出。" }
     },
     "outputs": {
-      "0": { "name": "Latent" },
-      "1": { "name": "尾帧" },
-      "2": { "name": "首帧" },
-      "3": { "name": "提示词" },
-      "4": { "name": "镜头 ID" },
-      "5": { "name": "故事线" },
-      "6": { "name": "上下文总线" }
+      "0": { "name": "Latent", "tooltip": "选中镜头（或经分叉截断后）的完整 AV Latent。" },
+      "1": { "name": "尾帧", "tooltip": "选中镜头末尾预览画面，可作可视化参考。" },
+      "2": { "name": "首帧", "tooltip": "当前主线根镜头的首帧图像。" },
+      "3": { "name": "提示词", "tooltip": "选中镜头存档的正向提示词。" },
+      "4": { "name": "镜头 ID", "tooltip": "当前选中的镜头 ID（或全新生成标记）。" },
+      "5": { "name": "故事线", "tooltip": "传入无缝导出节点的血缘故事线路径。" },
+      "6": { "name": "上下文总线", "tooltip": "传入归档器与上下文解码器的共享总线数据。" }
     }
   },
   "MiniMaxClipBinSaver": {
     "display_name": "MiniMax H3 媒体库归档器",
     "description": "归档当前片段的 AV Latent、尾帧缩略图、提示词与成品 MP4 到项目媒体库。",
     "inputs": {
-      "latent": { "name": "Latent" },
-      "project_name": { "name": "项目名称" },
-      "clip_context": { "name": "上下文总线" },
-      "images": { "name": "画面" },
-      "video_file_name": { "name": "关联视频" },
-      "prompt": { "name": "提示词" }
+      "latent": { "name": "Latent", "tooltip": "采样器输出的完整联合 AV Latent。" },
+      "project_name": { "name": "项目名称", "tooltip": "未连接上下文总线时使用的归档项目名。" },
+      "clip_context": { "name": "上下文总线", "tooltip": "推荐：连接媒体库选择器的上下文总线，自动绑定当前项目与父镜头血缘。" },
+      "images": { "name": "画面", "tooltip": "可选：当前片段解码后的视频帧，用于生成首尾帧缩略图。" },
+      "video_file_name": { "name": "关联视频", "tooltip": "可选：连接 VHS_VideoCombine 输出的文件名列表，归档成品 MP4。" },
+      "prompt": { "name": "提示词", "tooltip": "可选：记录本段生成使用的正向提示词。" }
     },
     "outputs": {
-      "0": { "name": "镜头 ID" },
-      "1": { "name": "预览图" },
-      "2": { "name": "存储路径" }
+      "0": { "name": "镜头 ID", "tooltip": "新写入媒体库的镜头唯一 ID。" },
+      "1": { "name": "预览图", "tooltip": "保存的镜头尾帧预览图。" },
+      "2": { "name": "媒体库路径", "tooltip": "镜头归档在磁盘中的文件夹路径。" }
     }
   },
   "PrefixStreamClipBinSaver": {
     "display_name": "MiniMax H3 媒体库归档器 (PrefixStream)",
     "description": "归档当前片段的 AV Latent、尾帧缩略图、提示词与成品 MP4 到项目媒体库。",
     "inputs": {
-      "latent": { "name": "Latent" },
-      "project_name": { "name": "项目名称" },
-      "clip_context": { "name": "上下文总线" },
-      "images": { "name": "画面" },
-      "video_file_name": { "name": "关联视频" },
-      "prompt": { "name": "提示词" }
+      "latent": { "name": "Latent", "tooltip": "采样器输出的完整联合 AV Latent。" },
+      "project_name": { "name": "项目名称", "tooltip": "未连接上下文总线时使用的归档项目名。" },
+      "clip_context": { "name": "上下文总线", "tooltip": "推荐：连接媒体库选择器的上下文总线，自动绑定当前项目与父镜头血缘。" },
+      "images": { "name": "画面", "tooltip": "可选：当前片段解码后的视频帧，用于生成首尾帧缩略图。" },
+      "video_file_name": { "name": "关联视频", "tooltip": "可选：连接 VHS_VideoCombine 输出的文件名列表，归档成品 MP4。" },
+      "prompt": { "name": "提示词", "tooltip": "可选：记录本段生成使用的正向提示词。" }
     },
     "outputs": {
-      "0": { "name": "镜头 ID" },
-      "1": { "name": "预览图" },
-      "2": { "name": "存储路径" }
+      "0": { "name": "镜头 ID", "tooltip": "新写入媒体库的镜头唯一 ID。" },
+      "1": { "name": "预览图", "tooltip": "保存的镜头尾帧预览图。" },
+      "2": { "name": "媒体库路径", "tooltip": "镜头归档在磁盘中的文件夹路径。" }
     }
   },
   "MiniMaxTrimPrefix": {
-    "display_name": "MiniMax H3 前缀裁切 (音画同步)",
+    "display_name": "MiniMax H3 裁切前置重叠 (音画主控 · 零闪烁)",
     "description": "按实际重叠前缀精准裁切视频帧、音频波形与 Latent，保持音画严格对齐。",
-    "inputs": { "trim_frames": { "name": "裁切帧数" }, "images": { "name": "画面" }, "audio": { "name": "音频" }, "latent": { "name": "Latent" }, "session": { "name": "会话" }, "cache_config": { "name": "续写配置" }, "fps": { "name": "帧率" }, "match_tail": { "name": "匹配尾部" }, "video_latent": { "name": "视频 Latent" } },
-    "outputs": { "0": { "name": "裁切画面" }, "1": { "name": "裁切音频" }, "2": { "name": "裁切 Latent" } }
+    "inputs": {
+      "trim_frames": { "name": "裁切帧数", "tooltip": "要裁掉的前置重叠帧数；设为 0 且连接了会话或配置时自动识别。" },
+      "images": { "name": "画面", "tooltip": "强烈推荐传入解码后的完整像素帧，避免在 Latent 空间截断造成 VAE 闪烁。" },
+      "audio": { "name": "音频", "tooltip": "解码后的完整音频，将按采样点精度与画面同步裁切。" },
+      "latent": { "name": "Latent", "tooltip": "可选的采样输出 Latent。" },
+      "session": { "name": "会话", "tooltip": "可选：续写应用器输出的会话对象，用于自动读取实际重叠帧数。" },
+      "cache_config": { "name": "续写配置", "tooltip": "可选：续写配置节点输出。" },
+      "fps": { "name": "帧率", "tooltip": "视频帧率，用于音画时长换算。" },
+      "match_tail": { "name": "尾部时长对齐", "tooltip": "严格对齐 40Hz 音频与 24fps 视频网格尾部，防止长视频累积音画漂移。" }
+    },
+    "outputs": {
+      "0": { "name": "裁切画面", "tooltip": "去除前缀重叠后的纯新视频帧。" },
+      "1": { "name": "裁切音频", "tooltip": "去除前缀重叠并对齐尾部后的纯新音频。" },
+      "2": { "name": "裁切 Latent", "tooltip": "可选裁切后的 Latent。" }
+    }
   },
   "MiniMaxTrimPrefixLatent": {
-    "display_name": "MiniMax H3 前缀裁切 Latent (音画同步)",
-    "description": "MiniMaxTrimPrefix 的兼容别名，按前缀长度裁切视频、音频与 Latent。",
-    "inputs": { "trim_frames": { "name": "裁切帧数" }, "images": { "name": "画面" }, "audio": { "name": "音频" }, "latent": { "name": "Latent" }, "session": { "name": "会话" }, "cache_config": { "name": "续写配置" }, "fps": { "name": "帧率" }, "match_tail": { "name": "匹配尾部" }, "video_latent": { "name": "视频 Latent" } },
-    "outputs": { "0": { "name": "裁切画面" }, "1": { "name": "裁切音频" }, "2": { "name": "裁切 Latent" } }
+    "display_name": "MiniMax H3 裁切前置重叠 Latent",
+    "description": "MiniMax H3 裁切前置重叠的兼容节点，按前缀长度裁切视频、音频与 Latent。",
+    "inputs": {
+      "trim_frames": { "name": "裁切帧数", "tooltip": "要裁掉的前置重叠帧数；设为 0 且连接了会话或配置时自动识别。" },
+      "images": { "name": "画面", "tooltip": "强烈推荐传入解码后的完整像素帧，避免在 Latent 空间截断造成 VAE 闪烁。" },
+      "audio": { "name": "音频", "tooltip": "解码后的完整音频，将按采样点精度与画面同步裁切。" },
+      "latent": { "name": "Latent", "tooltip": "可选的采样输出 Latent。" },
+      "session": { "name": "会话", "tooltip": "可选：续写应用器输出的会话对象，用于自动读取实际重叠帧数。" },
+      "cache_config": { "name": "续写配置", "tooltip": "可选：续写配置节点输出。" },
+      "fps": { "name": "帧率", "tooltip": "视频帧率，用于音画时长换算。" },
+      "match_tail": { "name": "尾部时长对齐", "tooltip": "严格对齐 40Hz 音频与 24fps 视频网格尾部，防止长视频累积音画漂移。" }
+    },
+    "outputs": {
+      "0": { "name": "裁切画面", "tooltip": "去除前缀重叠后的纯新视频帧。" },
+      "1": { "name": "裁切音频", "tooltip": "去除前缀重叠并对齐尾部后的纯新音频。" },
+      "2": { "name": "裁切 Latent", "tooltip": "可选裁切后的 Latent。" }
+    }
   },
   "MiniMaxLongVideoStitcher": {
     "display_name": "MiniMax H3 长视频无缝拼接器",
     "description": "在像素与波形域无缝拼接两段音视频，支持亮度匹配与音频交叉淡化。",
-    "inputs": { "trim_frames": { "name": "裁切帧数" }, "crossfade_frames": { "name": "画面淡入淡出帧" }, "luminance_match": { "name": "亮度匹配" }, "luminance_fade_frames": { "name": "亮度过渡帧" }, "crossfade_ms": { "name": "音频交叉淡化(ms)" }, "fps": { "name": "帧率" }, "prev_images": { "name": "上一段画面" }, "curr_images": { "name": "当前段画面" }, "prev_audio": { "name": "上一段音频" }, "curr_audio": { "name": "当前段音频" }, "session": { "name": "会话" }, "cache_config": { "name": "续写配置" } },
-    "outputs": { "0": { "name": "拼接画面" }, "1": { "name": "拼接音频" }, "2": { "name": "总帧数" } }
+    "inputs": {
+      "trim_frames": { "name": "裁切帧数", "tooltip": "当前片段拼接前要裁去的前缀帧数；为 0 时自动从会话/配置读取。" },
+      "crossfade_frames": { "name": "画面淡入淡出帧", "tooltip": "接缝处使用余弦 S 曲线平滑过渡的帧数（推荐 2~6 帧）。" },
+      "luminance_match": { "name": "亮度匹配", "tooltip": "自动对齐前后片段的全局亮度与色彩分布，防止接缝闪光。" },
+      "luminance_fade_frames": { "name": "亮度过渡帧", "tooltip": "亮度校正增益平滑回退到原画面所需的帧数。" },
+      "crossfade_ms": { "name": "音频交叉淡化 (ms)", "tooltip": "接缝处音频淡入淡出或交叉混合时长（毫秒）。" },
+      "fps": { "name": "帧率", "tooltip": "视频帧率。" },
+      "prev_images": { "name": "上一段画面", "tooltip": "前置已累积的长视频画面；首段时留空。" },
+      "curr_images": { "name": "当前段画面", "tooltip": "当前新生成的视频画面。" },
+      "prev_audio": { "name": "上一段音频", "tooltip": "前置已累积的音频流；首段时留空。" },
+      "curr_audio": { "name": "当前段音频", "tooltip": "当前新生成的音频流。" },
+      "session": { "name": "会话", "tooltip": "可选：用于自动推断当前片段重叠帧数。" },
+      "cache_config": { "name": "续写配置", "tooltip": "可选：用于自动推断重叠帧数。" }
+    },
+    "outputs": {
+      "0": { "name": "拼接画面", "tooltip": "合并后的完整长视频帧。" },
+      "1": { "name": "拼接音频", "tooltip": "合并后的完整音轨。" },
+      "2": { "name": "总帧数", "tooltip": "拼接后的累计总帧数。" }
+    }
   },
   "MiniMaxDiskVideoStream": {
     "display_name": "MiniMax H3 磁盘流式长视频输出",
     "description": "逐段将音视频写入磁盘流并在需要时一键合并导出完整 MP4。",
-    "inputs": { "project_name": { "name": "项目名" }, "stream_name": { "name": "流名称" }, "trim_frames": { "name": "裁切帧数" }, "fps": { "name": "帧率" }, "export": { "name": "导出 MP4" }, "images": { "name": "画面" }, "audio": { "name": "音频" }, "session": { "name": "会话" } },
-    "outputs": { "0": { "name": "清单路径" }, "1": { "name": "视频路径" }, "2": { "name": "总帧数" } }
+    "inputs": {
+      "project_name": { "name": "项目名称", "tooltip": "归属输出子目录的项目名称。" },
+      "stream_name": { "name": "流名称", "tooltip": "长视频流文件命名前缀。" },
+      "trim_frames": { "name": "裁切帧数", "tooltip": "写入前裁切的重叠前缀帧数；0 且连入会话时自动获取。" },
+      "fps": { "name": "帧率", "tooltip": "视频输出帧率。" },
+      "export": { "name": "导出 MP4", "tooltip": "设为开启时合并所有分段并输出完整 MP4 文件。" },
+      "images": { "name": "画面", "tooltip": "当前片段解码画面。" },
+      "audio": { "name": "音频", "tooltip": "当前片段解码音频。" },
+      "session": { "name": "会话", "tooltip": "可选：传入续写会话以自动获取裁切帧数。" }
+    },
+    "outputs": {
+      "0": { "name": "清单路径", "tooltip": "磁盘流片段索引清单文件路径。" },
+      "1": { "name": "视频路径", "tooltip": "导出后生成的主 MP4 文件路径。" },
+      "2": { "name": "总帧数", "tooltip": "累计写入的帧总数。" }
+    }
   },
   "MiniMaxCacheMonitor": {
     "display_name": "MiniMax H3 续写状态监控",
     "description": "输出当前续写会话的步数、前缀重叠与帧数等诊断状态报告。",
-    "inputs": { "session": { "name": "会话" } },
-    "outputs": { "0": { "name": "状态报告" } }
+    "inputs": {
+      "session": { "name": "会话", "tooltip": "连接续写应用器输出的会话对象。" }
+    },
+    "outputs": {
+      "0": { "name": "状态报告", "tooltip": "可读的续写会话诊断信息文本。" }
+    }
   },
   "MiniMaxSaveLatent": {
     "display_name": "MiniMax H3 保存 AV Latent",
     "description": "将包含音视频与掩码元数据的 H3 AV Latent 持久化保存到本地磁盘。",
-    "inputs": { "latent": { "name": "Latent" }, "filename_prefix": { "name": "文件前缀" }, "clip_index": { "name": "片段序号" } },
-    "outputs": { "0": { "name": "保存路径" }, "1": { "name": "Latent 信息" } }
+    "inputs": {
+      "latent": { "name": "Latent", "tooltip": "待保存的采样器输出联合 AV Latent。" },
+      "filename_prefix": { "name": "文件前缀", "tooltip": "在 ComfyUI output 目录下的子目录与文件前缀。" },
+      "clip_index": { "name": "片段序号", "tooltip": "固定链式槽位序号（1, 2, 3...）；设为 0 时自动递增。" }
+    },
+    "outputs": {
+      "0": { "name": "保存路径", "tooltip": "写入磁盘的文件绝对路径。" },
+      "1": { "name": "Latent 信息", "tooltip": "视频帧数、音频刻度与网格元数据摘要。" }
+    }
   },
   "MiniMaxLoadLatent": {
     "display_name": "MiniMax H3 加载 AV Latent",
     "description": "从本地磁盘加载已保存的 H3 AV Latent 文件。",
-    "inputs": { "latent_path": { "name": "文件路径" }, "clip_index": { "name": "片段序号" } },
-    "outputs": { "0": { "name": "Latent" }, "1": { "name": "加载路径" }, "2": { "name": "Latent 信息" } }
+    "inputs": {
+      "latent_path": { "name": "文件路径", "tooltip": "相对于 ComfyUI output 的目录/文件路径，或绝对路径。" },
+      "clip_index": { "name": "片段序号", "tooltip": "要加载的片段编号；设为 0 时自动加载最新文件。" }
+    },
+    "outputs": {
+      "0": { "name": "Latent", "tooltip": "恢复后的联合 AV Latent 字典。" },
+      "1": { "name": "加载路径", "tooltip": "实际读取的磁盘文件路径。" },
+      "2": { "name": "Latent 信息", "tooltip": "已加载 Latent 的维度与元数据摘要。" }
+    }
   },
   "MiniMaxSafeVAEDecode": {
     "display_name": "MiniMax H3 安全视频 VAE 解码",
-    "description": "兼容 NestedTensor AV Latent 的安全视频 VAE 解码节点。",
-    "inputs": { "vae": { "name": "VAE" }, "samples": { "name": "Latent" } },
-    "outputs": { "0": { "name": "画面" } }
+    "description": "兼容 NestedTensor 联合 AV Latent 的安全视频 VAE 解码节点。",
+    "inputs": {
+      "vae": { "name": "视频 VAE", "tooltip": "MiniMax H3 视频 VAE 模型。" },
+      "samples": { "name": "Latent", "tooltip": "单个图像 Latent 或 H3 联合 AV Latent。" }
+    },
+    "outputs": {
+      "0": { "name": "画面", "tooltip": "解码后的视频帧图像序列。" }
+    }
   },
   "MiniMaxSafeVAEDecodeAudio": {
     "display_name": "MiniMax H3 安全音频 VAE 解码",
-    "description": "兼容 NestedTensor AV Latent 的安全音频 VAE 解码节点。",
-    "inputs": { "vae": { "name": "VAE" }, "samples": { "name": "Latent" } },
-    "outputs": { "0": { "name": "音频" } }
+    "description": "兼容 NestedTensor 联合 AV Latent 的安全音频 VAE 解码节点。",
+    "inputs": {
+      "vae": { "name": "音频 VAE", "tooltip": "MiniMax H3 音频 VAE 模型。" },
+      "samples": { "name": "Latent", "tooltip": "单个音频 Latent 或 H3 联合 AV Latent。" }
+    },
+    "outputs": {
+      "0": { "name": "音频", "tooltip": "解码后的标准 ComfyUI 音频字典。" }
+    }
   },
   "MiniMaxVideoChunkSlicer": {
     "display_name": "🎬 MiniMax 长视频智能切片器",
     "description": "将长视频智能切分为带前段参考帧的等长窗口片段，用于分段重绘与编辑。",
-    "inputs": { "video_file": { "name": "视频文件" }, "project_name": { "name": "项目名称" }, "chunk_length": { "name": "切片帧数" }, "chunk_index": { "name": "切片索引" }, "target_width": { "name": "目标宽度" }, "target_height": { "name": "目标高度" }, "force_fps": { "name": "目标帧率" }, "slice_mode": { "name": "切片模式" }, "custom_start_frame": { "name": "自定义起始帧" }, "custom_end_frame": { "name": "自定义结束帧" }, "auto_advance": { "name": "自动步进" }, "prev_ref_frames_count": { "name": "前段参考帧数" }, "first_chunk_ref_mode": { "name": "首段参考模式" }, "images": { "name": "画面输入" }, "audio": { "name": "音频输入" }, "fps": { "name": "帧率输入" }, "optional_first_frame_ref": { "name": "可选首帧参考" }, "optional_prev_chunk_result": { "name": "可选前段结果" } },
-    "outputs": { "0": { "name": "切片画面" }, "1": { "name": "切片音频" }, "2": { "name": "切片上下文" }, "3": { "name": "视频信息" }, "4": { "name": "时间轴预览" }, "5": { "name": "帧率" }, "6": { "name": "帧数" }, "7": { "name": "切片摘要" }, "8": { "name": "前段末帧" }, "9": { "name": "前段参考序列" }, "10": { "name": "已编前段末帧" }, "11": { "name": "原片前段末帧" }, "12": { "name": "已编前段序列" }, "13": { "name": "原片前段序列" } }
+    "inputs": {
+      "video_file": { "name": "视频文件", "tooltip": "从 ComfyUI input 目录选择的待编辑视频文件。" },
+      "project_name": { "name": "项目名称", "tooltip": "用于隔离保存编辑会话与分段进度的项目名。" },
+      "chunk_length": { "name": "切片帧数", "tooltip": "每个分段的目标视频帧长度（推荐按 H3 网格 124/141 帧）。" },
+      "chunk_index": { "name": "切片索引", "tooltip": "智能网格模式下当前选中的分段序号（从 0 开始）。" },
+      "target_width": { "name": "目标宽度", "tooltip": "输出缩放宽度；设为 0 保持原视频宽度。" },
+      "target_height": { "name": "目标高度", "tooltip": "输出缩放高度；设为 0 保持原视频高度。" },
+      "force_fps": { "name": "目标帧率", "tooltip": "重采样后的目标帧率（默认 24.0）。" },
+      "slice_mode": { "name": "切片模式", "tooltip": "选择按固定网格切分、自由区间或自动跳至下一未编辑段。" },
+      "custom_start_frame": { "name": "自定义起始帧", "tooltip": "自由区间模式下当前选区的起始帧索引。" },
+      "custom_end_frame": { "name": "自定义结束帧", "tooltip": "自由区间模式下当前选区的结束帧索引。" },
+      "auto_advance": { "name": "自动步进", "tooltip": "每次执行完后是否自动推进到下一段或下一未编辑段。" },
+      "prev_ref_frames_count": { "name": "前段参考帧数", "tooltip": "向重绘节点提供的上一段末尾参考帧数量。" },
+      "first_chunk_ref_mode": { "name": "首段参考模式", "tooltip": "首段无前段时，使用当前片段首帧或全黑空帧作为参考。" },
+      "images": { "name": "画面输入", "tooltip": "可选：直接从上游图像节点传入视频帧序列替代文件读取。" },
+      "audio": { "name": "音频输入", "tooltip": "可选：直接传入外部音频轨道。" },
+      "fps": { "name": "帧率输入", "tooltip": "可选：直接覆盖输入画面帧率。" },
+      "optional_first_frame_ref": { "name": "可选首帧参考", "tooltip": "可选：手动提供首段自定义参考图像。" },
+      "optional_prev_chunk_result": { "name": "可选前段结果", "tooltip": "可选：手动接入上一分段已编辑的画面作为参考。" }
+    },
+    "outputs": {
+      "0": { "name": "切片画面", "tooltip": "当前分段的视频帧。" },
+      "1": { "name": "切片音频", "tooltip": "当前分段对应的同步音频。" },
+      "2": { "name": "切片上下文", "tooltip": "传递给回填缝合器的窗口坐标与会话上下文。" },
+      "3": { "name": "视频信息", "tooltip": "兼容 VHS 的视频元信息字典。" },
+      "4": { "name": "时间轴预览", "tooltip": "分段进度时间轴可视化预览图。" },
+      "5": { "name": "帧率", "tooltip": "实际输出帧率。" },
+      "6": { "name": "帧数", "tooltip": "当前切片包含的总帧数。" },
+      "7": { "name": "切片摘要", "tooltip": "当前分段起止帧、时长与状态的文本摘要。" },
+      "8": { "name": "前段末帧", "tooltip": "优先采用已回填上一段的末帧画面。" },
+      "9": { "name": "前段参考序列", "tooltip": "优先采用已回填上一段的末尾连续参考帧。" },
+      "10": { "name": "已编前段末帧", "tooltip": "上一段已编辑成片的末帧。" },
+      "11": { "name": "原片前段末帧", "tooltip": "原始未编辑视频中紧邻当前段之前的末帧。" },
+      "12": { "name": "已编前段序列", "tooltip": "上一段已编辑成片的末尾参考帧序列。" },
+      "13": { "name": "原片前段序列", "tooltip": "原始视频中紧邻当前段之前的参考帧序列。" }
+    }
   },
   "MiniMaxVideoPatchReassembler": {
     "display_name": "🧩 MiniMax 视频回填缝合器",
     "description": "将编辑后的切片画面与音频按时间轴回填并平滑缝合回完整长视频。",
-    "inputs": { "edited_images": { "name": "编辑后画面" }, "slice_context": { "name": "切片上下文" }, "seam_blend_frames": { "name": "接缝融合帧" }, "output_mode": { "name": "输出模式" }, "save_to_session": { "name": "保存至会话" }, "edited_audio": { "name": "编辑后音频" } },
-    "outputs": { "0": { "name": "输出画面" }, "1": { "name": "输出音频" }, "2": { "name": "全部完成" }, "3": { "name": "时间轴摘要" } }
+    "inputs": {
+      "edited_images": { "name": "编辑后画面", "tooltip": "重绘/编辑后的当前分段视频帧。" },
+      "slice_context": { "name": "切片上下文", "tooltip": "连接智能切片器输出的切片上下文。" },
+      "seam_blend_frames": { "name": "接缝融合帧", "tooltip": "回填边缘做像素平滑混合的帧数。" },
+      "output_mode": { "name": "输出模式", "tooltip": "选择输出完整拼装长视频或仅输出当前回填片段。" },
+      "save_to_session": { "name": "保存至会话", "tooltip": "将本段编辑结果写入项目会话，便于后续段引用或导出全片。" },
+      "edited_audio": { "name": "编辑后音频", "tooltip": "可选：编辑或替换后的分段音频。" }
+    },
+    "outputs": {
+      "0": { "name": "输出画面", "tooltip": "拼装后或当前段的输出视频画面。" },
+      "1": { "name": "输出音频", "tooltip": "拼装后或当前段的同步输出音频。" },
+      "2": { "name": "全部完成", "tooltip": "当全片所有分段均已完成回填时返回真。" },
+      "3": { "name": "时间轴摘要", "tooltip": "全片覆盖进度与各段状态摘要文本。" }
+    }
   }
 }

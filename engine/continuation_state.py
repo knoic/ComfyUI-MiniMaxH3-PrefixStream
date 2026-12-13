@@ -3,10 +3,12 @@
 import json
 import torch
 
-STATE_KEYS = ("minimax_video_start_step", "minimax_audio_start_tick")
+STATE_KEYS = ("minimax_video_start_step", "minimax_audio_start_tick", "minimax_global_origin_frame")
 ANCHOR_KEY = "minimax_identity_anchor"
 REFERENCES_KEY = "minimax_identity_refs"
 MANIFEST_KEY = "minimax_identity_refs_json"
+SINK_ANCHORS_KEY = "minimax_sink_anchors"
+SINK_MANIFEST_KEY = "minimax_sink_anchors_json"
 
 
 def encode_state(latent):
@@ -24,6 +26,20 @@ def encode_state(latent):
         manifest.append({"tensor": key, "latent_h": ref.get("latent_h", z.shape[-2]),
                          "latent_w": ref.get("latent_w", z.shape[-1])})
     metadata[MANIFEST_KEY] = json.dumps(manifest)
+
+    sink_manifest = []
+    for index, item in enumerate(latent.get(SINK_ANCHORS_KEY) or []):
+        if not isinstance(item, dict) or item.get("latent") is None:
+            continue
+        key = f"minimax_sink_anchor_{index}"
+        z = item["latent"]
+        tensors[key] = z.detach().cpu().contiguous().clone()
+        sink_manifest.append({
+            "tensor": key,
+            "frame_index": int(item.get("frame_index", 0)),
+            "step_index": int(item.get("step_index", 0)),
+        })
+    metadata[SINK_MANIFEST_KEY] = json.dumps(sink_manifest)
     return tensors, metadata
 
 
@@ -35,10 +51,25 @@ def decode_state(tensors, metadata):
     if refs is None:
         refs = [{"kind": "image", "latent": tensors[item["tensor"]],
                  "latent_h": item["latent_h"], "latent_w": item["latent_w"]}
-                for item in json.loads(metadata.get(MANIFEST_KEY, "[]"))]
+                for item in json.loads(metadata.get(MANIFEST_KEY, "[]"))
+                if item.get("tensor") in tensors]
     if refs:
         state[REFERENCES_KEY] = refs
         state.setdefault(ANCHOR_KEY, refs[0]["latent"])
+
+    sinks = tensors.get(SINK_ANCHORS_KEY)
+    if sinks is None:
+        sinks = [
+            {
+                "frame_index": int(item.get("frame_index", 0)),
+                "step_index": int(item.get("step_index", 0)),
+                "latent": tensors[item["tensor"]],
+            }
+            for item in json.loads(metadata.get(SINK_MANIFEST_KEY, "[]"))
+            if item.get("tensor") in tensors
+        ]
+    if sinks:
+        state[SINK_ANCHORS_KEY] = sinks
     return state
 
 

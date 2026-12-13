@@ -1,0 +1,366 @@
+/* ==========================================================================
+   MiniMax H3 Continuation Config — Compact Studio Card (Matches Clip Bin UI)
+   ========================================================================== */
+
+.minimax-config-studio {
+    width: 100%;
+    height: auto !important;
+    min-height: max-content;
+    box-sizing: border-box;
+    background: #111216;
+    border: 1px solid #2e3340;
+    border-radius: 10px;
+    padding: 12px 12px 16px 12px;
+    margin-bottom: 4px;
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+    font-family: "PingFang SC", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    color: #f8fafc;
+    user-select: none;
+}
+
+.minimax-config-studio * {
+    box-sizing: border-box;
+}
+
+/* Header & Quick Presets */
+.minimax-cfg-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.minimax-cfg-summary {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #93c5fd;
+    background: rgba(37, 99, 235, 0.14);
+    border: 1px solid rgba(59, 130, 246, 0.35);
+    border-radius: 999px;
+    padding: 3px 9px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.minimax-cfg-presets {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 5px;
+}
+
+.minimax-cfg-preset-btn {
+    height: 30px;
+    padding: 0 6px;
+    border-radius: 7px;
+    background: #1c1f27;
+    border: 1px solid #303645;
+    color: #cbd5e1;
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.minimax-cfg-preset-btn:hover {
+    background: #262a35;
+    border-color: #60a5fa;
+    color: #ffffff;
+}
+
+.minimax-cfg-preset-btn.active {
+    background: #1d4ed8;
+    border-color: #3b82f6;
+    color: #ffffff;
+}
+
+/* Section blocks */
+.minimax-cfg-section {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    background: #181a20;
+    border: 1px solid #262a35;
+    border-radius: 9px;
+    padding: 9px 10px;
+}
+
+.minimax-cfg-sec-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.minimax-cfg-sec-label {
+    font-size: 12px;
+    font-weight: 700;
+    color: #94a3b8;
+}
+
+.minimax-cfg-val-badge {
+    font-size: 11.5px;
+    font-weight: 700;
+    color: #e2e8f0;
+    background: #22252e;
+    border: 1px solid #353b4a;
+    border-radius: 6px;
+    padding: 1px 7px;
+    font-variant-numeric: tabular-nums;
+}
+
+/* Anchor segmented list (mirrors Clip Bin rail mode selector) */
+.minimax-cfg-anchor-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 3px;
+    background: #12141a;
+    border: 1px solid #282c38;
+    border-radius: 8px;
+}
+
+.minimax-cfg-anchor-btn {
+    width: 100%;
+    height: 33px;
+    padding: 0 10px;
+    border-radius: 6px;
+    background: transparent;
+    border: 1px solid transparent;
+    color: #cbd5e1;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.minimax-cfg-anchor-btn:hover {
+    background: #22252e;
+    color: #ffffff;
+}
+
+.minimax-cfg-anchor-btn.active {
+    background: #2563eb;
+    border-color: #3b82f6;
+    color: #ffffff;
+}
+
+.minimax-cfg-anchor-sub {
+    font-size: 11px;
+    font-weight: 500;
+    color: #94a3b8;
+    flex-shrink: 0;
+}
+
+.minimax-cfg-anchor-btn.active .minimax-cfg-anchor-sub {
+    color: #dbeafe;
+}
+
+/* Overlap Frames chip grid (6 equal slots: 5 primary + More toggle in one row) */
+.minimax-cfg-chip-grid {
+    display: grid;
+    grid-template-columns: repeat(6, 1fr);
+    gap: 5px;
+}
+
+.minimax-cfg-chip {
+    min-width: 0;
+    height: 30px;
+    padding: 0 4px;
+    border-radius: 6px;
+    background: #22252e;
+    border: 1px solid #353b4a;
+    color: #e2e8f0;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    line-height: 1.1;
+    transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.minimax-cfg-chip:hover {
+    background: #2c313d;
+    border-color: #60a5fa;
+    color: #ffffff;
+}
+
+.minimax-cfg-chip.active {
+    background: #2563eb;
+    border-color: #3b82f6;
+    color: #ffffff;
+}
+
+.minimax-cfg-chip-sub {
+    font-size: 9.5px;
+    font-weight: 500;
+    opacity: 0.78;
+}
+
+.minimax-cfg-more-wrap {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding-top: 4px;
+    border-top: 1px dashed #2b2f3a;
+}
+
+.minimax-cfg-more-wrap .minimax-cfg-chip {
+    flex: 1 1 50px;
+    height: 26px;
+    font-size: 11px;
+}
+
+/* Slider + quick pills */
+.minimax-cfg-slider-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.minimax-cfg-slider {
+    flex: 1;
+    min-width: 0;
+    accent-color: #3b82f6;
+    cursor: pointer;
+    height: 18px;
+    margin: 2px 0;
+}
+
+.minimax-cfg-mini-pills {
+    display: flex;
+    gap: 4px;
+    flex-shrink: 0;
+}
+
+.minimax-cfg-mini-pill {
+    height: 22px;
+    padding: 0 6px;
+    border-radius: 5px;
+    background: #22252e;
+    border: 1px solid #353b4a;
+    color: #cbd5e1;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    font-variant-numeric: tabular-nums;
+}
+
+.minimax-cfg-mini-pill:hover {
+    background: #2c313d;
+    color: #ffffff;
+}
+
+.minimax-cfg-mini-pill.active {
+    background: #2563eb;
+    border-color: #3b82f6;
+    color: #ffffff;
+}
+
+/* Collapsible Advanced Drawer */
+.minimax-cfg-adv-trigger {
+    width: 100%;
+    height: 32px;
+    padding: 0 10px;
+    border-radius: 8px;
+    background: #181a20;
+    border: 1px solid #2b2f3a;
+    color: #cbd5e1;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.minimax-cfg-adv-trigger:hover {
+    background: #22252e;
+    border-color: #3b82f6;
+    color: #ffffff;
+}
+
+.minimax-cfg-adv-meta {
+    font-size: 11px;
+    color: #94a3b8;
+    font-weight: 500;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.minimax-cfg-adv-drawer {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    background: #15171d;
+    border: 1px solid #282c38;
+    border-radius: 8px;
+    padding: 10px 10px 12px 10px;
+}
+
+.minimax-cfg-seg-row {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.minimax-cfg-seg-label {
+    font-size: 11px;
+    font-weight: 600;
+    color: #94a3b8;
+}
+
+.minimax-cfg-seg-group {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: 1fr;
+    gap: 4px;
+    background: #111216;
+    border: 1px solid #262a35;
+    border-radius: 7px;
+    padding: 3px;
+}
+
+.minimax-cfg-seg-btn {
+    height: 26px;
+    padding: 0 6px;
+    border-radius: 5px;
+    background: transparent;
+    border: none;
+    color: #cbd5e1;
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.minimax-cfg-seg-btn:hover {
+    background: #22252e;
+    color: #ffffff;
+}
+
+.minimax-cfg-seg-btn.active {
+    background: #2563eb;
+    color: #ffffff;
+}

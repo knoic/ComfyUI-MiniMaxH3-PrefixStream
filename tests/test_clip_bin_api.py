@@ -13,6 +13,7 @@ from engine.clip_bin_api import (
     get_project_clips_api,
     update_clip_rating_api,
     delete_clip_api,
+    reparent_clip_api,
     rescan_project_api,
     register_clip_bin_routes,
 )
@@ -120,6 +121,44 @@ class TestClipBinAPI(unittest.TestCase):
     def test_register_routes_safe_without_server(self):
         # Should execute cleanly without raising exception even when server is absent
         register_clip_bin_routes()
+
+    def test_reparent_clip_api_attach_cycle_guard_and_detach(self):
+        video = torch.randn(1, 16, 7, 32, 32)
+        audio = torch.randn(1, 8, 2, 16)
+        images = torch.rand(4, 64, 64, 3)
+
+        meta1, *_ = save_clip_asset(
+            video_tensor=video,
+            audio_tensor=audio,
+            images=images,
+            project_name=self.project_name,
+            shot_tag="Scene1",
+            save_video=False,
+        )
+        meta2, *_ = save_clip_asset(
+            video_tensor=video,
+            audio_tensor=audio,
+            images=images,
+            project_name=self.project_name,
+            shot_tag="Scene2",
+            save_video=False,
+        )
+
+        # Attach Scene2 after Scene1 via scene_cut
+        self.assertTrue(reparent_clip_api(self.project_name, meta2.clip_id, meta1.clip_id, link_type="scene_cut"))
+        clips_after = {c["clip_id"]: c for c in get_project_clips_api(self.project_name)["clips"]}
+        self.assertEqual(clips_after[meta2.clip_id]["parent_clip_id"], meta1.clip_id)
+        self.assertEqual(clips_after[meta2.clip_id]["link_type"], "scene_cut")
+
+        # Cycle guard: attaching Scene1 under its own descendant Scene2 must raise ValueError
+        with self.assertRaises(ValueError):
+            reparent_clip_api(self.project_name, meta1.clip_id, meta2.clip_id, link_type="scene_cut")
+
+        # Detach Scene2 -> resets parent_clip_id=None and link_type="continue"
+        self.assertTrue(reparent_clip_api(self.project_name, meta2.clip_id, "", link_type="continue"))
+        clips_detached = {c["clip_id"]: c for c in get_project_clips_api(self.project_name)["clips"]}
+        self.assertIsNone(clips_detached[meta2.clip_id]["parent_clip_id"])
+        self.assertEqual(clips_detached[meta2.clip_id]["link_type"], "continue")
 
 
 if __name__ == "__main__":

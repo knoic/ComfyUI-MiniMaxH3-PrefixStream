@@ -1,232 +1,447 @@
 {
   "MiniMaxPrefixCacheConfig": {
     "display_name": "MiniMax H3 Continuation Config",
-    "description": "Configure Native Masked AV or Safe Native continuation mode, overlap frames, and audio continuation strategy.",
+    "description": "Configure Native Masked AV or Safe Native continuation mode, overlap frames, Root Anchor anti-degradation, and audio continuation strategy.",
     "inputs": {
-      "cache_mode": { "name": "Mode", "tooltip": "Native Masked AV (recommended) or Safe Native compatibility fallback." },
-      "continuation_frames": { "name": "Overlap Frames", "tooltip": "Protected overlap length on the H3 frame grid (default 39 frames)." },
-      "audio_tail_carryover": { "name": "Audio Carryover", "tooltip": "Controls how audio tail from the previous clip carries into the next." },
-      "audio_feather_ticks": { "name": "Audio Feather Ticks", "tooltip": "Number of 40Hz audio ticks feathered at the end of the overlap." },
-      "video_context_denoise": { "name": "Video Context Denoise", "tooltip": "0 locks the video prefix; slightly higher allows gentle re-denoising." },
-      "audio_continuation_mode": { "name": "Audio Mode", "tooltip": "Auto picks Native Audio Guide when ref_audio is present, or feathered Masked Prefix otherwise; explicit modes override Auto." }
+      "cache_mode": {
+        "name": "Mode",
+        "tooltip": "Native Masked AV (recommended) or Safe Native compatibility fallback."
+      },
+      "continuation_frames": {
+        "name": "Overlap Frames",
+        "tooltip": "Protected prefix overlap length on the H3 17k+5 frame grid (default 39 frames / 1.625s / 65 audio ticks)."
+      },
+      "audio_tail_carryover": {
+        "name": "Audio Carryover",
+        "tooltip": "Controls whether audio handover aligns strictly with the video cut or retains the full trailing audio tail."
+      },
+      "audio_feather_ticks": {
+        "name": "Audio Feather Ticks",
+        "tooltip": "Number of trailing 40Hz audio ticks released for feathering in Masked Prefix mode (0 = fully locked)."
+      },
+      "video_context_denoise": {
+        "name": "Video Context Denoise",
+        "tooltip": "0 locks the video prefix; slightly higher (e.g. 0.03-0.06) allows gentle prefix re-denoising."
+      },
+      "audio_continuation_mode": {
+        "name": "Audio Mode",
+        "tooltip": "Auto picks Native Audio Guide when ref_audio is present, or feathered Masked Prefix otherwise; explicit modes override Auto."
+      },
+      "anchor_sink_mode": {
+        "name": "Root Anchor Mode",
+        "tooltip": "Origin 1f (Global RoPE) fits general/moving camera shots; Fixed Shot Keystone targets locked-camera/low-motion scenes by swapping slot 0 to Segment 1 frame 0 (restored after sampling), appending a Late Lock Tail Capstone in the final 50% steps (trimmed cleanly after each call), boosting H3 lighting blocks, tapering slots 1..N noise, and applying 5-step phase Join Match."
+      },
+      "tail_noise_aug": {
+        "name": "Tail Condition Noise Aug",
+        "tooltip": "Tapered asymmetric noise (try 0.05-0.12 with Root Anchor): applies front-heavy (1.8x) to seam-light (0.2x) conditional noise across the DiT prefix view so earlier frames de-weight inherited spots while the seam stays motion-locked and output seams remain bit-exact."
+      }
     },
-    "outputs": { "0": { "name": "cache_config" } }
+    "outputs": {
+      "0": {
+        "name": "Cache Config",
+        "tooltip": "Configuration object passed to Continuation Applier, Trim Prefix, and Stitcher nodes."
+      }
+    }
   },
   "MiniMaxPrefixCacheApplier": {
     "display_name": "MiniMax H3 Continuation Applier",
     "description": "Copies the clean previous AV latent into the target head and builds native per-stream denoise masks.",
     "inputs": {
-      "model": { "name": "Model" },
-      "conditioning": { "name": "Conditioning" },
-      "cache_config": { "name": "Config" },
-      "context_latent": { "name": "Previous Latent", "tooltip": "Full AV latent from the previous clip; leave empty for initial clip." },
-      "target_latent": { "name": "Target Latent", "tooltip": "Empty target latent from MiniMaxH3ReferenceToVideo." },
-      "identity_latent": { "name": "Identity Latent", "tooltip": "Optional fixed character appearance reference latent." },
-      "continuation_model": { "name": "Continuation Model", "tooltip": "Optional model used only when continuing from a previous clip." }
+      "model": {
+        "name": "Model",
+        "tooltip": "Base MiniMax H3 diffusion model."
+      },
+      "conditioning": {
+        "name": "Conditioning",
+        "tooltip": "Positive text/reference conditioning for the current segment."
+      },
+      "cache_config": {
+        "name": "Config",
+        "tooltip": "Optional configuration from MiniMax H3 Continuation Config (uses defaults when omitted)."
+      },
+      "context_latent": {
+        "name": "Previous Latent",
+        "tooltip": "Full AV latent from the previous clip; leave empty for the initial clip."
+      },
+      "target_latent": {
+        "name": "Target Latent",
+        "tooltip": "Empty target latent from MiniMaxH3ReferenceToVideo."
+      },
+      "identity_latent": {
+        "name": "Identity Latent",
+        "tooltip": "Optional fixed character appearance reference VAE latent."
+      },
+      "continuation_model": {
+        "name": "Continuation Model",
+        "tooltip": "Optional model used only when continuing from a previous clip (e.g. with drift-correction LoRA)."
+      }
     },
     "outputs": {
-      "0": { "name": "model" },
-      "1": { "name": "conditioning" },
-      "2": { "name": "session" },
-      "3": { "name": "masked_latent" }
+      "0": { "name": "Model", "tooltip": "Patched model carrying continuation context and Root Anchor hooks." },
+      "1": { "name": "Conditioning", "tooltip": "Conditioning augmented with Segment 1 anchor references when enabled." },
+      "2": { "name": "Session", "tooltip": "Continuation session tracking overlap steps and frame counts." },
+      "3": { "name": "Masked Latent", "tooltip": "Target latent seeded with the previous prefix and native AV noise masks." }
     }
   },
   "MiniMaxContextAVVAEDecode": {
     "display_name": "🎬 MiniMax H3 Context AV VAE Decode",
     "description": "Merges the full previous clip latent into one continuous AV VAE decode pass and crops out the new clip body to prevent boundary degradation.",
     "inputs": {
-      "video_vae": { "name": "Video VAE" },
-      "curr_latent": { "name": "Current Latent", "tooltip": "Newly sampled joint AV latent." },
-      "audio_vae": { "name": "Audio VAE", "tooltip": "Optional: leave disconnected for video-only decode." },
-      "prev_latent": { "name": "Previous Latent", "tooltip": "Optional full previous clip latent." },
-      "clip_context": { "name": "Clip Context", "tooltip": "Recommended: connect clip_context from the Clip Bin Picker." }
+      "video_vae": {
+        "name": "Video VAE",
+        "tooltip": "MiniMax H3 video VAE model."
+      },
+      "curr_latent": {
+        "name": "Current Latent",
+        "tooltip": "Newly sampled joint AV latent."
+      },
+      "audio_vae": {
+        "name": "Audio VAE",
+        "tooltip": "Optional audio VAE: leave disconnected for video-only decode."
+      },
+      "prev_latent": {
+        "name": "Previous Latent",
+        "tooltip": "Optional full previous clip latent."
+      },
+      "clip_context": {
+        "name": "Clip Context",
+        "tooltip": "Recommended: connect clip_context from the Clip Bin Picker."
+      }
     },
     "outputs": {
-      "0": { "name": "images" },
-      "1": { "name": "audio" },
-      "2": { "name": "total_frames" }
+      "0": { "name": "Images", "tooltip": "Decoded and cropped video frames for the current clip." },
+      "1": { "name": "Audio", "tooltip": "Decoded and sample-aligned audio for the current clip." },
+      "2": { "name": "Total Frames", "tooltip": "Number of decoded output video frames." }
     }
   },
   "MiniMaxClipBinLineageDecode": {
     "display_name": "🎬 MiniMax H3 Clip Bin Lineage Decode",
     "description": "Auto-detects per-window overlaps, stitches the full storyline or sub-range in latent space, and runs one continuous chunked Video + Audio VAE decode.",
     "inputs": {
-      "video_vae": { "name": "Video VAE" },
-      "lineage": { "name": "Lineage", "tooltip": "Connect lineage output from Clip Bin Picker / Tree Picker." },
-      "audio_vae": { "name": "Audio VAE", "tooltip": "Optional: leave disconnected for video-only export." },
-      "use_context_halo": { "name": "Context Halo", "tooltip": "Borrows adjacent clip context when exporting a single clip or sub-range." }
+      "video_vae": {
+        "name": "Video VAE",
+        "tooltip": "MiniMax H3 video VAE model."
+      },
+      "lineage": {
+        "name": "Lineage",
+        "tooltip": "Connect lineage output from Clip Bin Picker / Tree Picker."
+      },
+      "audio_vae": {
+        "name": "Audio VAE",
+        "tooltip": "Optional audio VAE: leave disconnected for video-only export."
+      },
+      "use_context_halo": {
+        "name": "Context Halo",
+        "tooltip": "Borrows adjacent clip context when exporting a single clip or sub-range for seamless VAE boundaries."
+      }
     },
     "outputs": {
-      "0": { "name": "images" },
-      "1": { "name": "audio" },
-      "2": { "name": "total_frames" },
-      "3": { "name": "export_report" }
+      "0": { "name": "Images", "tooltip": "Continuously decoded video frames across the selected storyline or range." },
+      "1": { "name": "Audio", "tooltip": "Synchronized decoded audio track." },
+      "2": { "name": "Total Frames", "tooltip": "Total number of exported video frames." },
+      "3": { "name": "Export Report", "tooltip": "Summary report detailing clips, overlap trims, and duration." }
     }
   },
   "MiniMaxClipBinTreePicker": {
     "display_name": "MiniMax H3 Clip Bin Tree Picker",
     "description": "2D Canvas storyboard tree studio: browse branches, pick continuation sources, set export ranges, and run Export-Only.",
     "inputs": {
-      "project_name": { "name": "Project" },
-      "mode": { "name": "Mode" },
-      "filter_rating": { "name": "Rating Filter" },
-      "clip_selection": { "name": "Clip Selection" },
-      "custom_clip_path": { "name": "Custom Path" },
-      "export_start_clip_id": { "name": "Export Start ID" },
-      "view_mode": { "name": "View Mode" }
+      "project_name": { "name": "Project", "tooltip": "Clip Bin project folder name." },
+      "mode": { "name": "Mode", "tooltip": "Auto creates fresh when empty and chains when populated; Force Initial ignores history; Strict Chaining requires an existing source." },
+      "filter_rating": { "name": "Rating Filter", "tooltip": "Only show clips meeting the minimum star rating." },
+      "clip_selection": { "name": "Clip Selection", "tooltip": "Enter a clip_id, shot tag, 'latest', or 'initial'." },
+      "custom_clip_path": { "name": "Custom Path", "tooltip": "Optional external folder path override to load a Clip Bin clip directly from disk." },
+      "export_start_clip_id": { "name": "Export Start ID", "tooltip": "Optional start clip_id for sub-range lineage export; leave empty to export from root." },
+      "branch_cut_frames": { "name": "Continue From Frame", "tooltip": "0 continues from clip end; >0 truncates the source clip on the H3 phase grid to branch mid-clip." },
+      "view_mode": { "name": "View Mode", "tooltip": "Switch between Storyboard Tree and Card Deck view." },
+      "scene_cut_after_id": { "name": "Scene Cut After ID", "tooltip": "Optional clip_id placed immediately before a fresh scene cut so zero latent carries over while preserving full-film timeline order." }
     },
     "outputs": {
-      "0": { "name": "latent" },
-      "1": { "name": "tail_frame" },
-      "2": { "name": "first_frame" },
-      "3": { "name": "prompt" },
-      "4": { "name": "clip_id" },
-      "5": { "name": "lineage" },
-      "6": { "name": "clip_context" }
+      "0": { "name": "Latent", "tooltip": "Loaded (and optionally mid-clip truncated) joint AV latent." },
+      "1": { "name": "Tail Frame", "tooltip": "Preview frame at the active continuation boundary." },
+      "2": { "name": "First Frame", "tooltip": "First frame of the root clip along the active lineage." },
+      "3": { "name": "Prompt", "tooltip": "Saved positive prompt text of the selected clip." },
+      "4": { "name": "Clip ID", "tooltip": "Selected clip identifier (or initial generation marker)." },
+      "5": { "name": "Lineage", "tooltip": "Serialized storyline path for Clip Bin Lineage Decode." },
+      "6": { "name": "Clip Context", "tooltip": "Shared context bus for Clip Bin Saver and Context VAE Decode." }
     }
   },
   "MiniMaxClipBinPicker": {
     "display_name": "MiniMax H3 Clip Bin Picker",
     "description": "Visually browse and load historical clips from the Clip Bin as continuation context.",
     "inputs": {
-      "project_name": { "name": "Project" },
-      "mode": { "name": "Mode" },
-      "filter_rating": { "name": "Rating Filter" },
-      "clip_selection": { "name": "Clip Selection" },
-      "custom_clip_path": { "name": "Custom Path" },
-      "export_start_clip_id": { "name": "Export Start ID" },
-      "view_mode": { "name": "View Mode" }
+      "project_name": { "name": "Project", "tooltip": "Clip Bin project folder name." },
+      "mode": { "name": "Mode", "tooltip": "Auto creates fresh when empty and chains when populated; Force Initial ignores history; Strict Chaining requires an existing source." },
+      "filter_rating": { "name": "Rating Filter", "tooltip": "Only show clips meeting the minimum star rating." },
+      "clip_selection": { "name": "Clip Selection", "tooltip": "Enter a clip_id, shot tag, 'latest', or 'initial'." },
+      "custom_clip_path": { "name": "Custom Path", "tooltip": "Optional external folder path override to load a Clip Bin clip directly from disk." },
+      "export_start_clip_id": { "name": "Export Start ID", "tooltip": "Optional start clip_id for sub-range lineage export; leave empty to export from root." },
+      "branch_cut_frames": { "name": "Continue From Frame", "tooltip": "0 continues from clip end; >0 truncates the source clip on the H3 phase grid to branch mid-clip." },
+      "view_mode": { "name": "View Mode", "tooltip": "Switch between Card Deck and Storyboard Tree view." },
+      "scene_cut_after_id": { "name": "Scene Cut After ID", "tooltip": "Optional clip_id placed immediately before a fresh scene cut so zero latent carries over while preserving full-film timeline order." }
     },
     "outputs": {
-      "0": { "name": "latent" },
-      "1": { "name": "tail_frame" },
-      "2": { "name": "first_frame" },
-      "3": { "name": "prompt" },
-      "4": { "name": "clip_id" },
-      "5": { "name": "lineage" },
-      "6": { "name": "clip_context" }
+      "0": { "name": "Latent", "tooltip": "Loaded (and optionally mid-clip truncated) joint AV latent." },
+      "1": { "name": "Tail Frame", "tooltip": "Preview frame at the active continuation boundary." },
+      "2": { "name": "First Frame", "tooltip": "First frame of the root clip along the active lineage." },
+      "3": { "name": "Prompt", "tooltip": "Saved positive prompt text of the selected clip." },
+      "4": { "name": "Clip ID", "tooltip": "Selected clip identifier (or initial generation marker)." },
+      "5": { "name": "Lineage", "tooltip": "Serialized storyline path for Clip Bin Lineage Decode." },
+      "6": { "name": "Clip Context", "tooltip": "Shared context bus for Clip Bin Saver and Context VAE Decode." }
     }
   },
   "PrefixStreamClipBinPicker": {
     "display_name": "MiniMax H3 Clip Bin Picker (PrefixStream)",
     "description": "Visually browse and load historical clips from the Clip Bin as continuation context.",
     "inputs": {
-      "project_name": { "name": "Project" },
-      "mode": { "name": "Mode" },
-      "filter_rating": { "name": "Rating Filter" },
-      "clip_selection": { "name": "Clip Selection" },
-      "custom_clip_path": { "name": "Custom Path" },
-      "export_start_clip_id": { "name": "Export Start ID" },
-      "view_mode": { "name": "View Mode" }
+      "project_name": { "name": "Project", "tooltip": "Clip Bin project folder name." },
+      "mode": { "name": "Mode", "tooltip": "Auto creates fresh when empty and chains when populated; Force Initial ignores history; Strict Chaining requires an existing source." },
+      "filter_rating": { "name": "Rating Filter", "tooltip": "Only show clips meeting the minimum star rating." },
+      "clip_selection": { "name": "Clip Selection", "tooltip": "Enter a clip_id, shot tag, 'latest', or 'initial'." },
+      "custom_clip_path": { "name": "Custom Path", "tooltip": "Optional external folder path override to load a Clip Bin clip directly from disk." },
+      "export_start_clip_id": { "name": "Export Start ID", "tooltip": "Optional start clip_id for sub-range lineage export; leave empty to export from root." },
+      "branch_cut_frames": { "name": "Continue From Frame", "tooltip": "0 continues from clip end; >0 truncates the source clip on the H3 phase grid to branch mid-clip." },
+      "view_mode": { "name": "View Mode", "tooltip": "Switch between Card Deck and Storyboard Tree view." },
+      "scene_cut_after_id": { "name": "Scene Cut After ID", "tooltip": "Optional clip_id placed immediately before a fresh scene cut so zero latent carries over while preserving full-film timeline order." }
     },
     "outputs": {
-      "0": { "name": "latent" },
-      "1": { "name": "tail_frame" },
-      "2": { "name": "first_frame" },
-      "3": { "name": "prompt" },
-      "4": { "name": "clip_id" },
-      "5": { "name": "lineage" },
-      "6": { "name": "clip_context" }
+      "0": { "name": "Latent", "tooltip": "Loaded (and optionally mid-clip truncated) joint AV latent." },
+      "1": { "name": "Tail Frame", "tooltip": "Preview frame at the active continuation boundary." },
+      "2": { "name": "First Frame", "tooltip": "First frame of the root clip along the active lineage." },
+      "3": { "name": "Prompt", "tooltip": "Saved positive prompt text of the selected clip." },
+      "4": { "name": "Clip ID", "tooltip": "Selected clip identifier (or initial generation marker)." },
+      "5": { "name": "Lineage", "tooltip": "Serialized storyline path for Clip Bin Lineage Decode." },
+      "6": { "name": "Clip Context", "tooltip": "Shared context bus for Clip Bin Saver and Context VAE Decode." }
     }
   },
   "MiniMaxClipBinSaver": {
     "display_name": "MiniMax H3 Clip Bin Saver",
     "description": "Archives AV latent, tail-frame preview, prompt, and MP4 video into the Clip Bin.",
     "inputs": {
-      "latent": { "name": "Latent" },
-      "project_name": { "name": "Project" },
-      "clip_context": { "name": "Clip Context" },
-      "images": { "name": "Images" },
-      "video_file_name": { "name": "Video File" },
-      "prompt": { "name": "Prompt" }
+      "latent": { "name": "Latent", "tooltip": "Joint AV latent output from the sampler." },
+      "project_name": { "name": "Project", "tooltip": "Target Clip Bin project name when clip_context is disconnected." },
+      "clip_context": { "name": "Clip Context", "tooltip": "Recommended: connect clip_context from Clip Bin Picker to track project and parent clip lineage automatically." },
+      "images": { "name": "Images", "tooltip": "Optional decoded frames used to generate first/tail thumbnails." },
+      "video_file_name": { "name": "Video File", "tooltip": "Optional VHS_VideoCombine Filenames output to archive the rendered MP4." },
+      "prompt": { "name": "Prompt", "tooltip": "Optional prompt text saved with the clip metadata." }
     },
     "outputs": {
-      "0": { "name": "clip_id" },
-      "1": { "name": "preview_image" },
-      "2": { "name": "bin_path" }
+      "0": { "name": "Clip ID", "tooltip": "Unique identifier of the archived clip." },
+      "1": { "name": "Preview Image", "tooltip": "Tail-frame thumbnail image saved for this clip." },
+      "2": { "name": "Bin Path", "tooltip": "Disk folder path of the archived clip." }
     }
   },
   "PrefixStreamClipBinSaver": {
     "display_name": "MiniMax H3 Clip Bin Saver (PrefixStream)",
     "description": "Archives AV latent, tail-frame preview, prompt, and MP4 video into the Clip Bin.",
     "inputs": {
-      "latent": { "name": "Latent" },
-      "project_name": { "name": "Project" },
-      "clip_context": { "name": "Clip Context" },
-      "images": { "name": "Images" },
-      "video_file_name": { "name": "Video File" },
-      "prompt": { "name": "Prompt" }
+      "latent": { "name": "Latent", "tooltip": "Joint AV latent output from the sampler." },
+      "project_name": { "name": "Project", "tooltip": "Target Clip Bin project name when clip_context is disconnected." },
+      "clip_context": { "name": "Clip Context", "tooltip": "Recommended: connect clip_context from Clip Bin Picker to track project and parent clip lineage automatically." },
+      "images": { "name": "Images", "tooltip": "Optional decoded frames used to generate first/tail thumbnails." },
+      "video_file_name": { "name": "Video File", "tooltip": "Optional VHS_VideoCombine Filenames output to archive the rendered MP4." },
+      "prompt": { "name": "Prompt", "tooltip": "Optional prompt text saved with the clip metadata." }
     },
     "outputs": {
-      "0": { "name": "clip_id" },
-      "1": { "name": "preview_image" },
-      "2": { "name": "bin_path" }
+      "0": { "name": "Clip ID", "tooltip": "Unique identifier of the archived clip." },
+      "1": { "name": "Preview Image", "tooltip": "Tail-frame thumbnail image saved for this clip." },
+      "2": { "name": "Bin Path", "tooltip": "Disk folder path of the archived clip." }
     }
   },
   "MiniMaxTrimPrefix": {
-    "display_name": "MiniMax H3 Trim Prefix (AV Synced)",
+    "display_name": "MiniMax H3 Trim Prefix (Zero Flicker)",
     "description": "Trim overlapped prefix frames, audio waveform, and latents with strict A/V alignment.",
-    "inputs": { "trim_frames": { "name": "Trim Frames" }, "images": { "name": "Images" }, "audio": { "name": "Audio" }, "latent": { "name": "Latent" }, "session": { "name": "Session" }, "cache_config": { "name": "Config" }, "fps": { "name": "FPS" }, "match_tail": { "name": "Match Tail" }, "video_latent": { "name": "Video Latent" } },
-    "outputs": { "0": { "name": "trimmed_images" }, "1": { "name": "trimmed_audio" }, "2": { "name": "trimmed_latent" } }
+    "inputs": {
+      "trim_frames": { "name": "Trim Frames", "tooltip": "Leading overlap frames to remove; 0 auto-resolves from session or cache_config." },
+      "images": { "name": "Images", "tooltip": "Recommended: decoded pixel frames to avoid VAE boundary flicker." },
+      "audio": { "name": "Audio", "tooltip": "Decoded waveform trimmed synchronously at sample granularity." },
+      "latent": { "name": "Latent", "tooltip": "Optional sampled latent to trim." },
+      "session": { "name": "Session", "tooltip": "Optional session output from Continuation Applier." },
+      "cache_config": { "name": "Config", "tooltip": "Optional config output from Continuation Config." },
+      "fps": { "name": "FPS", "tooltip": "Video frame rate used for A/V duration alignment." },
+      "match_tail": { "name": "Match Tail", "tooltip": "Align trailing audio samples strictly to 24fps video duration." }
+    },
+    "outputs": {
+      "0": { "name": "Trimmed Images", "tooltip": "New clip video frames with overlapped prefix removed." },
+      "1": { "name": "Trimmed Audio", "tooltip": "Synchronized new clip audio with prefix removed." },
+      "2": { "name": "Trimmed Latent", "tooltip": "Optional trimmed latent dictionary." }
+    }
   },
   "MiniMaxTrimPrefixLatent": {
-    "display_name": "MiniMax H3 Trim Prefix Latent (AV Synced)",
+    "display_name": "MiniMax H3 Trim Prefix Latent",
     "description": "Compatibility alias for MiniMaxTrimPrefix to trim overlapped prefix video, audio, and latents.",
-    "inputs": { "trim_frames": { "name": "Trim Frames" }, "images": { "name": "Images" }, "audio": { "name": "Audio" }, "latent": { "name": "Latent" }, "session": { "name": "Session" }, "cache_config": { "name": "Config" }, "fps": { "name": "FPS" }, "match_tail": { "name": "Match Tail" }, "video_latent": { "name": "Video Latent" } },
-    "outputs": { "0": { "name": "trimmed_images" }, "1": { "name": "trimmed_audio" }, "2": { "name": "trimmed_latent" } }
+    "inputs": {
+      "trim_frames": { "name": "Trim Frames", "tooltip": "Leading overlap frames to remove; 0 auto-resolves from session or cache_config." },
+      "images": { "name": "Images", "tooltip": "Recommended: decoded pixel frames to avoid VAE boundary flicker." },
+      "audio": { "name": "Audio", "tooltip": "Decoded waveform trimmed synchronously at sample granularity." },
+      "latent": { "name": "Latent", "tooltip": "Optional sampled latent to trim." },
+      "session": { "name": "Session", "tooltip": "Optional session output from Continuation Applier." },
+      "cache_config": { "name": "Config", "tooltip": "Optional config output from Continuation Config." },
+      "fps": { "name": "FPS", "tooltip": "Video frame rate used for A/V duration alignment." },
+      "match_tail": { "name": "Match Tail", "tooltip": "Align trailing audio samples strictly to 24fps video duration." }
+    },
+    "outputs": {
+      "0": { "name": "Trimmed Images", "tooltip": "New clip video frames with overlapped prefix removed." },
+      "1": { "name": "Trimmed Audio", "tooltip": "Synchronized new clip audio with prefix removed." },
+      "2": { "name": "Trimmed Latent", "tooltip": "Optional trimmed latent dictionary." }
+    }
   },
   "MiniMaxLongVideoStitcher": {
     "display_name": "MiniMax H3 Long Video Stitcher",
     "description": "Seamlessly stitch two video/audio clips with luminance matching and audio crossfade.",
-    "inputs": { "trim_frames": { "name": "Trim Frames" }, "crossfade_frames": { "name": "Crossfade Frames" }, "luminance_match": { "name": "Luminance Match" }, "luminance_fade_frames": { "name": "Luminance Fade" }, "crossfade_ms": { "name": "Audio Crossfade (ms)" }, "fps": { "name": "FPS" }, "prev_images": { "name": "Prev Images" }, "curr_images": { "name": "Curr Images" }, "prev_audio": { "name": "Prev Audio" }, "curr_audio": { "name": "Curr Audio" }, "session": { "name": "Session" }, "cache_config": { "name": "Config" } },
-    "outputs": { "0": { "name": "stitched_images" }, "1": { "name": "stitched_audio" }, "2": { "name": "total_frames" } }
+    "inputs": {
+      "trim_frames": { "name": "Trim Frames", "tooltip": "Overlap frames to trim from the current clip; 0 auto-resolves from session or cache_config." },
+      "crossfade_frames": { "name": "Crossfade Frames", "tooltip": "Number of cosine S-curve frames blended across the seam (recommended 2-6)." },
+      "luminance_match": { "name": "Luminance Match", "tooltip": "Match global luminance/color across the cut to prevent seam brightness pops." },
+      "luminance_fade_frames": { "name": "Luminance Fade", "tooltip": "Frames over which luminance correction smoothly relaxes back to native levels." },
+      "crossfade_ms": { "name": "Audio Crossfade (ms)", "tooltip": "Audio seam fade duration in milliseconds." },
+      "fps": { "name": "FPS", "tooltip": "Video frame rate." },
+      "prev_images": { "name": "Prev Images", "tooltip": "Previously accumulated video frames; leave empty on initial clip." },
+      "curr_images": { "name": "Curr Images", "tooltip": "Newly generated video frames." },
+      "prev_audio": { "name": "Prev Audio", "tooltip": "Previously accumulated audio; leave empty on initial clip." },
+      "curr_audio": { "name": "Curr Audio", "tooltip": "Newly generated audio." },
+      "session": { "name": "Session", "tooltip": "Optional continuation session for automatic overlap detection." },
+      "cache_config": { "name": "Config", "tooltip": "Optional continuation config for automatic overlap detection." }
+    },
+    "outputs": {
+      "0": { "name": "Stitched Images", "tooltip": "Combined long video frames." },
+      "1": { "name": "Stitched Audio", "tooltip": "Combined long audio waveform." },
+      "2": { "name": "Total Frames", "tooltip": "Cumulative total frame count." }
+    }
   },
   "MiniMaxDiskVideoStream": {
     "display_name": "MiniMax H3 Disk Video Stream",
     "description": "Stream video and audio segments to disk and export a combined MP4 on demand.",
-    "inputs": { "project_name": { "name": "Project" }, "stream_name": { "name": "Stream Name" }, "trim_frames": { "name": "Trim Frames" }, "fps": { "name": "FPS" }, "export": { "name": "Export MP4" }, "images": { "name": "Images" }, "audio": { "name": "Audio" }, "session": { "name": "Session" } },
-    "outputs": { "0": { "name": "manifest_path" }, "1": { "name": "video_path" }, "2": { "name": "total_frames" } }
+    "inputs": {
+      "project_name": { "name": "Project", "tooltip": "Project subfolder under ComfyUI output directory." },
+      "stream_name": { "name": "Stream Name", "tooltip": "Filename stem for the streamed video output." },
+      "trim_frames": { "name": "Trim Frames", "tooltip": "Prefix overlap frames to trim before appending; 0 auto-resolves from session." },
+      "fps": { "name": "FPS", "tooltip": "Output video frame rate." },
+      "export": { "name": "Export MP4", "tooltip": "Enable to concatenate all streamed segments and write a final MP4 file." },
+      "images": { "name": "Images", "tooltip": "Decoded video frames for the current segment." },
+      "audio": { "name": "Audio", "tooltip": "Decoded audio for the current segment." },
+      "session": { "name": "Session", "tooltip": "Optional continuation session for automatic trim detection." }
+    },
+    "outputs": {
+      "0": { "name": "Manifest Path", "tooltip": "Path to the JSON stream segment manifest." },
+      "1": { "name": "Video Path", "tooltip": "Path to the exported MP4 video when Export MP4 is enabled." },
+      "2": { "name": "Total Frames", "tooltip": "Cumulative total frames written to the stream." }
+    }
   },
   "MiniMaxCacheMonitor": {
     "display_name": "MiniMax H3 Cache Telemetry Monitor",
     "description": "Inspect continuation session status, overlap steps, and frame counts.",
-    "inputs": { "session": { "name": "Session" } },
-    "outputs": { "0": { "name": "telemetry_report" } }
+    "inputs": {
+      "session": { "name": "Session", "tooltip": "Continuation session output from MiniMax H3 Continuation Applier." }
+    },
+    "outputs": {
+      "0": { "name": "Telemetry Report", "tooltip": "Human-readable telemetry summary for the active session." }
+    }
   },
   "MiniMaxSaveLatent": {
     "display_name": "MiniMax H3 Save AV Latent",
     "description": "Save a MiniMax H3 AV Latent tensor and metadata to disk.",
-    "inputs": { "latent": { "name": "Latent" }, "filename_prefix": { "name": "Filename Prefix" }, "clip_index": { "name": "Clip Index" } },
-    "outputs": { "0": { "name": "saved_path" }, "1": { "name": "latent_info" } }
+    "inputs": {
+      "latent": { "name": "Latent", "tooltip": "Sampler output joint AV latent to save." },
+      "filename_prefix": { "name": "Filename Prefix", "tooltip": "Subfolder and filename prefix in ComfyUI output directory." },
+      "clip_index": { "name": "Clip Index", "tooltip": "Fixed chain slot (1, 2, 3...); 0 = auto-incrementing." }
+    },
+    "outputs": {
+      "0": { "name": "Saved Path", "tooltip": "Full file path where the AV latent was saved." },
+      "1": { "name": "Latent Info", "tooltip": "Summary of saved video frames, audio ticks, and grid metadata." }
+    }
   },
   "MiniMaxLoadLatent": {
     "display_name": "MiniMax H3 Load AV Latent",
     "description": "Load a previously saved MiniMax H3 AV Latent from disk.",
-    "inputs": { "latent_path": { "name": "Latent Path" }, "clip_index": { "name": "Clip Index" } },
-    "outputs": { "0": { "name": "latent" }, "1": { "name": "loaded_path" }, "2": { "name": "latent_info" } }
+    "inputs": {
+      "latent_path": { "name": "Latent Path", "tooltip": "Folder or filepath relative to ComfyUI output, or absolute path." },
+      "clip_index": { "name": "Clip Index", "tooltip": "Clip index to load; 0 loads the latest matching file." }
+    },
+    "outputs": {
+      "0": { "name": "Latent", "tooltip": "Restored joint AV latent dictionary." },
+      "1": { "name": "Loaded Path", "tooltip": "Actual file path loaded from disk." },
+      "2": { "name": "Latent Info", "tooltip": "Summary of loaded tensor shapes and metadata." }
+    }
   },
   "MiniMaxSafeVAEDecode": {
     "display_name": "MiniMax H3 Safe VAE Decode (Video)",
     "description": "Safe video VAE decoder supporting NestedTensor AV latents.",
-    "inputs": { "vae": { "name": "VAE" }, "samples": { "name": "Samples" } },
-    "outputs": { "0": { "name": "IMAGE" } }
+    "inputs": {
+      "vae": { "name": "VAE", "tooltip": "MiniMax H3 video VAE model." },
+      "samples": { "name": "Samples", "tooltip": "Video latent or joint NestedTensor AV latent." }
+    },
+    "outputs": {
+      "0": { "name": "Images", "tooltip": "Decoded video frame batch." }
+    }
   },
   "MiniMaxSafeVAEDecodeAudio": {
     "display_name": "MiniMax H3 Safe VAE Decode (Audio)",
     "description": "Safe audio VAE decoder supporting NestedTensor AV latents.",
-    "inputs": { "vae": { "name": "VAE" }, "samples": { "name": "Samples" } },
-    "outputs": { "0": { "name": "AUDIO" } }
+    "inputs": {
+      "vae": { "name": "VAE", "tooltip": "MiniMax H3 audio VAE model." },
+      "samples": { "name": "Samples", "tooltip": "Audio latent or joint NestedTensor AV latent." }
+    },
+    "outputs": {
+      "0": { "name": "Audio", "tooltip": "Decoded ComfyUI AUDIO dictionary." }
+    }
   },
   "MiniMaxVideoChunkSlicer": {
     "display_name": "🎬 MiniMax Video Chunk Slicer",
     "description": "Slice long videos into fixed-length chunks with previous-chunk reference frames for segmented editing.",
-    "inputs": { "video_file": { "name": "Video File" }, "project_name": { "name": "Project" }, "chunk_length": { "name": "Chunk Length" }, "chunk_index": { "name": "Chunk Index" }, "target_width": { "name": "Target Width" }, "target_height": { "name": "Target Height" }, "force_fps": { "name": "Force FPS" }, "slice_mode": { "name": "Slice Mode" }, "custom_start_frame": { "name": "Custom Start" }, "custom_end_frame": { "name": "Custom End" }, "auto_advance": { "name": "Auto Advance" }, "prev_ref_frames_count": { "name": "Prev Ref Frames" }, "first_chunk_ref_mode": { "name": "First Chunk Ref" }, "images": { "name": "Images" }, "audio": { "name": "Audio" }, "fps": { "name": "FPS" }, "optional_first_frame_ref": { "name": "First Frame Ref" }, "optional_prev_chunk_result": { "name": "Prev Chunk Result" } },
-    "outputs": { "0": { "name": "chunk_images" }, "1": { "name": "chunk_audio" }, "2": { "name": "slice_context" }, "3": { "name": "video_info" }, "4": { "name": "timeline_preview" }, "5": { "name": "fps" }, "6": { "name": "frame_count" }, "7": { "name": "slice_info" }, "8": { "name": "prev_last_frame" }, "9": { "name": "prev_ref_frames" }, "10": { "name": "prev_edited_last_frame" }, "11": { "name": "prev_orig_last_frame" }, "12": { "name": "prev_edited_ref_frames" }, "13": { "name": "prev_orig_ref_frames" } }
+    "inputs": {
+      "video_file": { "name": "Video File", "tooltip": "Source video file located in ComfyUI input directory." },
+      "project_name": { "name": "Project", "tooltip": "Session project identifier for tracking edited chunks." },
+      "chunk_length": { "name": "Chunk Length", "tooltip": "Target frame count per chunk (e.g. 124/141 H3 grid frames)." },
+      "chunk_index": { "name": "Chunk Index", "tooltip": "Zero-based chunk index used in Auto Chunk Grid mode." },
+      "target_width": { "name": "Target Width", "tooltip": "Optional output width; 0 preserves original width." },
+      "target_height": { "name": "Target Height", "tooltip": "Optional output height; 0 preserves original height." },
+      "force_fps": { "name": "Force FPS", "tooltip": "Target frame rate used when sampling frames (default 24.0)." },
+      "slice_mode": { "name": "Slice Mode", "tooltip": "Choose fixed chunk grid, custom frame range, or next unedited chunk." },
+      "custom_start_frame": { "name": "Custom Start", "tooltip": "Inclusive start frame index for Custom Range mode." },
+      "custom_end_frame": { "name": "Custom End", "tooltip": "Exclusive end frame index for Custom Range mode." },
+      "auto_advance": { "name": "Auto Advance", "tooltip": "Optionally advance to the next or next-unedited chunk after execution." },
+      "prev_ref_frames_count": { "name": "Prev Ref Frames", "tooltip": "Number of trailing frames exposed from the preceding chunk as continuity reference." },
+      "first_chunk_ref_mode": { "name": "First Chunk Ref", "tooltip": "Reference frame fallback used for chunk 0 (first frame or black frame)." },
+      "images": { "name": "Images", "tooltip": "Optional upstream image batch overriding video_file input." },
+      "audio": { "name": "Audio", "tooltip": "Optional external audio stream." },
+      "fps": { "name": "FPS", "tooltip": "Optional upstream FPS override." },
+      "optional_first_frame_ref": { "name": "First Frame Ref", "tooltip": "Optional custom reference image for the initial chunk." },
+      "optional_prev_chunk_result": { "name": "Prev Chunk Result", "tooltip": "Optional edited frames from the previous chunk used as continuity reference." }
+    },
+    "outputs": {
+      "0": { "name": "Chunk Images", "tooltip": "Video frames for the active slice." },
+      "1": { "name": "Chunk Audio", "tooltip": "Synchronized audio segment for the active slice." },
+      "2": { "name": "Slice Context", "tooltip": "Timeline coordinates and session metadata passed to the reassembler." },
+      "3": { "name": "Video Info", "tooltip": "VHS-compatible video metadata dictionary." },
+      "4": { "name": "Timeline Preview", "tooltip": "Visual timeline strip showing slice coverage." },
+      "5": { "name": "FPS", "tooltip": "Effective output frame rate." },
+      "6": { "name": "Frame Count", "tooltip": "Number of frames in the active slice." },
+      "7": { "name": "Slice Info", "tooltip": "Summary string describing the active range and progress." },
+      "8": { "name": "Prev Last Frame", "tooltip": "Preferred last frame from edited previous chunk (or original fallback)." },
+      "9": { "name": "Prev Ref Frames", "tooltip": "Preferred trailing frames from edited previous chunk (or original fallback)." },
+      "10": { "name": "Prev Edited Last Frame", "tooltip": "Last frame of the edited previous chunk when available." },
+      "11": { "name": "Prev Orig Last Frame", "tooltip": "Original source frame immediately preceding this chunk." },
+      "12": { "name": "Prev Edited Ref Frames", "tooltip": "Trailing frames from the edited previous chunk." },
+      "13": { "name": "Prev Orig Ref Frames", "tooltip": "Original trailing frames preceding this chunk." }
+    }
   },
   "MiniMaxVideoPatchReassembler": {
     "display_name": "🧩 MiniMax Video Patch Reassembler",
     "description": "Reassemble edited video and audio chunks back into the full timeline with smooth seam blending.",
-    "inputs": { "edited_images": { "name": "Edited Images" }, "slice_context": { "name": "Slice Context" }, "seam_blend_frames": { "name": "Seam Blend Frames" }, "output_mode": { "name": "Output Mode" }, "save_to_session": { "name": "Save to Session" }, "edited_audio": { "name": "Edited Audio" } },
-    "outputs": { "0": { "name": "output_images" }, "1": { "name": "output_audio" }, "2": { "name": "is_all_completed" }, "3": { "name": "timeline_summary" } }
+    "inputs": {
+      "edited_images": { "name": "Edited Images", "tooltip": "Edited/restyled video frames for the current chunk." },
+      "slice_context": { "name": "Slice Context", "tooltip": "Context output connected from MiniMax Video Chunk Slicer." },
+      "seam_blend_frames": { "name": "Seam Blend Frames", "tooltip": "Number of boundary frames blended smoothly into adjacent timeline regions." },
+      "output_mode": { "name": "Output Mode", "tooltip": "Return the full assembled master video or only the current edited patch." },
+      "save_to_session": { "name": "Save to Session", "tooltip": "Persist this edited patch to the project session for chaining and MP4 export." },
+      "edited_audio": { "name": "Edited Audio", "tooltip": "Optional edited or replaced audio for the current chunk." }
+    },
+    "outputs": {
+      "0": { "name": "Output Images", "tooltip": "Full assembled or patch-only output video frames." },
+      "1": { "name": "Output Audio", "tooltip": "Synchronized output audio track." },
+      "2": { "name": "All Completed", "tooltip": "True when all chunks across the full video timeline are completed." },
+      "3": { "name": "Timeline Summary", "tooltip": "Coverage percentage and per-chunk completion status summary." }
+    }
   }
 }

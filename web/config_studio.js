@@ -1,0 +1,724 @@
+import { app } from "../../../scripts/app.js";
+
+const styleId = "minimax-config-studio-styles";
+if (typeof document !== "undefined" && !document.getElementById(styleId)) {
+    const link = document.createElement("link");
+    link.id = styleId;
+    link.rel = "stylesheet";
+    link.type = "text/css";
+    link.href = new URL("./config_studio.css", import.meta.url).href;
+    document.head?.appendChild?.(link);
+}
+
+const CONFIG_I18N = {
+    zh: {
+        presetFixed: "🎯 固定机位",
+        presetFixedTitle: "推荐固定机位长接力：开启首尾双锚定 + 阶梯加噪 0.08 + 光影校平",
+        presetRoPE: "🧭 运镜锚点",
+        presetRoPETitle: "推荐运镜/转场长接力：开启全局 RoPE 首帧锚点 + 阶梯加噪 0.08",
+        presetStd: "⚡ 原生标准",
+        presetStdTitle: "恢复标准原生 AV 遮罩续写，不开启锚点或加噪",
+        secAnchor: "首段防劣化策略",
+        anchorOff: "⚪ 关闭 (常规续写)",
+        anchorOffSub: "仅接上一段尾巴",
+        anchorOffTitle: "不使用首段锚点，按标准滑动上下文生成",
+        anchorRoPE: "🧭 运镜锚点 1f",
+        anchorRoPESub: "全局 RoPE",
+        anchorRoPETitle: "全局 RoPE 把第 1 段首帧放到 t=0，适合运镜与大动作变化",
+        anchorKeystone: "🎯 固定机位首帧锁定",
+        anchorKeystoneSub: "防劣化全套",
+        anchorKeystoneTitle: "Slot 0 首帧替身 + 后半程延迟尾帽 + 光影层倾斜 + 5步防斑校平",
+        secOverlap: "续写重叠帧数",
+        overlapMore: "更多 ▾",
+        overlapLess: "收起 ▴",
+        overlapRec: "推荐",
+        secTailAug: "尾巴条件轻加噪",
+        secTailAugTitle: "仅对 DiT 前缀视图施加前重(1.8x)后轻(0.2x)阶梯加噪，输出接缝无损",
+        advTitle: "⚙ 高级音画控制",
+        advEngine: "续写引擎",
+        advEngineNative: "原生 AV 遮罩 ★",
+        advEngineSafe: "安全兼容模式",
+        advAudioMode: "音频接续模式",
+        advAudioAuto: "自动 ★",
+        advAudioMasked: "掩码前缀",
+        advAudioGuide: "音频引导",
+        advAudioCarry: "音频尾部交接",
+        advCarryMatch: "对齐视频交接",
+        advCarryFull: "保留全部尾音",
+        advFeather: "音频羽化 Ticks",
+        advDenoise: "前缀视频去噪重绘",
+        sumKeystone: "固定机位",
+        sumRoPE: "运镜1f",
+        sumOff: "标准",
+        sumFrames: "{n}帧",
+        sumAug: "噪{v}",
+        advSummaryEngineNative: "Native AV",
+        advSummaryEngineSafe: "Safe",
+        advSummaryAudioAuto: "音频自动",
+        advSummaryAudioMasked: "掩码前缀",
+        advSummaryAudioGuide: "音频引导",
+        advSummaryFeather: "羽化{n}",
+        advSummaryDenoise: "重绘{v}",
+    },
+    en: {
+        presetFixed: "🎯 Fixed Shot",
+        presetFixedTitle: "Best for locked-camera chains: Keystone + Late Lock + tapered aug 0.08",
+        presetRoPE: "🧭 Moving RoPE",
+        presetRoPETitle: "Best for camera motion: Global RoPE 1f origin anchor + tapered aug 0.08",
+        presetStd: "⚡ Standard",
+        presetStdTitle: "Standard Native Masked AV continuation with anchors & tail aug off",
+        secAnchor: "Root Anchor & Anti-Drift",
+        anchorOff: "⚪ Off (Standard)",
+        anchorOffSub: "Tail context only",
+        anchorOffTitle: "Standard sliding context continuation without root anchors",
+        anchorRoPE: "🧭 Moving Shot 1f",
+        anchorRoPESub: "Global RoPE",
+        anchorRoPETitle: "Global RoPE places Segment 1 frame 0 at t=0 for moving camera shots",
+        anchorKeystone: "🎯 Fixed Shot Keystone",
+        anchorKeystoneSub: "Dual lock + match",
+        anchorKeystoneTitle: "Slot-0 keystone + Late Lock tail capstone + lighting balance + 5-step Join Match",
+        secOverlap: "Overlap Frames",
+        overlapMore: "More ▾",
+        overlapLess: "Less ▴",
+        overlapRec: "Rec",
+        secTailAug: "Tail Condition Noise Aug",
+        secTailAugTitle: "Tapered 1.8x -> 0.2x conditional noise across prefix; outer seam remains bit-exact",
+        advTitle: "⚙ Advanced A/V Controls",
+        advEngine: "Engine Mode",
+        advEngineNative: "Native Masked AV ★",
+        advEngineSafe: "Safe Fallback",
+        advAudioMode: "Audio Mode",
+        advAudioAuto: "Auto ★",
+        advAudioMasked: "Masked Prefix",
+        advAudioGuide: "Audio Guide",
+        advAudioCarry: "Audio Carryover",
+        advCarryMatch: "Match Video Cut",
+        advCarryFull: "Full Prev Tail",
+        advFeather: "Audio Feather Ticks",
+        advDenoise: "Video Context Denoise",
+        sumKeystone: "Keystone",
+        sumRoPE: "RoPE 1f",
+        sumOff: "Std",
+        sumFrames: "{n}f",
+        sumAug: "Aug {v}",
+        advSummaryEngineNative: "Native AV",
+        advSummaryEngineSafe: "Safe",
+        advSummaryAudioAuto: "Audio Auto",
+        advSummaryAudioMasked: "Masked",
+        advSummaryAudioGuide: "Guide",
+        advSummaryFeather: "Feather {n}",
+        advSummaryDenoise: "Denoise {v}",
+    },
+};
+
+function getConfigLocale() {
+    let raw = null;
+    try {
+        raw = app?.extensionManager?.setting?.get?.("Comfy.Locale");
+    } catch (_) {}
+    if (!raw) {
+        try {
+            raw = app?.ui?.settings?.getSettingValue?.("Comfy.Locale");
+        } catch (_) {}
+    }
+    if (!raw && typeof document !== "undefined") {
+        raw = document.documentElement?.lang;
+    }
+    if (!raw && typeof navigator !== "undefined") {
+        raw = navigator.language;
+    }
+    return String(raw || "en").toLowerCase().startsWith("zh") ? "zh" : "en";
+}
+
+function tc(key, vars = null) {
+    const lang = getConfigLocale();
+    let str = (CONFIG_I18N[lang] && CONFIG_I18N[lang][key] !== undefined)
+        ? CONFIG_I18N[lang][key]
+        : (CONFIG_I18N.en[key] ?? key);
+    if (vars && typeof vars === "object") {
+        for (const [k, v] of Object.entries(vars)) {
+            str = str.replaceAll(`{${k}}`, String(v ?? ""));
+        }
+    }
+    return str;
+}
+
+const RAW_CACHE_MODES = {
+    native: "Native Masked AV (Recommended)",
+    safe: "Safe Native (Fallback)",
+};
+
+const RAW_ANCHOR_MODES = {
+    off: "Off (Default)",
+    rope: "Origin 1f (Global RoPE)",
+    keystone: "Fixed Shot Keystone (固定机位防劣化)",
+};
+
+const RAW_AUDIO_MODES = {
+    auto: "Auto (Recommended)",
+    masked: "Masked Prefix",
+    guide: "Native Audio Guide",
+};
+
+const RAW_CARRY_MODES = {
+    match: "Match Video Handover",
+    full: "Full Previous Tail",
+};
+
+const PRIMARY_OVERLAPS = ["5", "22", "39", "56", "73"];
+const EXTRA_OVERLAPS = ["90", "107", "124", "141", "158", "175", "192"];
+const TAIL_AUG_CHIPS = [0.0, 0.05, 0.08, 0.12];
+
+function hideNativeConfigWidget(widget) {
+    if (!widget) return;
+    if (!widget._minimaxHidden) {
+        widget._minimaxHidden = true;
+        widget.origType = widget.type;
+        widget.origComputeSize = widget.computeSize;
+        widget.origDraw = widget.draw;
+    }
+    widget.type = "hidden";
+    widget.hidden = true;
+    widget.options = { ...(widget.options || {}), hidden: true };
+    widget.computeSize = () => [0, -4];
+    widget.computeLayoutSize = () => ({ minHeight: 0, maxHeight: 0, minWidth: 0 });
+    widget.draw = () => {};
+    if (widget.inputEl?.style) widget.inputEl.style.display = "none";
+    if (widget.element?.style) widget.element.style.display = "none";
+}
+
+function stopCanvasPointer(el) {
+    if (!el?.addEventListener) return;
+    ["pointerdown", "mousedown"].forEach(evt => {
+        el.addEventListener(evt, (e) => e?.stopPropagation?.());
+    });
+}
+
+function isKeystoneVal(val) {
+    const s = String(val || "").toLowerCase();
+    return s.includes("fixed shot") || s.includes("keystone");
+}
+
+function isRopeVal(val) {
+    const s = String(val || "").toLowerCase();
+    return !isKeystoneVal(s) && (s.includes("rope") || s.includes("origin") || s.includes("mid") || s.includes("pyramid"));
+}
+
+function setupCacheConfigWidget(node) {
+    if (!node || node._configStudioInitialized) return;
+    node._configStudioInitialized = true;
+
+    const getWidget = (name) => node.widgets?.find(w => w.name === name);
+    const managedNames = [
+        "cache_mode",
+        "continuation_frames",
+        "audio_tail_carryover",
+        "audio_feather_ticks",
+        "video_context_denoise",
+        "audio_continuation_mode",
+        "anchor_sink_mode",
+        "tail_noise_aug",
+    ];
+    managedNames.forEach(name => hideNativeConfigWidget(getWidget(name)));
+
+    const setWidgetVal = (name, val) => {
+        const w = getWidget(name);
+        if (!w) return;
+        w.value = val;
+        w.callback?.(val);
+    };
+
+    const container = document.createElement("div");
+    container.className = "minimax-config-studio";
+
+    let moreOverlapsOpen = EXTRA_OVERLAPS.includes(String(getWidget("continuation_frames")?.value || "39"));
+    let advancedOpen = false;
+
+    // 1. Header summary + 3 Quick Presets
+    const head = document.createElement("div");
+    head.className = "minimax-cfg-head";
+    const summaryBadge = document.createElement("div");
+    summaryBadge.className = "minimax-cfg-summary";
+    head.appendChild(summaryBadge);
+    container.appendChild(head);
+
+    const presetsBar = document.createElement("div");
+    presetsBar.className = "minimax-cfg-presets";
+    const presetDefs = [
+        { key: "fixed", labelKey: "presetFixed", titleKey: "presetFixedTitle" },
+        { key: "rope", labelKey: "presetRoPE", titleKey: "presetRoPETitle" },
+        { key: "std", labelKey: "presetStd", titleKey: "presetStdTitle" },
+    ];
+    const presetBtns = presetDefs.map(p => {
+        const btn = document.createElement("button");
+        btn.className = "minimax-cfg-preset-btn";
+        if (btn.dataset) btn.dataset.presetKey = p.key;
+        stopCanvasPointer(btn);
+        btn.onclick = (e) => {
+            e?.stopPropagation?.();
+            setWidgetVal("cache_mode", RAW_CACHE_MODES.native);
+            setWidgetVal("audio_continuation_mode", RAW_AUDIO_MODES.auto);
+            setWidgetVal("audio_tail_carryover", RAW_CARRY_MODES.match);
+            if (p.key === "fixed") {
+                setWidgetVal("anchor_sink_mode", RAW_ANCHOR_MODES.keystone);
+                setWidgetVal("tail_noise_aug", 0.08);
+            } else if (p.key === "rope") {
+                setWidgetVal("anchor_sink_mode", RAW_ANCHOR_MODES.rope);
+                setWidgetVal("tail_noise_aug", 0.08);
+            } else {
+                setWidgetVal("anchor_sink_mode", RAW_ANCHOR_MODES.off);
+                setWidgetVal("tail_noise_aug", 0.0);
+                setWidgetVal("audio_feather_ticks", 0);
+                setWidgetVal("video_context_denoise", 0.0);
+            }
+            syncUIFromWidgets();
+        };
+        presetsBar.appendChild(btn);
+        return { btn, def: p };
+    });
+    container.appendChild(presetsBar);
+
+    // 2. Root Anchor Strategy (3 clear cards, zero dropdowns)
+    const anchorSec = document.createElement("div");
+    anchorSec.className = "minimax-cfg-section";
+    const anchorHead = document.createElement("div");
+    anchorHead.className = "minimax-cfg-sec-head";
+    const anchorLabel = document.createElement("span");
+    anchorLabel.className = "minimax-cfg-sec-label";
+    anchorHead.appendChild(anchorLabel);
+    anchorSec.appendChild(anchorHead);
+
+    const anchorList = document.createElement("div");
+    anchorList.className = "minimax-cfg-anchor-list";
+    const anchorDefs = [
+        { key: "off", value: RAW_ANCHOR_MODES.off, labelKey: "anchorOff", subKey: "anchorOffSub", titleKey: "anchorOffTitle" },
+        { key: "rope", value: RAW_ANCHOR_MODES.rope, labelKey: "anchorRoPE", subKey: "anchorRoPESub", titleKey: "anchorRoPETitle" },
+        { key: "keystone", value: RAW_ANCHOR_MODES.keystone, labelKey: "anchorKeystone", subKey: "anchorKeystoneSub", titleKey: "anchorKeystoneTitle" },
+    ];
+    const anchorBtns = anchorDefs.map(def => {
+        const btn = document.createElement("button");
+        btn.className = "minimax-cfg-anchor-btn";
+        if (btn.dataset) btn.dataset.anchorKey = def.key;
+        const leftSpan = document.createElement("span");
+        const rightSpan = document.createElement("span");
+        rightSpan.className = "minimax-cfg-anchor-sub";
+        btn.appendChild(leftSpan);
+        btn.appendChild(rightSpan);
+        stopCanvasPointer(btn);
+        btn.onclick = (e) => {
+            e?.stopPropagation?.();
+            setWidgetVal("anchor_sink_mode", def.value);
+            syncUIFromWidgets();
+        };
+        anchorList.appendChild(btn);
+        return { btn, leftSpan, rightSpan, def };
+    });
+    anchorSec.appendChild(anchorList);
+    container.appendChild(anchorSec);
+
+    // 3. Overlap Frames (Chip grid + expandable More row)
+    const overlapSec = document.createElement("div");
+    overlapSec.className = "minimax-cfg-section";
+    const overlapHead = document.createElement("div");
+    overlapHead.className = "minimax-cfg-sec-head";
+    const overlapLabel = document.createElement("span");
+    overlapLabel.className = "minimax-cfg-sec-label";
+    const overlapBadge = document.createElement("span");
+    overlapBadge.className = "minimax-cfg-val-badge";
+    overlapHead.appendChild(overlapLabel);
+    overlapHead.appendChild(overlapBadge);
+    overlapSec.appendChild(overlapHead);
+
+    const primaryOverlapGrid = document.createElement("div");
+    primaryOverlapGrid.className = "minimax-cfg-chip-grid";
+
+    const createOverlapChip = (frameStr) => {
+        const btn = document.createElement("button");
+        btn.className = "minimax-cfg-chip";
+        if (btn.dataset) btn.dataset.frames = frameStr;
+        const mainSpan = document.createElement("span");
+        const subSpan = document.createElement("span");
+        subSpan.className = "minimax-cfg-chip-sub";
+        btn.appendChild(mainSpan);
+        btn.appendChild(subSpan);
+        stopCanvasPointer(btn);
+        btn.onclick = (e) => {
+            e?.stopPropagation?.();
+            setWidgetVal("continuation_frames", frameStr);
+            syncUIFromWidgets();
+        };
+        return { btn, mainSpan, subSpan, frameStr };
+    };
+
+    const primaryOverlapChips = PRIMARY_OVERLAPS.map(f => {
+        const item = createOverlapChip(f);
+        primaryOverlapGrid.appendChild(item.btn);
+        return item;
+    });
+    const moreOverlapBtn = document.createElement("button");
+    moreOverlapBtn.className = "minimax-cfg-chip";
+    stopCanvasPointer(moreOverlapBtn);
+    moreOverlapBtn.onclick = (e) => {
+        e?.stopPropagation?.();
+        moreOverlapsOpen = !moreOverlapsOpen;
+        syncUIFromWidgets();
+        scheduleResize();
+    };
+    primaryOverlapGrid.appendChild(moreOverlapBtn);
+    overlapSec.appendChild(primaryOverlapGrid);
+
+    const extraOverlapWrap = document.createElement("div");
+    extraOverlapWrap.className = "minimax-cfg-more-wrap";
+    extraOverlapWrap.style.display = moreOverlapsOpen ? "flex" : "none";
+    const extraOverlapChips = EXTRA_OVERLAPS.map(f => {
+        const item = createOverlapChip(f);
+        extraOverlapWrap.appendChild(item.btn);
+        return item;
+    });
+    overlapSec.appendChild(extraOverlapWrap);
+    container.appendChild(overlapSec);
+
+    // 4. Tail Condition Noise Aug (Slider + quick chips)
+    const augSec = document.createElement("div");
+    augSec.className = "minimax-cfg-section";
+    const augHead = document.createElement("div");
+    augHead.className = "minimax-cfg-sec-head";
+    const augLabel = document.createElement("span");
+    augLabel.className = "minimax-cfg-sec-label";
+    const augBadge = document.createElement("span");
+    augBadge.className = "minimax-cfg-val-badge";
+    augHead.appendChild(augLabel);
+    augHead.appendChild(augBadge);
+    augSec.appendChild(augHead);
+
+    const augRow = document.createElement("div");
+    augRow.className = "minimax-cfg-slider-row";
+    const augSlider = document.createElement("input");
+    augSlider.type = "range";
+    augSlider.className = "minimax-cfg-slider";
+    augSlider.min = "0";
+    augSlider.max = "0.25";
+    augSlider.step = "0.01";
+    stopCanvasPointer(augSlider);
+    augSlider.oninput = (e) => {
+        e?.stopPropagation?.();
+        const v = Number(augSlider.value);
+        setWidgetVal("tail_noise_aug", v);
+        syncUIFromWidgets();
+    };
+    augRow.appendChild(augSlider);
+
+    const augChipsWrap = document.createElement("div");
+    augChipsWrap.className = "minimax-cfg-mini-pills";
+    const augChipBtns = TAIL_AUG_CHIPS.map(v => {
+        const btn = document.createElement("button");
+        btn.className = "minimax-cfg-mini-pill";
+        btn.textContent = v === 0 ? "0" : v.toFixed(2);
+        stopCanvasPointer(btn);
+        btn.onclick = (e) => {
+            e?.stopPropagation?.();
+            setWidgetVal("tail_noise_aug", v);
+            syncUIFromWidgets();
+        };
+        augChipsWrap.appendChild(btn);
+        return { btn, val: v };
+    });
+    augRow.appendChild(augChipsWrap);
+    augSec.appendChild(augRow);
+    container.appendChild(augSec);
+
+    // 5. Collapsible Advanced A/V Drawer
+    const advTrigger = document.createElement("button");
+    advTrigger.className = "minimax-cfg-adv-trigger";
+    const advTitleSpan = document.createElement("span");
+    const advMetaSpan = document.createElement("span");
+    advMetaSpan.className = "minimax-cfg-adv-meta";
+    advTrigger.appendChild(advTitleSpan);
+    advTrigger.appendChild(advMetaSpan);
+    stopCanvasPointer(advTrigger);
+    advTrigger.onclick = (e) => {
+        e?.stopPropagation?.();
+        advancedOpen = !advancedOpen;
+        advDrawer.style.display = advancedOpen ? "flex" : "none";
+        syncUIFromWidgets();
+        scheduleResize();
+    };
+    container.appendChild(advTrigger);
+
+    const advDrawer = document.createElement("div");
+    advDrawer.className = "minimax-cfg-adv-drawer";
+    advDrawer.style.display = "none";
+
+    const createSegRow = (labelKey, options) => {
+        const row = document.createElement("div");
+        row.className = "minimax-cfg-seg-row";
+        const lbl = document.createElement("div");
+        lbl.className = "minimax-cfg-seg-label";
+        const grp = document.createElement("div");
+        grp.className = "minimax-cfg-seg-group";
+        const btns = options.map(opt => {
+            const b = document.createElement("button");
+            b.className = "minimax-cfg-seg-btn";
+            stopCanvasPointer(b);
+            b.onclick = (e) => {
+                e?.stopPropagation?.();
+                setWidgetVal(opt.widget, opt.value);
+                syncUIFromWidgets();
+            };
+            grp.appendChild(b);
+            return { btn: b, opt };
+        });
+        row.appendChild(lbl);
+        row.appendChild(grp);
+        advDrawer.appendChild(row);
+        return { labelEl: lbl, labelKey, btns };
+    };
+
+    const segEngine = createSegRow("advEngine", [
+        { widget: "cache_mode", value: RAW_CACHE_MODES.native, labelKey: "advEngineNative" },
+        { widget: "cache_mode", value: RAW_CACHE_MODES.safe, labelKey: "advEngineSafe" },
+    ]);
+    const segAudioMode = createSegRow("advAudioMode", [
+        { widget: "audio_continuation_mode", value: RAW_AUDIO_MODES.auto, labelKey: "advAudioAuto" },
+        { widget: "audio_continuation_mode", value: RAW_AUDIO_MODES.masked, labelKey: "advAudioMasked" },
+        { widget: "audio_continuation_mode", value: RAW_AUDIO_MODES.guide, labelKey: "advAudioGuide" },
+    ]);
+    const segAudioCarry = createSegRow("advAudioCarry", [
+        { widget: "audio_tail_carryover", value: RAW_CARRY_MODES.match, labelKey: "advCarryMatch" },
+        { widget: "audio_tail_carryover", value: RAW_CARRY_MODES.full, labelKey: "advCarryFull" },
+    ]);
+
+    const createAdvSliderRow = (widgetName, min, max, step, formatFn) => {
+        const row = document.createElement("div");
+        row.className = "minimax-cfg-seg-row";
+        const sHead = document.createElement("div");
+        sHead.className = "minimax-cfg-sec-head";
+        const lbl = document.createElement("span");
+        lbl.className = "minimax-cfg-seg-label";
+        const badge = document.createElement("span");
+        badge.className = "minimax-cfg-val-badge";
+        sHead.appendChild(lbl);
+        sHead.appendChild(badge);
+        const slider = document.createElement("input");
+        slider.type = "range";
+        slider.className = "minimax-cfg-slider";
+        slider.min = String(min);
+        slider.max = String(max);
+        slider.step = String(step);
+        stopCanvasPointer(slider);
+        slider.oninput = (e) => {
+            e?.stopPropagation?.();
+            const raw = Number(slider.value);
+            const v = step >= 1 ? Math.round(raw) : Math.round(raw * 100) / 100;
+            setWidgetVal(widgetName, v);
+            syncUIFromWidgets();
+        };
+        row.appendChild(sHead);
+        row.appendChild(slider);
+        advDrawer.appendChild(row);
+        return { lbl, badge, slider, formatFn };
+    };
+
+    const advFeather = createAdvSliderRow("audio_feather_ticks", 0, 16, 1, (v) => String(Math.round(v)));
+    const advDenoise = createAdvSliderRow("video_context_denoise", 0, 1, 0.01, (v) => Number(v).toFixed(2));
+
+    container.appendChild(advDrawer);
+
+    function syncUIFromWidgets() {
+        const cacheMode = String(getWidget("cache_mode")?.value || RAW_CACHE_MODES.native);
+        const overlapStr = String(getWidget("continuation_frames")?.value || "39");
+        const anchorMode = String(getWidget("anchor_sink_mode")?.value || RAW_ANCHOR_MODES.off);
+        const audioMode = String(getWidget("audio_continuation_mode")?.value || RAW_AUDIO_MODES.auto);
+        const carryMode = String(getWidget("audio_tail_carryover")?.value || RAW_CARRY_MODES.match);
+        const feather = Number(getWidget("audio_feather_ticks")?.value ?? 0);
+        const denoise = Number(getWidget("video_context_denoise")?.value ?? 0);
+        const tailAug = Number(getWidget("tail_noise_aug")?.value ?? 0);
+
+        const isKeystone = isKeystoneVal(anchorMode);
+        const isRope = isRopeVal(anchorMode);
+        const isNative = cacheMode.includes("Native Masked");
+
+        // Header summary pill
+        const anchorShort = isKeystone ? tc("sumKeystone") : (isRope ? tc("sumRoPE") : tc("sumOff"));
+        summaryBadge.textContent = `${anchorShort} · ${tc("sumFrames", { n: overlapStr })} · ${tc("sumAug", { v: tailAug.toFixed(2) })}`;
+
+        // Quick preset highlights
+        presetBtns.forEach(({ btn, def }) => {
+            btn.textContent = tc(def.labelKey);
+            btn.title = tc(def.titleKey);
+            let active = false;
+            if (def.key === "fixed") active = isNative && isKeystone && Math.abs(tailAug - 0.08) < 0.005;
+            else if (def.key === "rope") active = isNative && isRope && Math.abs(tailAug - 0.08) < 0.005;
+            else active = isNative && !isKeystone && !isRope && tailAug < 0.005;
+            btn.className = "minimax-cfg-preset-btn" + (active ? " active" : "");
+        });
+
+        // Anchor cards
+        anchorLabel.textContent = tc("secAnchor");
+        anchorBtns.forEach(({ btn, leftSpan, rightSpan, def }) => {
+            leftSpan.textContent = tc(def.labelKey);
+            rightSpan.textContent = tc(def.subKey);
+            btn.title = tc(def.titleKey);
+            const active =
+                (def.key === "keystone" && isKeystone) ||
+                (def.key === "rope" && isRope) ||
+                (def.key === "off" && !isKeystone && !isRope);
+            btn.className = "minimax-cfg-anchor-btn" + (active ? " active" : "");
+        });
+
+        // Overlap frames
+        overlapLabel.textContent = tc("secOverlap");
+        const overlapSecNum = (parseInt(overlapStr, 10) || 39) / 24.0;
+        overlapBadge.textContent = `${overlapStr}f (${overlapSecNum.toFixed(1)}s)`;
+        [...primaryOverlapChips, ...extraOverlapChips].forEach(({ btn, mainSpan, subSpan, frameStr }) => {
+            mainSpan.textContent = frameStr === "39" ? `${frameStr} ★` : `${frameStr}`;
+            const sec = (parseInt(frameStr, 10) / 24.0).toFixed(1);
+            subSpan.textContent = frameStr === "39" ? tc("overlapRec") : `${sec}s`;
+            btn.className = "minimax-cfg-chip" + (overlapStr === frameStr ? " active" : "");
+        });
+        moreOverlapBtn.textContent = moreOverlapsOpen ? tc("overlapLess") : tc("overlapMore");
+        extraOverlapWrap.style.display = moreOverlapsOpen ? "flex" : "none";
+
+        // Tail noise aug
+        augLabel.textContent = tc("secTailAug");
+        augSec.title = tc("secTailAugTitle");
+        augBadge.textContent = tailAug.toFixed(2);
+        augSlider.value = String(tailAug);
+        augChipBtns.forEach(({ btn, val }) => {
+            btn.className = "minimax-cfg-mini-pill" + (Math.abs(tailAug - val) < 0.005 ? " active" : "");
+        });
+
+        // Advanced summary & drawer
+        advTitleSpan.textContent = `${tc("advTitle")} ${advancedOpen ? "▴" : "▾"}`;
+        const engShort = isNative ? tc("advSummaryEngineNative") : tc("advSummaryEngineSafe");
+        const audShort = audioMode.includes("Auto")
+            ? tc("advSummaryAudioAuto")
+            : (audioMode.includes("Masked") ? tc("advSummaryAudioMasked") : tc("advSummaryAudioGuide"));
+        const extraParts = [engShort, audShort];
+        if (feather > 0) extraParts.push(tc("advSummaryFeather", { n: feather }));
+        if (denoise > 0.005) extraParts.push(tc("advSummaryDenoise", { v: denoise.toFixed(2) }));
+        advMetaSpan.textContent = extraParts.join(" · ");
+
+        [segEngine, segAudioMode, segAudioCarry].forEach(seg => {
+            seg.labelEl.textContent = tc(seg.labelKey);
+            seg.btns.forEach(({ btn, opt }) => {
+                btn.textContent = tc(opt.labelKey);
+                const cur = String(getWidget(opt.widget)?.value || "");
+                btn.className = "minimax-cfg-seg-btn" + (cur === opt.value ? " active" : "");
+            });
+        });
+
+        advFeather.lbl.textContent = tc("advFeather");
+        advFeather.badge.textContent = advFeather.formatFn(feather);
+        advFeather.slider.value = String(Math.round(feather));
+
+        advDenoise.lbl.textContent = tc("advDenoise");
+        advDenoise.badge.textContent = advDenoise.formatFn(denoise);
+        advDenoise.slider.value = String(denoise);
+    }
+
+    function estimatedDomHeight() {
+        const extraRows = moreOverlapsOpen ? Math.ceil(EXTRA_OVERLAPS.length / 6) * 32 : 0;
+        const advHeight = advancedOpen ? 268 : 0;
+        return 358 + extraRows + advHeight;
+    }
+
+    function measureDomHeight() {
+        const sh = Number(container.scrollHeight || 0);
+        const oh = Number(container.offsetHeight || 0);
+        const rectH = Number(container.getBoundingClientRect?.().height || 0);
+        const measured = Math.max(sh, oh, rectH);
+        return measured > 80 ? Math.ceil(measured) : estimatedDomHeight();
+    }
+
+    let domWidget = null;
+
+    function updateNodeSize() {
+        const domH = measureDomHeight();
+        const targetH = domH + 10;
+        if (domWidget) {
+            domWidget.computeSize = () => [416, targetH];
+            domWidget.computeLayoutSize = () => ({ minHeight: targetH, maxHeight: targetH, minWidth: 416 });
+        }
+        const computed = typeof node.computeSize === "function" ? node.computeSize() : [416, targetH + 46];
+        const curW = Array.isArray(node.size) && node.size[0] ? node.size[0] : 416;
+        const nextW = Math.max(curW, computed?.[0] || 416, 416);
+        const nextH = Math.max(computed?.[1] || 0, targetH + 46);
+        node.setSize?.([nextW, nextH]);
+        node.setDirtyCanvas?.(true, true);
+    }
+
+    function scheduleResize() {
+        updateNodeSize();
+        if (typeof requestAnimationFrame === "function") {
+            requestAnimationFrame(() => updateNodeSize());
+        }
+    }
+
+    domWidget = node.addDOMWidget?.("config_studio_ui", "custom", container, {
+        serialize: false,
+        getValue() { return ""; },
+        setValue() {},
+    });
+    if (domWidget) {
+        domWidget.serialize = false;
+        if (domWidget.options) domWidget.options.serialize = false;
+    }
+
+    if (typeof ResizeObserver === "function") {
+        let lastObservedH = 0;
+        const ro = new ResizeObserver(() => {
+            const h = measureDomHeight();
+            if (Math.abs(h - lastObservedH) >= 2) {
+                lastObservedH = h;
+                updateNodeSize();
+            }
+        });
+        ro.observe(container);
+        const origOnRemoved = node.onRemoved;
+        node.onRemoved = function () {
+            try { ro.disconnect(); } catch (_) {}
+            return origOnRemoved ? origOnRemoved.apply(this, arguments) : undefined;
+        };
+    }
+
+    node._syncConfigStudio = () => {
+        managedNames.forEach(name => hideNativeConfigWidget(getWidget(name)));
+        if (EXTRA_OVERLAPS.includes(String(getWidget("continuation_frames")?.value || ""))) {
+            moreOverlapsOpen = true;
+        }
+        syncUIFromWidgets();
+        scheduleResize();
+    };
+
+    syncUIFromWidgets();
+    scheduleResize();
+}
+
+if (app?.registerExtension) {
+    app.registerExtension({
+        name: "MiniMaxH3.ConfigStudio",
+        beforeRegisterNodeDef(nodeType, nodeData) {
+            if (nodeData?.name !== "MiniMaxPrefixCacheConfig") return;
+            const onNodeCreated = nodeType.prototype.onNodeCreated;
+            nodeType.prototype.onNodeCreated = function () {
+                const res = onNodeCreated ? onNodeCreated.apply(this, arguments) : undefined;
+                setupCacheConfigWidget(this);
+                return res;
+            };
+            const onConfigure = nodeType.prototype.onConfigure;
+            nodeType.prototype.onConfigure = function () {
+                const res = onConfigure ? onConfigure.apply(this, arguments) : undefined;
+                setupCacheConfigWidget(this);
+                this._syncConfigStudio?.();
+                return res;
+            };
+        },
+        loadedGraphNode(node) {
+            if (node?.comfyClass === "MiniMaxPrefixCacheConfig" || node?.type === "MiniMaxPrefixCacheConfig") {
+                setupCacheConfigWidget(node);
+                node._syncConfigStudio?.();
+            }
+        },
+    });
+}

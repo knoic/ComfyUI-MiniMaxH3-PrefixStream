@@ -25,6 +25,7 @@ from .clip_bin_manager import (
     save_project_index,
     rebuild_project_index,
     delete_clip_asset,
+    reparent_clip_asset,
     VIDEO_EXTENSIONS,
     resolve_source_video_path,
 )
@@ -182,6 +183,21 @@ def delete_clip_api(project_name: str, clip_id: str) -> bool:
     return delete_clip_asset(project_name, clip_id)
 
 
+def reparent_clip_api(
+    project_name: str,
+    clip_id: str,
+    parent_clip_id: str = "",
+    link_type: str = "scene_cut",
+) -> bool:
+    """Attaches or detaches a standalone/scene-cut clip in storyboard order."""
+    return reparent_clip_asset(
+        project_name=project_name,
+        clip_id=clip_id,
+        new_parent_clip_id=parent_clip_id or None,
+        link_type=link_type,
+    )
+
+
 def rescan_project_api(project_name: str) -> Dict[str, Any]:
     """Forces rebuild of project index from filesystem and returns updated clip data."""
     p_name = (project_name or "Default_Project").strip()
@@ -236,6 +252,24 @@ def register_clip_bin_routes() -> None:
             if not clip_id:
                 return web.json_response({"success": False, "error": "Missing clip_id"}, status=400)
             success = await asyncio.to_thread(delete_clip_api, project, clip_id)
+            return web.json_response({"success": success})
+        except (ValueError, TypeError) as e:
+            return web.json_response({"success": False, "error": str(e)}, status=400)
+        except Exception as e:
+            logger.exception("[Clip Bin API] Request failed")
+            return web.json_response({"success": False, "error": "Storage operation failed; see server log"}, status=500)
+
+    @routes.post("/minimax/clip_bin/reparent")
+    async def handle_reparent_clip(request):
+        try:
+            body = await request.json()
+            project = body.get("project", "Default_Project")
+            clip_id = body.get("clip_id")
+            parent_clip_id = body.get("parent_clip_id", "") or ""
+            link_type = body.get("link_type", "scene_cut")
+            if not clip_id:
+                return web.json_response({"success": False, "error": "Missing clip_id"}, status=400)
+            success = await asyncio.to_thread(reparent_clip_api, project, clip_id, parent_clip_id, link_type)
             return web.json_response({"success": success})
         except (ValueError, TypeError) as e:
             return web.json_response({"success": False, "error": str(e)}, status=400)

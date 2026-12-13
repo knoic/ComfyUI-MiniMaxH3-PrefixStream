@@ -105,14 +105,19 @@ class ClipMeta:
     video_shape: List[int] = field(default_factory=lambda: [1, 16, 32, 88, 160])
     audio_shape: Optional[List[int]] = None
     parent_clip_id: Optional[str] = None
+    link_type: str = "continue"
+    parent_end_steps: Optional[int] = None
+    parent_end_frames: Optional[int] = None
     associated_video_path: Optional[str] = None
     has_video: bool = False
     video_file: Optional[str] = None
     notes: Optional[str] = None
     minimax_video_start_step: int = 0
     minimax_audio_start_tick: int = 0
+    minimax_global_origin_frame: int = 0
     minimax_prefix_frames: Optional[int] = None
     minimax_identity_refs_json: str = "[]"
+    minimax_sink_anchors_json: str = "[]"
 
 
 def get_base_bin_dir() -> str:
@@ -544,6 +549,9 @@ def save_clip_asset(
     save_video: bool = True,
     fps: float = 24.0,
     continuation_state: Optional[Dict[str, Any]] = None,
+    parent_end_steps: Optional[int] = None,
+    parent_end_frames: Optional[int] = None,
+    link_type: str = "continue",
 ) -> Tuple[ClipMeta, str, Image.Image]:
     """Packages and persists a complete MiniMax Clip Bin asset.
     
@@ -592,6 +600,7 @@ def save_clip_asset(
     raw_prefix = (continuation_state or {}).get("minimax_prefix_frames")
     prefix_frames_val = int(raw_prefix) if raw_prefix is not None else None
 
+    norm_link_type = "scene_cut" if (parent_clip_id and str(link_type or "").strip() == "scene_cut") else "continue"
     meta_obj = ClipMeta(
         clip_id=clip_id,
         project_name=project_name,
@@ -607,11 +616,16 @@ def save_clip_asset(
         video_shape=list(video_cpu.shape),
         audio_shape=list(audio_cpu.shape) if audio_cpu is not None else None,
         parent_clip_id=parent_clip_id if parent_clip_id else None,
+        link_type=norm_link_type,
+        parent_end_steps=int(parent_end_steps) if (norm_link_type != "scene_cut" and parent_clip_id and parent_end_steps and int(parent_end_steps) > 0) else None,
+        parent_end_frames=int(parent_end_frames) if (norm_link_type != "scene_cut" and parent_clip_id and parent_end_frames and int(parent_end_frames) > 0) else None,
         associated_video_path=associated_video_path,
         minimax_video_start_step=int(state_metadata["minimax_video_start_step"]),
         minimax_audio_start_tick=int(state_metadata["minimax_audio_start_tick"]),
+        minimax_global_origin_frame=int(state_metadata.get("minimax_global_origin_frame", 0)),
         minimax_prefix_frames=prefix_frames_val,
         minimax_identity_refs_json=state_metadata["minimax_identity_refs_json"],
+        minimax_sink_anchors_json=state_metadata.get("minimax_sink_anchors_json", "[]"),
     )
 
     if st_save is not None:
@@ -828,3 +842,62 @@ def delete_clip_asset(project_name: str, clip_id: str) -> bool:
         return True
 
     return False
+
+
+@project_locked
+def reparent_clip_asset(
+    project_name: str,
+    clip_id: str,
+    new_parent_clip_id: Optional[str],
+    link_type: str = "scene_cut",
+) -> bool:
+    """Safely attach or detach a clip as a scene-cut follower of another clip without cycles."""
+    p_name = (project_name or "Default_Project").strip()
+    c_id = (clip_id or "").strip()
+    new_p = (new_parent_clip_id or "").strip() or None
+    if not c_id:
+        raise ValueError("Missing clip_id")
+    if new_p == c_id:
+        raise ValueError("A clip cannot follow itself")
+
+    clip_dir = get_clip_dir(p_name, c_id)
+    idx = load_project_index(p_name)
+    clips = idx.get("clips", [])
+    by_id = {c.get("clip_id"): c for c in clips if c.get("clip_id")}
+    target_entry = by_id.get(c_id)
+    if target_entry is None:
+        return False
+
+    if new_p is not None:
+        if new_p not in by_id:
+            raise ValueError(f"Target parent clip '{new_p}' does not exist in project '{p_name}'")
+        # Guard against cycles
+        cur = new_p
+        seen = set()
+        while cur and cur not in seen and cur in by_id:
+            if cur == c_id:
+                raise ValueError("Reparenting would create a lineage cycle")
+            seen.add(cur)
+            cur = by_id[cur].get("parent_clip_id")
+
+    norm_link = "scene_cut" if (new_p and str(link_type or "").strip() == "scene_cut") else "continue"
+    target_entry["parent_clip_id"] = new_p
+    target_entry["link_type"] = norm_link
+    if norm_link == "scene_cut" or new_p is None:
+        target_entry["parent_end_steps"] = None
+        target_entry["parent_end_frames"] = None
+
+    meta_path = os.path.join(clip_dir, "meta.json")
+    if os.path.isfile(meta_path):
+        with open(meta_path, "r", encoding="utf-8") as f:
+            meta = json.load(f)
+        meta["parent_clip_id"] = new_p
+        meta["link_type"] = norm_link
+        if norm_link == "scene_cut" or new_p is None:
+            meta["parent_end_steps"] = None
+            meta["parent_end_frames"] = None
+        atomic_write_json(meta_path, meta)
+
+    idx["last_updated"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    save_project_index(p_name, idx)
+    return True

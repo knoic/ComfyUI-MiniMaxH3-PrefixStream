@@ -444,6 +444,177 @@ class TestLatentStitcher(unittest.TestCase):
         self.assertTrue(torch.all((seam > 0.0) & (seam < 1.0)))
         self.assertTrue(torch.all(seam[1:] > seam[:-1]))
 
+    def test_mid_clip_branched_lineage_decode_and_trailing_halo_guard(self):
+        temp_dir = tempfile.mkdtemp(prefix="minimax_mid_branch_")
+        old_fp = sys.modules.get("folder_paths")
+        try:
+            dummy_fp = types.ModuleType("folder_paths")
+            dummy_fp.get_output_directory = lambda: temp_dir
+            sys.modules["folder_paths"] = dummy_fp
+
+            g = torch.Generator().manual_seed(321)
+            # Parent: 37 steps = 124f, 207 audio ticks
+            v0 = torch.randn(1, 24, 37, 4, 4, generator=g)
+            a0 = torch.randn(1, 32, 2, 207, generator=g)
+            meta0, *_ = save_clip_asset(
+                project_name="MidBranchProj",
+                video_tensor=v0,
+                audio_tensor=a0,
+                images=None,
+                shot_tag="Root",
+                save_video=False,
+            )
+
+            # Branch A: full-tail continuation (22f overlap -> 37 + 30 = 67 steps = 226f)
+            v_a = torch.randn(1, 24, 37, 4, 4, generator=g)
+            v_a[:, :, :7] = v0[:, :, -7:]
+            a_a = torch.randn(1, 32, 2, 207, generator=g)
+            a_a[..., :37] = a0[..., -37:]
+            meta_a, *_ = save_clip_asset(
+                project_name="MidBranchProj",
+                video_tensor=v_a,
+                audio_tensor=a_a,
+                images=None,
+                shot_tag="BranchA_Full",
+                parent_clip_id=meta0.clip_id,
+                save_video=False,
+                continuation_state={"minimax_prefix_frames": 22},
+            )
+
+            # Branch B: mid-clip cut at 22 steps (73f, 122 audio ticks) + 30 new steps = 52 steps (175f)
+            v_b = torch.randn(1, 24, 37, 4, 4, generator=g)
+            v_b[:, :, :7] = v0[:, :, 15:22]
+            a_b = torch.randn(1, 32, 2, 207, generator=g)
+            a_b[..., :37] = a0[..., 85:122]
+            meta_b, *_ = save_clip_asset(
+                project_name="MidBranchProj",
+                video_tensor=v_b,
+                audio_tensor=a_b,
+                images=None,
+                shot_tag="BranchB_Cut",
+                parent_clip_id=meta0.clip_id,
+                parent_end_steps=22,
+                parent_end_frames=73,
+                save_video=False,
+                continuation_state={"minimax_prefix_frames": 22},
+            )
+
+            exporter = nodes.MiniMaxClipBinLineageDecodeNode()
+            # 1. Exporting Branch B truncates Root to 22 steps (73f) + 30 new steps = 52 steps (175f)
+            img_b, aud_b, total_b, _ = exporter.export_lineage(
+                video_vae=_DummyVideoVAE(),
+                lineage='{"project": "MidBranchProj", "start_clip_id": "", "end_clip_id": "' + meta_b.clip_id + '"}',
+                audio_vae=_ConvAudioVAE(samples_per_tick=8),
+                use_context_halo=True,
+            )
+            self.assertEqual(total_b, 175)
+            self.assertEqual(img_b.shape[0], 175)
+            self.assertIsNotNone(aud_b)
+
+            # Verify stitched latent matches truncated parent + Branch B body exactly
+            loaded_b = load_clip_bin_lineage_latents("MidBranchProj", meta_b.clip_id)
+            stitched_v, stitched_a, _ = stitch_latent_chain(loaded_b)
+            self.assertEqual(tuple(stitched_v.shape), (1, 24, 52, 4, 4))
+            self.assertTrue(torch.equal(stitched_v[:, :, :22], v0[:, :, :22]))
+            self.assertTrue(torch.equal(stitched_v[:, :, 22:], v_b[:, :, 7:]))
+            self.assertEqual(stitched_a.shape[-1], 122 + (207 - 37))
+
+            # 2. Exporting Branch B alone with leading context halo crops exact truncated parent (73f)
+            img_b_single, _, total_b_single, _ = exporter.export_lineage(
+                video_vae=_DummyVideoVAE(),
+                lineage='{"project": "MidBranchProj", "start_clip_id": "' + meta_b.clip_id + '", "end_clip_id": "' + meta_b.clip_id + '"}',
+                audio_vae=_ConvAudioVAE(samples_per_tick=8),
+                use_context_halo=True,
+            )
+            self.assertEqual(total_b_single, 102)
+            self.assertEqual(img_b_single.shape[0], 102)
+
+            # 3. Exporting Branch A still exports full Root + Branch A (226f)
+            img_a, _, total_a, _ = exporter.export_lineage(
+                video_vae=_DummyVideoVAE(),
+                lineage='{"project": "MidBranchProj", "start_clip_id": "", "end_clip_id": "' + meta_a.clip_id + '"}',
+                use_context_halo=True,
+            )
+            self.assertEqual(total_a, 226)
+            self.assertEqual(img_a.shape[0], 226)
+
+            # 4. Multi-scene timeline: BranchA followed by Scene2 (Shot 3 -> Shot 4 across scene_cut)
+            from pipeline.latent_stitcher import decode_clip_bin_lineage_range
+
+            v_s2_root = torch.randn(1, 24, 37, 4, 4, generator=g)
+            a_s2_root = torch.randn(1, 32, 2, 207, generator=g)
+            meta_s2_1, *_ = save_clip_asset(
+                project_name="MidBranchProj",
+                video_tensor=v_s2_root,
+                audio_tensor=a_s2_root,
+                images=None,
+                shot_tag="Scene2_Root",
+                parent_clip_id=meta_a.clip_id,
+                link_type="scene_cut",
+                save_video=False,
+            )
+            v_s2_cont = torch.randn(1, 24, 37, 4, 4, generator=g)
+            v_s2_cont[:, :, :7] = v_s2_root[:, :, -7:]
+            a_s2_cont = torch.randn(1, 32, 2, 207, generator=g)
+            a_s2_cont[..., :37] = a_s2_root[..., -37:]
+            meta_s2_2, *_ = save_clip_asset(
+                project_name="MidBranchProj",
+                video_tensor=v_s2_cont,
+                audio_tensor=a_s2_cont,
+                images=None,
+                shot_tag="Scene2_Cont",
+                parent_clip_id=meta_s2_1.clip_id,
+                link_type="continue",
+                save_video=False,
+                continuation_state={"minimax_prefix_frames": 22},
+            )
+
+            class _CountingVideoVAE(_DummyVideoVAE):
+                def __init__(self):
+                    super().__init__()
+                    self.calls = []
+
+                def decode(self, samples):
+                    self.calls.append(tuple(samples.shape))
+                    return super().decode(samples)
+
+            counting_vae = _CountingVideoVAE()
+            scene_imgs, scene_aud, scene_report = decode_clip_bin_lineage_range(
+                project_name="MidBranchProj",
+                end_clip_id=meta_s2_2.clip_id,
+                video_vae=counting_vae,
+                audio_vae=_ConvAudioVAE(samples_per_tick=8),
+                use_context_halo=True,
+            )
+            # Must decode Scene 1 and Scene 2 in separate VAE passes (never cross-scene latent stitch)
+            self.assertGreaterEqual(len(counting_vae.calls), 2)
+            self.assertTrue(all(call_shape[2] <= 67 for call_shape in counting_vae.calls))
+            self.assertEqual(scene_report["scene_count"], 2)
+            self.assertEqual(scene_report["scene_cut_count"], 1)
+            self.assertEqual(scene_report["window_count"], 4)
+            self.assertEqual(scene_imgs.shape[0], 226 + 226)
+            self.assertTrue(torch.equal(scene_imgs[:226], img_a))
+            self.assertIsNotNone(scene_aud)
+
+            # Starting sub-range inside Scene 2 must NOT invoke Scene 1 leading halo across the cut
+            counting_sub_vae = _CountingVideoVAE()
+            sub_imgs, _, sub_report = decode_clip_bin_lineage_range(
+                project_name="MidBranchProj",
+                end_clip_id=meta_s2_2.clip_id,
+                video_vae=counting_sub_vae,
+                start_clip_id=meta_s2_1.clip_id,
+                use_context_halo=True,
+            )
+            self.assertEqual(sub_report["scene_count"], 1)
+            self.assertEqual(sub_report["scene_cut_count"], 0)
+            self.assertEqual(sub_imgs.shape[0], 226)
+        finally:
+            if old_fp is None:
+                sys.modules.pop("folder_paths", None)
+            else:
+                sys.modules["folder_paths"] = old_fp
+            shutil.rmtree(temp_dir, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

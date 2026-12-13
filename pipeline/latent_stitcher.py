@@ -9,6 +9,7 @@ crossfade workarounds.
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 import logging
 import torch
+import torch.nn.functional as F
 
 try:
     from ..engine.h3_grid import (
@@ -185,6 +186,10 @@ def stitch_latent_chain(
     audio_parts: List[torch.Tensor] = []
     total_video_steps = 0
     total_audio_ticks = 0
+    prev_raw_v_steps = 0
+    prev_overlap_v_steps = 0
+    prev_raw_a_ticks = 0
+    prev_overlap_a_ticks = 0
     window_summaries: List[Dict[str, int]] = []
     ref_v_shape = None
     ref_a_shape = None
@@ -193,6 +198,40 @@ def stitch_latent_chain(
         v, a, meta = _extract_av_tensors(item)
         if v is None:
             raise ValueError(f"Window #{idx} is missing a 5D video latent tensor")
+
+        if idx > 0:
+            raw_parent_end = meta.get("parent_end_steps")
+            if raw_parent_end is not None and int(raw_parent_end) > 0:
+                target_end_steps = int(raw_parent_end)
+                if target_end_steps <= prev_overlap_v_steps:
+                    raise ValueError(
+                        f"Window #{idx} parent_end_steps ({target_end_steps}) must exceed "
+                        f"parent's overlap prefix ({prev_overlap_v_steps})"
+                    )
+                if target_end_steps < prev_raw_v_steps and video_parts:
+                    trim_v = prev_raw_v_steps - target_end_steps
+                    if trim_v >= int(video_parts[-1].shape[2]):
+                        raise ValueError(
+                            f"Window #{idx} parent truncation ({trim_v} steps) consumes previous kept video"
+                        )
+                    video_parts[-1] = video_parts[-1][:, :, :-trim_v]
+                    total_video_steps -= trim_v
+                    window_summaries[-1]["kept_video_steps"] = int(video_parts[-1].shape[2])
+                    window_summaries[-1]["parent_truncated_to_steps"] = target_end_steps
+                    if audio_parts and prev_raw_a_ticks > 0:
+                        raw_parent_frames = meta.get("parent_end_frames")
+                        target_end_frames = (
+                            int(raw_parent_frames)
+                            if raw_parent_frames is not None and int(raw_parent_frames) > 0
+                            else latent_steps_to_pixel_frames(target_end_steps)
+                        )
+                        target_a_ticks = int(round(target_end_frames * AUDIO_HZ / FPS))
+                        keep_prev_a = max(1, target_a_ticks - prev_overlap_a_ticks)
+                        if keep_prev_a < int(audio_parts[-1].shape[-1]):
+                            trim_a = int(audio_parts[-1].shape[-1]) - keep_prev_a
+                            audio_parts[-1] = audio_parts[-1][..., :keep_prev_a]
+                            total_audio_ticks -= trim_a
+                            window_summaries[-1]["kept_audio_ticks"] = keep_prev_a
 
         if ref_v_shape is None:
             ref_v_shape = (v.shape[0], v.shape[1], v.shape[3], v.shape[4])
@@ -242,6 +281,7 @@ def stitch_latent_chain(
         total_video_steps += kept_v_steps
 
         kept_a_ticks = 0
+        audio_overlap_ticks = 0
         if a is not None:
             if ref_a_shape is None:
                 ref_a_shape = (a.shape[0], a.shape[1], a.shape[2])
@@ -302,6 +342,10 @@ def stitch_latent_chain(
             "kept_video_steps": kept_v_steps,
             "kept_audio_ticks": kept_a_ticks,
         })
+        prev_raw_v_steps = int(v.shape[2])
+        prev_overlap_v_steps = overlap_steps
+        prev_raw_a_ticks = int(a.shape[-1]) if a is not None else 0
+        prev_overlap_a_ticks = audio_overlap_ticks if a is not None else 0
 
     combined_video = torch.cat(video_parts, dim=2)
     combined_audio = torch.cat(audio_parts, dim=-1) if audio_parts else None
@@ -373,24 +417,32 @@ def load_clip_bin_lineage_latents(
     loaded: List[Dict[str, Any]] = []
     for cid in chain_ids:
         v, a, _, _, meta = load_clip_asset(project_name, cid)
+        meta_idx = by_id.get(cid, {})
+        link_type = str(meta.get("link_type") or meta_idx.get("link_type") or "continue").strip() or "continue"
         entry: Dict[str, Any] = {
             "samples": (v, a) if a is not None else v,
             "clip_id": cid,
+            "link_type": link_type,
             "minimax_video_start_step": int(meta.get("minimax_video_start_step", 0)),
             "minimax_audio_start_tick": int(meta.get("minimax_audio_start_tick", 0)),
         }
         if meta.get("minimax_prefix_frames") is not None:
             entry["minimax_prefix_frames"] = int(meta["minimax_prefix_frames"])
+        if meta.get("parent_end_steps") is not None:
+            entry["parent_end_steps"] = int(meta["parent_end_steps"])
+        if meta.get("parent_end_frames") is not None:
+            entry["parent_end_frames"] = int(meta["parent_end_frames"])
         loaded.append(entry)
     return loaded
 
 
-def decode_clip_bin_lineage_range(
-    project_name: str,
-    end_clip_id: str,
+def _decode_contiguous_scene_slice(
+    scene_chain: List[Dict[str, Any]],
+    scene_start_idx: int,
+    allow_trailing_halo: bool,
+    resolved_project: str,
     video_vae: Any,
     audio_vae: Optional[Any] = None,
-    start_clip_id: str = "",
     use_context_halo: bool = True,
     fallback_overlap_frames: int = 0,
     audio_latent_crossfade_ticks: int = DEFAULT_AUDIO_LATENT_CROSSFADE_TICKS,
@@ -398,58 +450,18 @@ def decode_clip_bin_lineage_range(
     audio_chunk_halo_ticks: int = DEFAULT_AUDIO_CHUNK_HALO_TICKS,
     global_audio_normalize: bool = True,
 ) -> Tuple[torch.Tensor, Optional[Dict[str, Any]], Dict[str, Any]]:
-    """Stitches and continuously decodes a full lineage, sub-range, or single clip.
-
-    When use_context_halo is True:
-    - Sub-range / single continuation clips keep their leading overlap prefix during
-      VAE decode and crop it afterwards so opening frames keep full temporal context.
-    - If a child clip exists after end_clip_id in the project, borrows up to 5 video
-      latent steps (1 H3 5-token cycle) and 32 audio ticks as a trailing Halo during
-      decode and crops them afterwards to eliminate tail padding / BigVGAN boundary artifacts.
-    """
-    full_chain = load_clip_bin_lineage_latents(project_name, end_clip_id)
-    if not full_chain:
-        raise ValueError(f"Empty lineage for clip '{end_clip_id}'")
-
-    resolved_project = (project_name or "").strip()
-    if not resolved_project or end_clip_id not in {
-        c["clip_id"] for c in load_project_index(resolved_project).get("clips", [])
-    }:
-        for cand_proj in list_projects():
-            cand_ids = {c["clip_id"] for c in load_project_index(cand_proj).get("clips", [])}
-            if end_clip_id in cand_ids:
-                resolved_project = cand_proj
-                break
-
-    start_id = (start_clip_id or "").strip()
-    start_idx = 0
-    if start_id:
-        matches = [i for i, item in enumerate(full_chain) if item.get("clip_id") == start_id]
-        if matches:
-            start_idx = matches[0]
-        else:
-            logger.warning(
-                "[Lineage Decode] start_clip_id '%s' is not an ancestor of '%s'; falling back to full lineage from root.",
-                start_id, end_clip_id,
-            )
-
-    # When use_context_halo is True and we start mid-chain, bring along the FULL previous clip
-    # (and walk further back if needed for phase-0 alignment) so both Video VAE and Audio VAE
-    # (including global audio normalization and noncausal decoders) see full preceding context.
-    effective_start_idx = start_idx
+    """Decode one contiguous same-scene chain `[scene_start_idx:]` with optional leading & trailing Halo."""
+    effective_start_idx = scene_start_idx
     if use_context_halo and effective_start_idx > 0:
         effective_start_idx -= 1
-    while effective_start_idx > 0 and int(full_chain[effective_start_idx].get("minimax_video_start_step", 0)) % 5 != 0:
+    while effective_start_idx > 0 and int(scene_chain[effective_start_idx].get("minimax_video_start_step", 0)) % 5 != 0:
         effective_start_idx -= 1
 
-    target_chain = full_chain[effective_start_idx:]
+    target_chain = scene_chain[effective_start_idx:]
 
     effective_fallback = int(fallback_overlap_frames)
     if effective_fallback <= 0:
-        # Backward compatibility for mixed legacy + new lineages (e.g. older Safe Native clips
-        # with minimax_prefix_frames=None followed by newer clips that record it): borrow the
-        # latest explicit overlap from the same lineage as a last-resort fallback if L1 auto-detect fails.
-        for item in reversed(full_chain):
+        for item in reversed(scene_chain):
             pf = item.get("minimax_prefix_frames")
             if pf is not None and int(pf) > 0:
                 effective_fallback = int(pf)
@@ -458,9 +470,12 @@ def decode_clip_bin_lineage_range(
     lead_crop_frames = 0
     lead_crop_audio_ticks = 0
     if effective_start_idx > 0:
-        prev_v, _, _ = _extract_av_tensors(full_chain[effective_start_idx - 1])
+        prev_v, _, _ = _extract_av_tensors(scene_chain[effective_start_idx - 1])
         first_v, _, first_meta = _extract_av_tensors(target_chain[0])
         if prev_v is not None and first_v is not None:
+            raw_p_end = first_meta.get("parent_end_steps")
+            if raw_p_end is not None and 0 < int(raw_p_end) < int(prev_v.shape[2]):
+                prev_v = prev_v[:, :, :int(raw_p_end)]
             ov_steps, ov_frames, _ = _resolve_overlap_steps(
                 first_meta,
                 default_overlap_frames=effective_fallback,
@@ -481,15 +496,12 @@ def decode_clip_bin_lineage_range(
         audio_latent_crossfade_ticks=int(audio_latent_crossfade_ticks),
     )
 
-    # Crop all preceding context clips that were prepended before start_idx
-    if effective_start_idx < start_idx:
-        walked_count = start_idx - effective_start_idx
+    if effective_start_idx < scene_start_idx:
+        walked_count = scene_start_idx - effective_start_idx
         extra_steps = sum(w["kept_video_steps"] for w in summary["windows"][:walked_count])
         extra_a_ticks = sum(w["kept_audio_ticks"] for w in summary["windows"][:walked_count])
-        # First window starts on phase 0; total frames covered by the first extra_steps steps
         extra_frames = latent_steps_to_pixel_frames(extra_steps)
         if lead_crop_frames > 0:
-            # lead_crop_frames was already part of target_chain[0]; total frames of walked clips is extra_frames
             lead_crop_frames = extra_frames
             lead_crop_audio_ticks = extra_a_ticks
         else:
@@ -499,22 +511,32 @@ def decode_clip_bin_lineage_range(
     target_total_video_frames = int(summary["total_video_frames"])
     target_total_audio_ticks = int(summary["total_audio_ticks"])
 
+    scene_end_clip_id = scene_chain[-1].get("clip_id", "")
     tail_halo_v_steps = 0
     tail_halo_a_ticks = 0
-    if use_context_halo and resolved_project:
+    if use_context_halo and allow_trailing_halo and resolved_project and scene_end_clip_id:
         idx_data = load_project_index(resolved_project)
+        end_clip_v, _, _ = _extract_av_tensors(scene_chain[-1])
+        end_clip_raw_steps = int(end_clip_v.shape[2]) if end_clip_v is not None else 0
         children = [
             c for c in idx_data.get("clips", [])
-            if c.get("parent_clip_id") == end_clip_id
+            if c.get("parent_clip_id") == scene_end_clip_id
+            and str(c.get("link_type") or "continue") != "scene_cut"
+            and (
+                c.get("parent_end_steps") is None
+                or int(c.get("parent_end_steps") or 0) >= end_clip_raw_steps
+            )
         ]
         if children:
-            # Prefer highest-rated, then newest child as trailing Halo (avoid borrowing from 1-star rejects)
             children.sort(
                 key=lambda c: (int(c.get("rating", 3)), str(c.get("created_at") or c.get("clip_id", ""))),
                 reverse=True,
             )
             try:
                 child_v, child_a, _, _, child_meta = load_clip_asset(resolved_project, children[0]["clip_id"])
+                child_parent_end = child_meta.get("parent_end_steps")
+                if child_parent_end is not None and int(child_parent_end) < end_clip_raw_steps:
+                    raise ValueError("Skipping mid-clip branched child as trailing Halo")
                 child_start = int(child_meta.get("minimax_video_start_step", 0))
                 child_ov_steps, child_ov_frames, _ = _resolve_overlap_steps(
                     child_meta,
@@ -564,7 +586,6 @@ def decode_clip_bin_lineage_range(
             a_start = int(round(lead_crop_audio_ticks * spt))
             a_keep = int(round(max(0, target_total_audio_ticks - lead_crop_audio_ticks) * spt))
             cropped = wav[..., a_start:a_start + a_keep]
-            # Lock final audio sample count to exact video duration (prevents multi-clip 40Hz/24fps drift)
             sr = int(audio_out.get("sample_rate", 32000))
             exact_samples = int(round(int(images.shape[0]) / FPS * sr))
             if exact_samples > 0 and abs(cropped.shape[-1] - exact_samples) <= int(sr * 0.25):
@@ -574,14 +595,183 @@ def decode_clip_bin_lineage_range(
     report_info = dict(summary)
     report_info.update({
         "project_name": resolved_project,
-        "start_clip_id": target_chain[0].get("clip_id", ""),
-        "end_clip_id": end_clip_id,
+        "start_clip_id": scene_chain[scene_start_idx].get("clip_id", ""),
+        "end_clip_id": scene_end_clip_id,
+        "window_count": len(scene_chain) - scene_start_idx,
         "lead_crop_frames": lead_crop_frames,
         "tail_halo_video_steps": tail_halo_v_steps,
         "tail_halo_audio_ticks": tail_halo_a_ticks,
         "output_frames": int(images.shape[0]),
     })
     return images, audio_out, report_info
+
+
+def _hard_cut_join_scenes(
+    decoded_scenes: List[Tuple[torch.Tensor, Optional[Dict[str, Any]], Dict[str, Any]]],
+    resolved_project: str,
+    start_clip_id: str,
+    end_clip_id: str,
+) -> Tuple[torch.Tensor, Optional[Dict[str, Any]], Dict[str, Any]]:
+    """Join independently decoded scenes in pixel & waveform space on scene-cut boundaries."""
+    ref_img = decoded_scenes[0][0]
+    ref_h, ref_w = int(ref_img.shape[1]), int(ref_img.shape[2])
+    img_parts: List[torch.Tensor] = []
+    for s_img, _, _ in decoded_scenes:
+        if int(s_img.shape[1]) != ref_h or int(s_img.shape[2]) != ref_w:
+            s_nchw = s_img.permute(0, 3, 1, 2)
+            s_nchw = F.interpolate(s_nchw, size=(ref_h, ref_w), mode="bilinear", align_corners=False)
+            s_img = s_nchw.permute(0, 2, 3, 1)
+        img_parts.append(s_img.to(device=ref_img.device, dtype=ref_img.dtype))
+    combined_images = torch.cat(img_parts, dim=0)
+
+    first_audio = next((a for _, a, _ in decoded_scenes if a is not None and "waveform" in a), None)
+    combined_audio: Optional[Dict[str, Any]] = None
+    if first_audio is not None:
+        sr = int(first_audio.get("sample_rate", 32000))
+        ref_wf = first_audio["waveform"]
+        channels = int(ref_wf.shape[1]) if ref_wf.ndim == 3 else 2
+        declick = max(0, int(round(sr * 0.002)))  # 2ms anti-pop boundary micro-fade
+        wav_parts: List[torch.Tensor] = []
+        for idx_s, (s_img, s_aud, _) in enumerate(decoded_scenes):
+            target_samples = max(1, int(round(int(s_img.shape[0]) / FPS * sr)))
+            if s_aud is not None and "waveform" in s_aud:
+                w = s_aud["waveform"].to(device=ref_wf.device, dtype=torch.float32)
+                if w.ndim == 2:
+                    w = w.unsqueeze(0)
+                if int(w.shape[1]) != channels:
+                    w = w[:, :1].expand(-1, channels, -1) if int(w.shape[1]) == 1 else w[:, :channels]
+                w = fit_audio_length(w, target_samples)
+            else:
+                w = torch.zeros((1, channels, target_samples), device=ref_wf.device, dtype=torch.float32)
+
+            if declick > 1 and int(w.shape[-1]) > 2 * declick:
+                if idx_s > 0:
+                    ramp_in = torch.linspace(0.0, 1.0, declick, device=w.device, dtype=w.dtype).view(1, 1, -1)
+                    w = w.clone()
+                    w[..., :declick] = w[..., :declick] * ramp_in
+                if idx_s < len(decoded_scenes) - 1:
+                    ramp_out = torch.linspace(1.0, 0.0, declick, device=w.device, dtype=w.dtype).view(1, 1, -1)
+                    w = w.clone()
+                    w[..., -declick:] = w[..., -declick:] * ramp_out
+            wav_parts.append(w)
+
+        combined_audio = {
+            "waveform": torch.cat(wav_parts, dim=-1).to(dtype=ref_wf.dtype),
+            "sample_rate": sr,
+        }
+
+    total_windows = sum(int(rep.get("window_count", 0)) for _, _, rep in decoded_scenes)
+    first_rep = decoded_scenes[0][2]
+    last_rep = decoded_scenes[-1][2]
+    report_info = {
+        "project_name": resolved_project,
+        "start_clip_id": start_clip_id,
+        "end_clip_id": end_clip_id,
+        "window_count": total_windows,
+        "scene_count": len(decoded_scenes),
+        "scene_cut_count": len(decoded_scenes) - 1,
+        "lead_crop_frames": int(first_rep.get("lead_crop_frames", 0)),
+        "tail_halo_video_steps": int(last_rep.get("tail_halo_video_steps", 0)),
+        "tail_halo_audio_ticks": int(last_rep.get("tail_halo_audio_ticks", 0)),
+        "output_frames": int(combined_images.shape[0]),
+        "scenes": [rep for _, _, rep in decoded_scenes],
+    }
+    return combined_images, combined_audio, report_info
+
+
+def decode_clip_bin_lineage_range(
+    project_name: str,
+    end_clip_id: str,
+    video_vae: Any,
+    audio_vae: Optional[Any] = None,
+    start_clip_id: str = "",
+    use_context_halo: bool = True,
+    fallback_overlap_frames: int = 0,
+    audio_latent_crossfade_ticks: int = DEFAULT_AUDIO_LATENT_CROSSFADE_TICKS,
+    audio_chunk_core_ticks: int = DEFAULT_AUDIO_CHUNK_CORE_TICKS,
+    audio_chunk_halo_ticks: int = DEFAULT_AUDIO_CHUNK_HALO_TICKS,
+    global_audio_normalize: bool = True,
+) -> Tuple[torch.Tensor, Optional[Dict[str, Any]], Dict[str, Any]]:
+    """Stitches and continuously decodes a full lineage, sub-range, or single clip.
+
+    Same-scene clips stitch in latent space and decode continuously; `scene_cut` boundaries
+    split into independent scene chains so each scene decodes cleanly without VAE ghosting,
+    then join via clean hard cuts in pixel & waveform space.
+    """
+    full_chain = load_clip_bin_lineage_latents(project_name, end_clip_id)
+    if not full_chain:
+        raise ValueError(f"Empty lineage for clip '{end_clip_id}'")
+
+    resolved_project = (project_name or "").strip()
+    if not resolved_project or end_clip_id not in {
+        c["clip_id"] for c in load_project_index(resolved_project).get("clips", [])
+    }:
+        for cand_proj in list_projects():
+            cand_ids = {c["clip_id"] for c in load_project_index(cand_proj).get("clips", [])}
+            if end_clip_id in cand_ids:
+                resolved_project = cand_proj
+                break
+
+    start_id = (start_clip_id or "").strip()
+    start_idx = 0
+    if start_id:
+        matches = [i for i, item in enumerate(full_chain) if item.get("clip_id") == start_id]
+        if matches:
+            start_idx = matches[0]
+        else:
+            logger.warning(
+                "[Lineage Decode] start_clip_id '%s' is not an ancestor of '%s'; falling back to full lineage from root.",
+                start_id, end_clip_id,
+            )
+
+    # Partition full_chain into same-scene contiguous spans [lo, hi) split at link_type == "scene_cut"
+    scene_bounds: List[Tuple[int, int]] = []
+    cur_lo = 0
+    for idx in range(1, len(full_chain)):
+        if str(full_chain[idx].get("link_type") or "continue") == "scene_cut":
+            scene_bounds.append((cur_lo, idx))
+            cur_lo = idx
+    scene_bounds.append((cur_lo, len(full_chain)))
+
+    active_scenes: List[Tuple[List[Dict[str, Any]], int, bool]] = []
+    for s_idx, (s_lo, s_hi) in enumerate(scene_bounds):
+        if s_hi <= start_idx:
+            continue
+        local_start = max(0, start_idx - s_lo)
+        is_last_scene = (s_idx == len(scene_bounds) - 1)
+        active_scenes.append((full_chain[s_lo:s_hi], local_start, is_last_scene))
+
+    decoded_scenes: List[Tuple[torch.Tensor, Optional[Dict[str, Any]], Dict[str, Any]]] = []
+    for scene_chain, local_start, allow_tail in active_scenes:
+        decoded_scenes.append(
+            _decode_contiguous_scene_slice(
+                scene_chain=scene_chain,
+                scene_start_idx=local_start,
+                allow_trailing_halo=allow_tail,
+                resolved_project=resolved_project,
+                video_vae=video_vae,
+                audio_vae=audio_vae,
+                use_context_halo=use_context_halo,
+                fallback_overlap_frames=fallback_overlap_frames,
+                audio_latent_crossfade_ticks=audio_latent_crossfade_ticks,
+                audio_chunk_core_ticks=audio_chunk_core_ticks,
+                audio_chunk_halo_ticks=audio_chunk_halo_ticks,
+                global_audio_normalize=global_audio_normalize,
+            )
+        )
+
+    if len(decoded_scenes) == 1:
+        img, aud, rep = decoded_scenes[0]
+        rep.setdefault("scene_count", 1)
+        rep.setdefault("scene_cut_count", 0)
+        return img, aud, rep
+
+    return _hard_cut_join_scenes(
+        decoded_scenes,
+        resolved_project=resolved_project,
+        start_clip_id=full_chain[start_idx].get("clip_id", ""),
+        end_clip_id=end_clip_id,
+    )
 
 
 def decode_video_continuous(video_vae: Any, video_latent: torch.Tensor) -> torch.Tensor:

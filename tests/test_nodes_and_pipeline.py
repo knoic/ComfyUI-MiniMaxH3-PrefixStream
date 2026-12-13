@@ -34,6 +34,12 @@ class TestNodesAndPipeline(unittest.TestCase):
             "Native Masked AV (Recommended)",
             "Safe Native (Fallback)",
         ])
+        anchor_choices = cfg_node.INPUT_TYPES()["optional"]["anchor_sink_mode"][0]
+        self.assertEqual(anchor_choices, [
+            "Off (Default)",
+            "Origin 1f (Global RoPE)",
+            "Fixed Shot Keystone (固定机位防劣化)",
+        ])
         self.assertIn("22", frame_choices)
         self.assertEqual(frame_choices[0], "39")
         self.assertEqual(sorted(int(f) for f in frame_choices), list(range(5, 193, 17)))
@@ -229,20 +235,50 @@ class TestNodesAndPipeline(unittest.TestCase):
                         self.assertEqual((l[3], l[4]), (nid, slot), f"Link {lid} target mismatch!")
 
     def test_locales_node_defs_cover_all_nodes(self):
-        import json
+        import json, re
         expected_keys = set(nodes.NODE_CLASS_MAPPINGS.keys())
+        cjk_re = re.compile(r"[\u4e00-\u9fff]")
+
+        for node_key, display_name in nodes.NODE_DISPLAY_NAME_MAPPINGS.items():
+            self.assertFalse(cjk_re.search(display_name), f"NODE_DISPLAY_NAME_MAPPINGS[{node_key}] contains CJK: {display_name}")
+
+        locale_data = {}
         for lang in ("zh", "en"):
             locale_path = os.path.join(_repo_dir, "locales", lang, "nodeDefs.json")
             self.assertTrue(os.path.exists(locale_path), f"Missing locale file: {locale_path}")
             with open(locale_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
             self.assertIsInstance(data, dict)
+            locale_data[lang] = data
             missing = expected_keys - set(data.keys())
             self.assertEqual(missing, set(), f"locales/{lang}/nodeDefs.json missing nodes: {missing}")
+
+            if lang == "en":
+                self.assertFalse(
+                    cjk_re.search(json.dumps(data, ensure_ascii=False)),
+                    "locales/en/nodeDefs.json must not contain CJK characters",
+                )
+
             for node_key in expected_keys:
                 entry = data[node_key]
                 self.assertTrue(entry.get("display_name"), f"locales/{lang} missing display_name for {node_key}")
                 self.assertTrue(entry.get("description"), f"locales/{lang} missing description for {node_key}")
+                cls = nodes.NODE_CLASS_MAPPINGS[node_key]
+                spec = cls.INPUT_TYPES()
+                expected_inputs = (set(spec.get("required", {})) | set(spec.get("optional", {}))) - {"video_latent"}
+                inputs_dict = entry.get("inputs", {})
+                for inp_key in expected_inputs:
+                    inp_entry = inputs_dict.get(inp_key, {})
+                    self.assertTrue(inp_entry.get("name"), f"locales/{lang} {node_key}.inputs.{inp_key} missing name")
+                    self.assertTrue(inp_entry.get("tooltip"), f"locales/{lang} {node_key}.inputs.{inp_key} missing tooltip")
+                rnames = getattr(cls, "RETURN_NAMES", getattr(cls, "RETURN_TYPES", ()))
+                outputs_dict = entry.get("outputs", {})
+                for out_idx in range(len(rnames)):
+                    out_entry = outputs_dict.get(str(out_idx), {})
+                    self.assertTrue(out_entry.get("name"), f"locales/{lang} {node_key}.outputs.{out_idx} missing name")
+                    self.assertTrue(out_entry.get("tooltip"), f"locales/{lang} {node_key}.outputs.{out_idx} missing tooltip")
+
+        self.assertEqual(set(locale_data["zh"].keys()), set(locale_data["en"].keys()))
 
 
 if __name__ == "__main__":

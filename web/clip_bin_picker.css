@@ -709,6 +709,7 @@
     inset: 0;
     opacity: 0;
     transition: opacity 0.18s ease;
+    z-index: 2;
 }
 
 .minimax-clip-thumb-placeholder {
@@ -731,6 +732,7 @@
     color: #7dd3fc;
     font-size: 11px;
     font-weight: 700;
+    z-index: 5;
 }
 
 .minimax-clip-play-overlay {
@@ -748,6 +750,7 @@
     cursor: pointer;
     opacity: 0;
     transition: opacity 0.15s ease;
+    z-index: 5;
 }
 
 .minimax-clip-card:hover .minimax-clip-play-overlay {
@@ -768,6 +771,7 @@
     cursor: pointer;
     opacity: 0;
     transition: all 0.15s ease;
+    z-index: 5;
 }
 
 .minimax-clip-card:hover .minimax-clip-delete-btn {
@@ -781,7 +785,7 @@
 
 .minimax-clip-active-badge {
     position: absolute;
-    bottom: 8px;
+    bottom: 10px;
     left: 8px;
     padding: 2px 8px;
     border-radius: 6px;
@@ -789,6 +793,12 @@
     color: #ffffff;
     font-size: 11px;
     font-weight: 700;
+    z-index: 5;
+    transition: bottom 0.14s ease;
+}
+
+.minimax-clip-card.is-branch-cut .minimax-clip-active-badge {
+    bottom: 32px;
 }
 
 .minimax-clip-body {
@@ -1017,6 +1027,7 @@
 }
 
 .minimax-modal-select-btn,
+.minimax-modal-branch-btn,
 .minimax-modal-cancel-btn,
 .minimax-modal-delete-btn {
     height: 36px;
@@ -1026,6 +1037,16 @@
     font-weight: 600;
     cursor: pointer;
     border: none;
+}
+
+.minimax-modal-branch-btn {
+    background: #1e3a8a;
+    border: 1px solid #3b82f6;
+    color: #ffffff;
+}
+
+.minimax-modal-branch-btn:hover {
+    background: #2563eb;
 }
 
 .minimax-modal-select-btn {
@@ -1064,4 +1085,272 @@
     color: #7dd3fc;
     white-space: nowrap;
     padding-top: 4px;
+}
+
+/* === 7. Zero-Manual Mid-Clip Continue-From Scrub Card === */
+.minimax-branch-cut-card {
+    background: #12141a;
+    border: 1px solid #2e3340;
+    border-radius: 10px;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.minimax-branch-cut-card.is-cut {
+    border-color: #3b82f6;
+    background: #141926;
+}
+
+.minimax-branch-cut-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+}
+
+.minimax-branch-cut-label {
+    font-size: 12px;
+    font-weight: 700;
+    color: #cbd5e1;
+}
+
+.minimax-branch-cut-reset {
+    height: 22px;
+    padding: 0 8px;
+    border-radius: 6px;
+    background: #22252e;
+    border: 1px solid #353b4a;
+    color: #93c5fd;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.minimax-branch-cut-reset:hover {
+    background: #2c313d;
+    color: #ffffff;
+}
+
+.minimax-branch-slider {
+    width: 100%;
+    height: 6px;
+    margin: 2px 0;
+    accent-color: #3b82f6;
+    cursor: pointer;
+}
+
+.minimax-branch-cut-status {
+    font-size: 12px;
+    font-weight: 600;
+    color: #94a3b8;
+    line-height: 1.35;
+}
+
+.minimax-branch-cut-card.is-cut .minimax-branch-cut-status {
+    color: #93c5fd;
+}
+
+/* === 8. Deck Card Mid-Clip Scrub Preview & Trim Overlay === */
+.minimax-clip-scrub-video {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    pointer-events: none;
+    z-index: 1;
+}
+
+.minimax-deck-cut-overlay {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 28px;
+    pointer-events: none;
+    z-index: 4;
+}
+
+.minimax-deck-cut-track {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 6px;
+    background: rgba(15, 23, 42, 0.88);
+}
+
+.minimax-deck-cut-fill {
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    background: #3b82f6;
+}
+
+.minimax-deck-cut-tick {
+    position: absolute;
+    bottom: 0;
+    width: 3px;
+    height: 9px;
+    margin-left: -1.5px;
+    background: #fbbf24;
+}
+
+.minimax-deck-cut-pill {
+    position: absolute;
+    bottom: 9px;
+    transform: translateX(-50%);
+    padding: 1px 6px;
+    border-radius: 5px;
+    background: #1e3a8a;
+    border: 1px solid #60a5fa;
+    color: #ffffff;
+    font-size: 10px;
+    font-weight: 700;
+    white-space: nowrap;
+}
+
+.minimax-clip-lineage-cut {
+    display: inline-block;
+    margin-left: 5px;
+    padding: 0 5px;
+    border-radius: 4px;
+    background: #1e3a8a;
+    border: 1px solid #60a5fa;
+    color: #e0f2fe;
+    font-size: 10px;
+    font-weight: 700;
+}
+
+.minimax-clip-lineage-scenecut {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 1px 6px;
+    border-radius: 5px;
+    background: rgba(180, 83, 9, 0.25);
+    border: 1px solid rgba(245, 158, 11, 0.65);
+    color: #fcd34d;
+    font-size: 10.5px;
+    font-weight: 700;
+}
+
+.minimax-lineage-badge.scene-cut {
+    background: rgba(180, 83, 9, 0.28);
+    border-color: rgba(245, 158, 11, 0.72);
+    color: #fcd34d;
+}
+
+.minimax-modal-reparent-select {
+    width: 100%;
+    height: 30px;
+    margin-top: 4px;
+    padding: 0 8px;
+    border-radius: 6px;
+    background: #12141a;
+    border: 1px solid #353b4a;
+    color: #f1f5f9;
+    font-size: 12px;
+    outline: none;
+    cursor: pointer;
+}
+
+.minimax-modal-reparent-select:focus {
+    border-color: #f59e0b;
+}
+
+/* === 5. Virtual Next-Shot Ghost Card === */
+.minimax-clip-card.ghost-next-card {
+    border-style: dashed;
+    border-width: 1.5px;
+    background: rgba(17, 24, 39, 0.55);
+    cursor: default;
+}
+
+.minimax-clip-card.ghost-next-card:hover {
+    transform: none;
+}
+
+.minimax-clip-card.ghost-next-card.kind-continue {
+    border-color: rgba(96, 165, 250, 0.72);
+    background: rgba(30, 58, 138, 0.14);
+}
+
+.minimax-clip-card.ghost-next-card.kind-branch {
+    border-color: rgba(56, 189, 248, 0.78);
+    background: rgba(14, 116, 144, 0.16);
+}
+
+.minimax-clip-card.ghost-next-card.kind-scene_cut {
+    border-color: rgba(245, 158, 11, 0.78);
+    background: rgba(180, 83, 9, 0.16);
+}
+
+.minimax-clip-card.ghost-next-card.kind-initial {
+    border-color: rgba(16, 185, 129, 0.72);
+    background: rgba(6, 95, 70, 0.16);
+}
+
+.minimax-clip-card.ghost-next-card.kind-blocked {
+    border-color: rgba(239, 68, 68, 0.72);
+    background: rgba(127, 29, 29, 0.16);
+}
+
+.minimax-ghost-thumb {
+    position: relative;
+    width: 100%;
+    height: 118px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    background: rgba(15, 23, 42, 0.58);
+    border-bottom: 1px dashed rgba(148, 163, 184, 0.25);
+}
+
+.minimax-ghost-pill {
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    padding: 2px 7px;
+    border-radius: 5px;
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+    color: #f8fafc;
+    background: rgba(37, 99, 235, 0.85);
+}
+
+.minimax-clip-card.ghost-next-card.kind-branch .minimax-ghost-pill {
+    background: rgba(3, 105, 161, 0.9);
+}
+
+.minimax-clip-card.ghost-next-card.kind-scene_cut .minimax-ghost-pill {
+    background: rgba(146, 64, 14, 0.92);
+    color: #fde68a;
+}
+
+.minimax-clip-card.ghost-next-card.kind-initial .minimax-ghost-pill {
+    background: rgba(6, 95, 70, 0.9);
+    color: #a7f3d0;
+}
+
+.minimax-clip-card.ghost-next-card.kind-blocked .minimax-ghost-pill {
+    background: rgba(153, 27, 27, 0.9);
+    color: #fecaca;
+}
+
+.minimax-ghost-icon {
+    font-size: 24px;
+    opacity: 0.92;
+    margin-top: 12px;
+}
+
+.minimax-ghost-hint {
+    font-size: 10.5px;
+    color: #94a3b8;
 }

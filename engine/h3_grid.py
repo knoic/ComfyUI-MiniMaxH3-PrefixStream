@@ -5,7 +5,7 @@ with Safe Native keyframe fallback, without DiT KV-cache monkey-patching.
 """
 
 from dataclasses import dataclass
-from typing import Optional
+from typing import List, Optional, Tuple
 import logging
 import torch
 
@@ -49,6 +49,50 @@ def latent_steps_to_pixel_frames(latent_steps: int) -> int:
     return sum(FRAME_PER_TOKEN[k % 5] for k in range(latent_steps))
 
 
+def list_branch_cut_points(
+    total_latent_steps: int,
+    prefix_frames: int = 0,
+    start_step: int = 0,
+) -> List[Tuple[int, int, int]]:
+    """Return sorted (body_frames, end_steps, end_frames) phase-aligned cut points."""
+    total_t = int(total_latent_steps)
+    if total_t <= 2:
+        return []
+    prefix = max(0, int(prefix_frames))
+    start = int(start_step)
+    points: List[Tuple[int, int, int]] = []
+    covered = 0
+    for step_idx in range(total_t):
+        covered += FRAME_PER_TOKEN[(start + step_idx) % 5]
+        end_steps = step_idx + 1
+        is_end = end_steps == total_t
+        if (start + end_steps) % 5 == 2 or is_end:
+            body_frames = covered - prefix
+            if body_frames > 0:
+                points.append((body_frames, end_steps, covered))
+    return points
+
+
+def snap_branch_cut(
+    total_latent_steps: int,
+    requested_body_frames: int,
+    prefix_frames: int = 0,
+    start_step: int = 0,
+) -> Optional[Tuple[int, int, int]]:
+    """Snap a requested body frame count to an intermediate phase-aligned cut point.
+
+    Returns (body_frames, end_steps, end_frames) or None when full clip should be used.
+    """
+    req = int(requested_body_frames or 0)
+    if req <= 0:
+        return None
+    points = list_branch_cut_points(total_latent_steps, prefix_frames=prefix_frames, start_step=start_step)
+    if len(points) < 2 or req >= points[-1][0]:
+        return None
+    candidates = points[:-1]
+    return min(candidates, key=lambda item: (abs(item[0] - req), item[0]))
+
+
 @dataclass
 class KVCacheConfig:
     """Continuation configuration for MiniMax H3 Native Masked AV and Safe Native fallback."""
@@ -66,6 +110,8 @@ class KVCacheConfig:
     audio_feather_ticks: int = 0
     video_context_denoise: float = 0.0
     audio_continuation_mode: str = "Auto (Recommended)"
+    anchor_sink_mode: str = "Off (Default)"
+    tail_noise_aug: float = 0.0
 
     _rolling_latent_frames: Optional[int] = None
     _anchor_latent_frames: Optional[int] = None
