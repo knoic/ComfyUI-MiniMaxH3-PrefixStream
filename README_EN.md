@@ -27,11 +27,18 @@ In traditional clip-by-clip video continuation, **most visible degradation (soft
 
 ---
 
-## What's New in v2.0
+## What's New in v2.0.4
 
-- **Combined Latent Continuous Decoding**: `Clip Bin Lineage Decode` (full-chain / sub-range export) and `Context AV VAE Decode` (live single-clip decode with full previous context) eliminate most boundary blur, luminance jumps, detail drift, and audio clicks.
-- **2D Canvas Storyboard Tree Picker**: Crisp flat two-column studio UI with HiDPI 2D `<canvas>`, dt-independent iOS-style pan/zoom physics, branch selection pulse, hover lineage preview, in-place muted hover video playback, auto-appearing minimap, keyboard navigation (`← / → / ↑ / ↓ / Space / F`), and an isolated **Export-Only** button that never triggers the sampler.
-- **Streamlined `clip_context` Bus & Auto Locale (`zh` / `en`)**: Single-wire sync for active project, parent clip ID, and previous latent, plus full ComfyUI locale auto-switching across all node definitions and frontend studio UI.
+- **Anti-Degradation Anchor Sink Suite (Global RoPE + Fixed Shot Keystone + Tail Noise Aug)**:
+  - **Origin 1f (Global RoPE)**: Anchors the clean Segment-1 keyframe at true timeline origin within H3's native 15s (362-frame) RoPE span, sharply curbing skin texture decay, color drift, and subject drift across long continuations;
+  - **Fixed Shot Keystone**: Dedicated tripod/locked-camera preset featuring slot-0 locking and Late Lock Tail Capstone stabilization;
+  - **Tail Conditioning Light Noise (`tail_noise_aug`)**: Gently injects flow-matching prefix noise (recommended `0.08`) to diffuse accumulated high-frequency tail artifacts without sacrificing motion continuity.
+- **Zero-Manual 2D Canvas Storyboard Studio**:
+  - **✂️ New Scene Cut**: Arm a fresh zero-carryover scene cleanly ordered right after the active clip (automatically resumes **Auto Continue** once the new root lands); supports post-hoc timeline reparenting in the detail modal, per-scene continuous VAE decoding during full-film export, and 0-frame hard cut + 2ms audio de-click joins;
+  - **🌿 Mid-Clip Branching**: Scrub the left-rail slider or modal time marker to truncate any clip on the H3 phase grid and branch out alternate storylines while preserving the full parent clip;
+  - **⏳ Virtual Next-Shot Ghost Placeholder**: Live dashed preview node and connector in both Storyboard Tree and Card Deck views (`Continue / Branch / Scene Cut / Independent Root / Blocked`), automatically focusing the viewport onto the ghost node when switching modes.
+- **Compact Studio Config Card (`MiniMax H3 Continuation Config`)**: Pill presets (`Fixed Shot / Anchor Sink / Native Standard`), overlap frame chips, and collapsible advanced AV drawer with full ComfyUI `zh` / `en` auto-localization.
+- **Combined Latent Continuous Decoding (v2.0 Foundation)**: `Clip Bin Lineage Decode` (full-chain / sub-range export) and `Context AV VAE Decode` (live single-clip decode with full previous context) eliminate cold-start boundary blur, luminance jumps, detail drift, and audio clicks.
 
 ---
 
@@ -53,10 +60,10 @@ Clip Bin Tree Picker (2D Storyboard: project / branch / export range)
 
 | Node | Category | Purpose |
 | :--- | :--- | :--- |
-| **`MiniMax H3 Continuation Config`** | `MiniMaxH3/PrefixStream` | Select `Native Masked AV` (recommended) or `Safe Native` and choose H3 grid overlap (`5 / 22 / 39 / ... / 192` frames). |
+| **`MiniMax H3 Continuation Config`** | `MiniMaxH3/PrefixStream` | Visual Studio card: one-click `Fixed Shot / Anchor Sink / Native Standard` presets, `5~192f` overlap chips, `tail_noise_aug`, and AV continuation settings. |
 | **`MiniMax H3 Continuation Applier`** | `MiniMaxH3/PrefixStream` | Injects clean previous AV prefix, builds native video/audio `noise_mask`, and preserves identity references & temporal state. |
 | **`MiniMax H3 Context AV VAE Decode`** | `MiniMaxH3/PrefixStream` | Live single-clip AV decoder that merges the full previous clip latent before decoding and crops out the new clip body. |
-| **`MiniMax H3 Clip Bin Tree Picker`** | `MiniMaxH3/ClipBin` | 2D Canvas storyboard tree / card-deck selector outputting `latent`, `lineage`, and `clip_context`, with built-in **Export-Only**. |
+| **`MiniMax H3 Clip Bin Tree Picker`** | `MiniMaxH3/ClipBin` | 2D Canvas storyboard tree / card-deck studio with mid-clip branching, scene cuts, virtual next-shot ghost preview, and **Export-Only**. |
 | **`MiniMax H3 Clip Bin Saver (PrefixStream)`** | `MiniMaxH3/ClipBin` | Minimal 5-port archiver that syncs project & parent lineage via `clip_context` and stores latents, tail frames, and MP4s. |
 | **`MiniMax H3 Clip Bin Lineage Decode`** | `MiniMaxH3/ClipBin` | One-click seamless exporter for full lineages, custom sub-ranges, or single clips (with automatic leading/trailing context Halo). |
 | **`MiniMax Video Chunk Slicer` / `Patch Reassembler`** | `MiniMaxH3/VideoEdit` | Zero-VRAM long-video chunk slicing and seamless timeline patch reassembly. |
@@ -86,7 +93,7 @@ pip install -r requirements.txt
 Restart ComfyUI to load the nodes. Run local verification tests:
 
 ```bash
-python -m unittest tests/test_latent_stitcher.py tests/test_nodes_and_pipeline.py tests/test_clip_bin.py tests/test_clip_bin_api.py -v
+python -m unittest tests/test_anchor_sink.py tests/test_h3_grid.py tests/test_latent_stitcher.py tests/test_nodes_and_pipeline.py tests/test_clip_bin.py tests/test_clip_bin_api.py tests/test_regressions.py -v
 node tests/test_clip_bin_frontend.cjs
 ```
 

@@ -27,11 +27,18 @@
 
 ---
 
-## 核心亮点（v2.0）
+## 核心亮点（v2.0.4 新增）
 
-- **组合 Latent 连续解码（消除大部分劣化）**：通过 `Clip Bin Lineage Decode`（整链/区间组合解码）与 `Context AV VAE Decode`（单段自带完整上文合并解码），显著消除边界模糊、亮度跳变、细节漂移与音频爆音。
-- **2D Canvas 故事板工作台**：`Clip Bin Tree Picker` 采用高对比扁平双栏界面 + HiDPI 2D 画布，支持 iOS 级惯性拖拽与磁吸缩放、选中支线脉冲确认、悬停支线预演、原地静音视频预览、大图自动小地图、键盘导航（`← / → / ↑ / ↓ / Space / F`）以及 **「🎬 仅导出」**（独立提交导出子图，绝不触发采样器）。
-- **极简总线接线 & 中英文自动跟随**：`clip_context` 单线总线自动同步项目名、父镜头 ID 与上一段 Latent；节点与前端工作台全面支持跟随 ComfyUI 语言设置自动切换中文 / English。
+- **首段防劣化体系（Anchor Sink + 全局 RoPE + 固定机位锁定）**：
+  - **运镜锚点 1f (`Origin 1f (Global RoPE)`)**：保留第 1 段干净首帧锚点并在 15s 原生 RoPE 跨度内映射全局坐标，大幅遏制多段续写时的皮肤质感劣化、色彩漂移与主体走形；
+  - **固定机位首帧锁定 (`Fixed Shot Keystone`)**：专为固定机位场景设计，结合 Late Lock Tail Capstone 收尾校平；
+  - **尾巴条件轻加噪 (`tail_noise_aug`)**：沿流匹配轨迹温和加入微量前缀扰动（推荐 `0.08`），减轻尾部斑纹累积并保持结尾动作粘性。
+- **零说明书 2D Canvas 故事板工作台**：
+  - **✂️ 切镜新场景（Scene Cut）**：点击即在前镜之后零画面继承开拍新场景，拍完自动切回「⚡ 自动续写」；详情弹窗支持事后调整前后串联顺序，一键导出全片时按 `scene_cut` 自动分场景连续 VAE 解码并执行 0 帧硬切 + 2ms 音频微淡入拼接；
+  - **🌿 中段截断分叉（Mid-Clip Branching）**：拖拽左栏滑块或弹窗指定时间点，按 H3 周期网格在任意位置截断旧片并分叉出新支线（导出自动按分支切点精准截断上一段）；
+  - **⏳ 即将生成虚拟占位**：关系树与卡片流同步显示虚线占位卡与连线（`续写 / 分叉 / 切镜 / 新片头 / 拦截` 五态），切换模式自动平滑居中聚焦。
+- **可视化 Studio 续写配置面板**：`MiniMax H3 续写配置` 重构为「场景预设胶囊 + 帧数筹码 + 折叠音画抽屉」紧凑卡片；全面支持 **简体中文 / English** 跟随 ComfyUI 自动切换。
+- **组合 Latent 连续解码（v2.0 基石）**：通过 `Clip Bin Lineage Decode`（整链/区间组合解码）与 `Context AV VAE Decode`（单段自带完整上文合并解码），消除冷启动边界模糊、亮度跳变、细节漂移与音频爆音。
 
 ---
 
@@ -53,10 +60,10 @@ Clip Bin Tree Picker (2D 故事板：选项目 / 选分支 / 设导出起点)
 
 | 节点 | 分类 | 用途 |
 | :--- | :--- | :--- |
-| **`MiniMax H3 Continuation Config`** | `MiniMaxH3/PrefixStream` | 选择 `Native Masked AV`（推荐）或 `Safe Native`，设置 `5 / 22 / 39 / ... / 192` 帧续写上下文与音频接续模式。 |
+| **`MiniMax H3 Continuation Config`** | `MiniMaxH3/PrefixStream` | 可视化 Studio 卡片：一键切换「固定机位 / 运镜锚点 / 原生标准」，配置 `5~192f` 重叠上下文、尾巴轻加噪与音画接续模式。 |
 | **`MiniMax H3 Continuation Applier`** | `MiniMaxH3/PrefixStream` | 写入上一段干净音视频前缀并生成原生双流 `noise_mask`，同时保留人物参考图与时序状态。 |
 | **`MiniMax H3 Context AV VAE Decode`** | `MiniMaxH3/PrefixStream` | 实时采样单段解码：自动合并完整上一段 Latent 连续解码并裁切出本段新增音画。 |
-| **`MiniMax H3 Clip Bin Tree Picker`** | `MiniMaxH3/ClipBin` | 2D Canvas 故事板树谱 / 卡片流选择器，输出 `latent`、`lineage` 与 `clip_context` 总线，内置「🎬 仅导出」。 |
+| **`MiniMax H3 Clip Bin Tree Picker`** | `MiniMaxH3/ClipBin` | 2D Canvas 故事板树谱 / 卡片流工作台：支持中段分叉、切镜新场景、即将生成虚拟占位预览与「🎬 仅导出」。 |
 | **`MiniMax H3 Clip Bin Saver (PrefixStream)`** | `MiniMaxH3/ClipBin` | 极简 5 端口归档节点，接上 `clip_context` 自动同步项目与血缘，保存 Latent、高清尾帧与 MP4。 |
 | **`MiniMax H3 Clip Bin Lineage Decode`** | `MiniMaxH3/ClipBin` | 一键无缝导出整条故事线、自定义区间或单段（自动携带前后上下文 Halo）。 |
 | **`MiniMax Video Chunk Slicer` / `Patch Reassembler`** | `MiniMaxH3/VideoEdit` | 长视频零显存流式切片与生成片段无缝回填缝合。 |
@@ -86,7 +93,7 @@ pip install -r requirements.txt
 重启 ComfyUI 后即可使用。本地运行单元测试：
 
 ```bash
-python -m unittest tests/test_latent_stitcher.py tests/test_nodes_and_pipeline.py tests/test_clip_bin.py tests/test_clip_bin_api.py -v
+python -m unittest tests/test_anchor_sink.py tests/test_h3_grid.py tests/test_latent_stitcher.py tests/test_nodes_and_pipeline.py tests/test_clip_bin.py tests/test_clip_bin_api.py tests/test_regressions.py -v
 node tests/test_clip_bin_frontend.cjs
 ```
 
