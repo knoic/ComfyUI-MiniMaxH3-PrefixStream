@@ -33,6 +33,7 @@ FPS = 24.0
 AUDIO_HZ = 40.0
 DEFAULT_AUDIO_CHUNK_CORE_TICKS = 256   # 6.4s at 40 Hz (matches tela audio_vae.cpp)
 DEFAULT_AUDIO_CHUNK_HALO_TICKS = 32    # 0.8s overlap-discard halo on each side
+DEFAULT_AUDIO_LATENT_CROSSFADE_TICKS = 4  # 0.1s adaptive cosine seam blend when overlap audio differs
 
 
 def _extract_av_tensors(latent: Any) -> Tuple[Optional[torch.Tensor], Optional[torch.Tensor], Dict[str, Any]]:
@@ -121,6 +122,23 @@ def _resolve_overlap_steps(
     auto_detect: bool = True,
 ) -> Tuple[int, int, Optional[float]]:
     """Returns (overlap_video_steps, overlap_pixel_frames, detected_l1) for a continuation window."""
+    # 1. Explicit positive metadata wins when phase-aligned (Safe Native / soft-mask / shot cuts
+    #    regenerate the prefix latent, which routinely exceeds L1 auto-detection thresholds).
+    raw_prefix = clip_meta.get("minimax_prefix_frames")
+    if raw_prefix is not None:
+        overlap_frames = int(raw_prefix)
+        if overlap_frames > 0:
+            overlap_steps = pixel_frames_to_latent_steps(overlap_frames)
+            if overlap_steps >= video_t:
+                raise ValueError(
+                    f"Overlap ({overlap_steps} latent steps / {overlap_frames} frames) consumes "
+                    f"the entire continuation window ({video_t} latent steps)"
+                )
+            if prev_total_steps <= 0 or ((curr_start_step + overlap_steps) % 5 == (prev_total_steps % 5)):
+                actual_frames = latent_steps_to_pixel_frames(overlap_steps)
+                return overlap_steps, actual_frames, None
+
+    # 2. Legacy / metadata-free fallback: auto-detect exact overlap from latent similarity.
     if auto_detect and prev_video is not None and curr_video is not None:
         detected = detect_latent_overlap_steps(
             prev_video, curr_video, prev_total_steps=prev_total_steps, curr_start_step=curr_start_step
@@ -129,8 +147,9 @@ def _resolve_overlap_steps(
             k, l1 = detected
             return k, latent_steps_to_pixel_frames(k), l1
 
-    if "minimax_prefix_frames" in clip_meta and clip_meta["minimax_prefix_frames"] is not None:
-        overlap_frames = int(clip_meta["minimax_prefix_frames"])
+    # 3. Final fallback: explicit metadata (even if phase-mismatched so caller raises clearly) or default.
+    if raw_prefix is not None:
+        overlap_frames = int(raw_prefix)
     else:
         overlap_frames = int(default_overlap_frames)
 
@@ -149,7 +168,7 @@ def _resolve_overlap_steps(
 def stitch_latent_chain(
     latents: Sequence[Dict[str, Any]],
     default_overlap_frames: int = 0,
-    audio_latent_crossfade_ticks: int = 0,
+    audio_latent_crossfade_ticks: int = DEFAULT_AUDIO_LATENT_CROSSFADE_TICKS,
 ) -> Tuple[torch.Tensor, Optional[torch.Tensor], Dict[str, Any]]:
     """Concatenates multiple chained MiniMax H3 AV windows in latent space.
 
@@ -254,15 +273,19 @@ def stitch_latent_chain(
                     curr_head = a[..., audio_overlap_ticks - xfade:audio_overlap_ticks].to(
                         device=prev_a.device, dtype=torch.float32
                     )
-                    alpha = torch.linspace(
-                        1.0 / (xfade + 1),
-                        xfade / (xfade + 1),
-                        xfade,
-                        device=prev_a.device,
-                        dtype=torch.float32,
-                    ).view(1, 1, 1, xfade)
-                    blended = (prev_tail * (1.0 - alpha) + curr_head * alpha).to(prev_a.dtype)
-                    audio_parts[-1] = torch.cat([prev_a[..., :-xfade], blended], dim=-1)
+                    # Only blend when overlap latents diverge (Safe Native, Native Audio Guide,
+                    # feathered Masked Prefix); hard-frozen identical overlaps stay bit-exact.
+                    if float((prev_tail - curr_head).abs().max().item()) > 1e-5:
+                        t = torch.linspace(
+                            1.0 / (xfade + 1),
+                            xfade / (xfade + 1),
+                            xfade,
+                            device=prev_a.device,
+                            dtype=torch.float32,
+                        )
+                        alpha = (0.5 - 0.5 * torch.cos(torch.pi * t)).view(1, 1, 1, xfade)
+                        blended = (prev_tail * (1.0 - alpha) + curr_head * alpha).to(prev_a.dtype)
+                        audio_parts[-1] = torch.cat([prev_a[..., :-xfade], blended], dim=-1)
 
                 a_slice = a[..., audio_overlap_ticks:]
 
@@ -370,7 +393,7 @@ def decode_clip_bin_lineage_range(
     start_clip_id: str = "",
     use_context_halo: bool = True,
     fallback_overlap_frames: int = 0,
-    audio_latent_crossfade_ticks: int = 0,
+    audio_latent_crossfade_ticks: int = DEFAULT_AUDIO_LATENT_CROSSFADE_TICKS,
     audio_chunk_core_ticks: int = DEFAULT_AUDIO_CHUNK_CORE_TICKS,
     audio_chunk_halo_ticks: int = DEFAULT_AUDIO_CHUNK_HALO_TICKS,
     global_audio_normalize: bool = True,
@@ -421,6 +444,17 @@ def decode_clip_bin_lineage_range(
 
     target_chain = full_chain[effective_start_idx:]
 
+    effective_fallback = int(fallback_overlap_frames)
+    if effective_fallback <= 0:
+        # Backward compatibility for mixed legacy + new lineages (e.g. older Safe Native clips
+        # with minimax_prefix_frames=None followed by newer clips that record it): borrow the
+        # latest explicit overlap from the same lineage as a last-resort fallback if L1 auto-detect fails.
+        for item in reversed(full_chain):
+            pf = item.get("minimax_prefix_frames")
+            if pf is not None and int(pf) > 0:
+                effective_fallback = int(pf)
+                break
+
     lead_crop_frames = 0
     lead_crop_audio_ticks = 0
     if effective_start_idx > 0:
@@ -429,7 +463,7 @@ def decode_clip_bin_lineage_range(
         if prev_v is not None and first_v is not None:
             ov_steps, ov_frames, _ = _resolve_overlap_steps(
                 first_meta,
-                default_overlap_frames=fallback_overlap_frames,
+                default_overlap_frames=effective_fallback,
                 video_t=int(first_v.shape[2]),
                 prev_video=prev_v,
                 curr_video=first_v,
@@ -443,7 +477,7 @@ def decode_clip_bin_lineage_range(
 
     combined_v, combined_a, summary = stitch_latent_chain(
         target_chain,
-        default_overlap_frames=int(fallback_overlap_frames),
+        default_overlap_frames=effective_fallback,
         audio_latent_crossfade_ticks=int(audio_latent_crossfade_ticks),
     )
 
@@ -481,15 +515,18 @@ def decode_clip_bin_lineage_range(
             )
             try:
                 child_v, child_a, _, _, child_meta = load_clip_asset(resolved_project, children[0]["clip_id"])
-                detected = detect_latent_overlap_steps(
-                    combined_v,
-                    child_v,
+                child_start = int(child_meta.get("minimax_video_start_step", 0))
+                child_ov_steps, child_ov_frames, _ = _resolve_overlap_steps(
+                    child_meta,
+                    default_overlap_frames=0,
+                    video_t=int(child_v.shape[2]),
+                    prev_video=combined_v,
+                    curr_video=child_v,
                     prev_total_steps=int(combined_v.shape[2]),
-                    curr_start_step=int(child_meta.get("minimax_video_start_step", 0)),
+                    curr_start_step=child_start,
+                    auto_detect=True,
                 )
-                if detected is not None:
-                    child_ov_steps, _ = detected
-                    child_ov_frames = latent_steps_to_pixel_frames(child_ov_steps)
+                if child_ov_steps > 0 and ((child_start + child_ov_steps) % 5 == (int(combined_v.shape[2]) % 5)):
                     avail_v = int(child_v.shape[2]) - child_ov_steps
                     take_v = min(5, avail_v)
                     if take_v > 0:

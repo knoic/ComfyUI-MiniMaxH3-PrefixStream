@@ -359,6 +359,102 @@ class NativeMaskedAVTests(unittest.TestCase):
         self.assertIsNotNone(model)
         self.assertIs(out_latent["samples"], target["samples"])
         self.assertEqual(session.last_rolling_frames, 5)
+        self.assertEqual(out_latent["minimax_prefix_frames"], 5)
+        self.assertEqual(out_latent["minimax_video_start_step"], 0)
+        self.assertEqual(out_latent["minimax_audio_start_tick"], 0)
+
+    def test_safe_native_records_prefix_frames_and_keeps_start_step_zero(self):
+        source = nodes.pack_av_latent(
+            torch.randn(1, 24, 72, 2, 2),
+            torch.randn(1, 32, 2, 405),
+        )
+        target = nodes.pack_av_latent(
+            torch.zeros(1, 24, 72, 2, 2),
+            torch.zeros(1, 32, 2, 405),
+        )
+        cfg = KVCacheConfig(cache_mode="Safe Native (Fallback)", rolling_frames=39)
+        applier = nodes.MiniMaxPrefixCacheApplierNode()
+
+        # Continuation clip records actual snapped prefix frames while keeping start_step=0
+        _, _, sess_cont, out_cont = applier.apply_cache(
+            model=object(),
+            conditioning=[[torch.zeros(1), {}]],
+            cache_config=cfg,
+            context_latent=source,
+            target_latent=target,
+        )
+        self.assertEqual(sess_cont.last_rolling_frames, 39)
+        self.assertEqual(out_cont["minimax_prefix_frames"], 39)
+        self.assertEqual(out_cont["minimax_video_start_step"], 0)
+        self.assertEqual(out_cont["minimax_audio_start_tick"], 0)
+
+        # Initial clip clears any stale minimax_prefix_frames
+        stale_target = dict(target, minimax_prefix_frames=39)
+        _, _, sess_init, out_init = applier.apply_cache(
+            model=object(),
+            conditioning=[[torch.zeros(1), {}]],
+            cache_config=cfg,
+            context_latent=None,
+            target_latent=stale_target,
+        )
+        self.assertEqual(sess_init.last_rolling_frames, 0)
+        self.assertNotIn("minimax_prefix_frames", out_init)
+        self.assertEqual(out_init["minimax_video_start_step"], 0)
+
+    def test_auto_audio_mode_switches_to_guide_with_ref_audio_and_feathers_without(self):
+        source_v = torch.randn(1, 24, 37, 2, 2)
+        source_a = torch.randn(1, 32, 2, 207)
+        target_v = torch.zeros_like(source_v)
+        target_a = torch.randn_like(source_a)
+        source = nodes.pack_av_latent(source_v, source_a)
+        target = nodes.pack_av_latent(target_v, target_a)
+        applier = nodes.MiniMaxPrefixCacheApplierNode()
+        cfg_auto = KVCacheConfig()  # Default: Auto (Recommended)
+
+        # 1. With external ref_audio -> Auto selects Native Audio Guide (video still masked)
+        cond_with_ref_audio = [[torch.zeros(1), {
+            "minimax_refs": [{"kind": "audio", "ref_audio_t": 207, "audio_latent": torch.randn(1, 32, 2, 207)}]
+        }]]
+        with mock.patch.object(nodes, "_require_native_masked_av_support"):
+            _, out_cond, _, masked_ref = applier.apply_cache(object(), cond_with_ref_audio, cfg_auto, source, target)
+        _, out_a_ref = nodes._unpack_latent(masked_ref)
+        vm_ref, am_ref = nodes._unpack_latent({"samples": masked_ref["noise_mask"]})
+        self.assertTrue(torch.all(vm_ref[:, :, :12] == 0))
+        self.assertTrue(torch.all(am_ref == 1))
+        self.assertTrue(torch.equal(out_a_ref, target_a))
+        self.assertEqual(len(out_cond[0][1]["minimax_keyframes"]), 1)
+        torch.testing.assert_close(out_cond[0][1]["minimax_keyframes"][0]["audio_latent"], source_a[..., -65:])
+
+        # 2. Without ref_audio -> Auto uses Masked Prefix with 4-tick cosine feather
+        with mock.patch.object(nodes, "_require_native_masked_av_support"):
+            _, _, _, masked_plain = applier.apply_cache(object(), [[torch.zeros(1), {}]], cfg_auto, source, target)
+        vm_plain, am_plain = nodes._unpack_latent({"samples": masked_plain["noise_mask"]})
+        self.assertTrue(torch.all(vm_plain[:, :, :12] == 0))
+        self.assertTrue(torch.all(am_plain[..., :61] == 0))
+        self.assertTrue(torch.all(am_plain[..., 61:65] > 0))
+        self.assertTrue(torch.all(am_plain[..., 65:] == 1))
+
+        # 3. Explicit Masked Prefix with feather=0 is strictly respected even with ref_audio
+        cfg_explicit = KVCacheConfig(audio_continuation_mode="Masked Prefix", audio_feather_ticks=0)
+        with mock.patch.object(nodes, "_require_native_masked_av_support"):
+            _, _, _, masked_exp = applier.apply_cache(object(), cond_with_ref_audio, cfg_explicit, source, target)
+        _, am_exp = nodes._unpack_latent({"samples": masked_exp["noise_mask"]})
+        self.assertTrue(torch.all(am_exp[..., :65] == 0))
+        self.assertTrue(torch.all(am_exp[..., 65:] == 1))
+
+    def test_safe_native_pads_odd_spatial_keyframes_for_h3_patchify(self):
+        # 752x1344 pixel video -> latent H=47 (odd), W=84; H3 patchify_video needs even H/W (48x84)
+        video = torch.randn(1, 24, 37, 47, 84)
+        audio = torch.randn(1, 32, 2, 207)
+        session = LongVideoSession(KVCacheConfig(cache_mode="Safe Native (Fallback)", rolling_frames=22))
+        _, out_cond = session.prepare_next_clip(object(), [[torch.zeros(1), {}]], video, audio)
+        video_kfs = [kf for kf in out_cond[0][1]["minimax_keyframes"] if "latent" in kf]
+        self.assertEqual(len(video_kfs), 7)
+        for kf in video_kfs:
+            self.assertEqual(tuple(kf["latent"].shape), (1, 24, 1, 48, 84))
+            # Original 47 rows preserved, 48th row replicated from row 46
+            self.assertTrue(torch.equal(kf["latent"][:, :, :, :47, :], kf["latent"][:, :, :, :47, :]))
+            self.assertTrue(torch.equal(kf["latent"][:, :, :, 47, :], kf["latent"][:, :, :, 46, :]))
 
 
 if __name__ == "__main__":

@@ -65,7 +65,7 @@ class KVCacheConfig:
     audio_tail_carryover: str = "Match Video Handover"
     audio_feather_ticks: int = 0
     video_context_denoise: float = 0.0
-    audio_continuation_mode: str = "Masked Prefix"
+    audio_continuation_mode: str = "Auto (Recommended)"
 
     _rolling_latent_frames: Optional[int] = None
     _anchor_latent_frames: Optional[int] = None

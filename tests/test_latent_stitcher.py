@@ -342,6 +342,108 @@ class TestLatentStitcher(unittest.TestCase):
         self.assertEqual(imgs_bus.shape[0], 51)
         self.assertEqual(v_vae_bus.calls[0][2], 32)
 
+    def test_explicit_prefix_metadata_wins_over_high_l1_shot_change(self):
+        # 8-clip Safe Native chain (72 steps = 243f each, 39f / 12-step overlap) with completely
+        # independent random latents (L1 >> 0.05) simulating shot-to-shot camera cuts.
+        g = torch.Generator().manual_seed(2026)
+        windows = []
+        for idx in range(8):
+            v = torch.randn(1, 24, 72, 4, 4, generator=g)
+            a = torch.randn(1, 32, 2, 405, generator=g)
+            lat = nodes.pack_av_latent(v, a)
+            lat["minimax_video_start_step"] = 0
+            lat["minimax_audio_start_tick"] = 0
+            if idx > 0:
+                lat["minimax_prefix_frames"] = 39
+            windows.append(lat)
+
+        v_all, a_all, summary = stitch_latent_chain(windows, default_overlap_frames=0)
+        # 72 + 7 * (72 - 12) = 492 steps -> 243 + 7 * 204 = 1671 frames
+        self.assertEqual(v_all.shape[2], 492)
+        self.assertEqual(summary["total_video_frames"], 1671)
+        self.assertEqual(a_all.shape[-1], 405 + 7 * (405 - 65))
+
+        # Single-clip Context AV VAE Decode must also merge prev_latent and output 204 frames
+        decoder = nodes.MiniMaxContextAVVAEDecodeNode()
+        v_vae = _DummyVideoVAE()
+        a_vae = _ConvAudioVAE(samples_per_tick=8)
+        imgs, aud, total = decoder.decode_with_context(
+            video_vae=v_vae,
+            curr_latent=windows[1],
+            audio_vae=a_vae,
+            prev_latent=windows[0],
+        )
+        self.assertEqual(total, 204)
+        self.assertEqual(imgs.shape[0], 204)
+        self.assertEqual(v_vae.calls[0][2], 132)
+        self.assertIsNotNone(aud)
+
+    def test_mixed_legacy_and_new_lineage_infers_fallback_overlap(self):
+        # Simulates Issue #5 Project 2: Shots 1-3 are legacy Safe Native clips without
+        # minimax_prefix_frames (high L1 shot cuts), followed by Shot 4 with minimax_prefix_frames=39.
+        temp_dir = tempfile.mkdtemp(prefix="minimax_mixed_legacy_")
+        old_fp = sys.modules.get("folder_paths")
+        try:
+            dummy_fp = types.ModuleType("folder_paths")
+            dummy_fp.get_output_directory = lambda: temp_dir
+            sys.modules["folder_paths"] = dummy_fp
+
+            g = torch.Generator().manual_seed(999)
+            prev_id = None
+            last_id = None
+            for idx in range(4):
+                v = torch.randn(1, 24, 72, 4, 4, generator=g)
+                a = torch.randn(1, 32, 2, 405, generator=g)
+                state = {"minimax_prefix_frames": 39} if idx == 3 else {}
+                meta, *_ = save_clip_asset(
+                    project_name="MixedLegacyProj",
+                    video_tensor=v,
+                    audio_tensor=a,
+                    images=None,
+                    shot_tag=f"Shot {idx + 1}",
+                    parent_clip_id=prev_id,
+                    save_video=False,
+                    continuation_state=state,
+                )
+                prev_id = meta.clip_id
+                last_id = meta.clip_id
+
+            exporter = nodes.MiniMaxClipBinLineageDecodeNode()
+            images, audio, total_frames, _ = exporter.export_lineage(
+                video_vae=_DummyVideoVAE(),
+                lineage='{"project": "MixedLegacyProj", "start_clip_id": "", "end_clip_id": "' + last_id + '"}',
+                audio_vae=_ConvAudioVAE(samples_per_tick=8),
+                audio_chunk_core_ticks=64,
+                audio_chunk_halo_ticks=16,
+            )
+            # 243 + 3 * 204 = 855 frames
+            self.assertEqual(total_frames, 855)
+            self.assertEqual(images.shape[0], 855)
+            self.assertIsNotNone(audio)
+        finally:
+            if old_fp is None:
+                sys.modules.pop("folder_paths", None)
+            else:
+                sys.modules["folder_paths"] = old_fp
+            shutil.rmtree(temp_dir, ignore_errors=True)
+
+    def test_adaptive_audio_latent_crossfade_blends_only_divergent_seams(self):
+        v0 = torch.randn(1, 24, 37, 2, 2)
+        v1 = torch.randn(1, 24, 37, 2, 2)
+        a0 = torch.zeros(1, 32, 2, 207)
+        a1 = torch.ones(1, 32, 2, 207)
+        w0 = nodes.pack_av_latent(v0, a0)
+        w1 = nodes.pack_av_latent(v1, a1)
+        w1["minimax_prefix_frames"] = 39  # 65 audio ticks overlap
+
+        _, a_all, _ = stitch_latent_chain([w0, w1])
+        # Earlier ticks of a0 stay 0, body of a1 stays 1, 4-tick seam smoothly rises in (0, 1)
+        self.assertTrue(torch.all(a_all[..., :203] == 0))
+        self.assertTrue(torch.all(a_all[..., 207:] == 1))
+        seam = a_all[0, 0, 0, 203:207]
+        self.assertTrue(torch.all((seam > 0.0) & (seam < 1.0)))
+        self.assertTrue(torch.all(seam[1:] > seam[:-1]))
+
 
 if __name__ == "__main__":
     unittest.main()

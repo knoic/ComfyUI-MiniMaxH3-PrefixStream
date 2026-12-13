@@ -497,6 +497,61 @@ class TestClipBin(unittest.TestCase):
         finally:
             shutil.rmtree(temp_dir, ignore_errors=True)
 
+    def test_clip_bin_saver_records_delivered_frames_and_latent_frames(self):
+        temp_dir = setup_temp_folder_paths()
+        try:
+            # 72 latent steps = 243 latent frames; continuation decoded with Context AV VAE Decode = 204 frames
+            v = torch.randn(1, 24, 72, 4, 4)
+            a = torch.randn(1, 32, 2, 405)
+            latent = nodes.pack_av_latent(v, a)
+            latent["minimax_prefix_frames"] = 39
+            cropped_images = torch.rand(204, 16, 16, 3, dtype=torch.float32)
+
+            saver = nodes.MiniMaxClipBinSaverNode()
+            res_cropped = saver.save_clip(
+                latent=latent,
+                project_name="FrameCountProj",
+                shot_tag="Shot 2",
+                images=cropped_images,
+                save_video=False,
+            )
+            bin_dir = res_cropped["result"][2]
+            with open(os.path.join(bin_dir, "meta.json"), "r", encoding="utf-8") as f:
+                meta = json.load(f)
+            self.assertEqual(meta["frames"], 204)
+            self.assertEqual(meta["latent_frames"], 243)
+            self.assertEqual(meta["duration_seconds"], 8.5)
+            self.assertEqual(meta["minimax_prefix_frames"], 39)
+
+            # Without images, falls back to latent_frames (243)
+            res_no_img = saver.save_clip(
+                latent=latent,
+                project_name="FrameCountProj",
+                shot_tag="Shot 3",
+                images=None,
+                save_video=False,
+            )
+            with open(os.path.join(res_no_img["result"][2], "meta.json"), "r", encoding="utf-8") as f:
+                meta_no_img = json.load(f)
+            self.assertEqual(meta_no_img["frames"], 243)
+            self.assertEqual(meta_no_img["latent_frames"], 243)
+
+            # Single-frame thumbnail image must not overwrite multi-frame latent_frames
+            thumb_img = torch.rand(1, 16, 16, 3, dtype=torch.float32)
+            res_thumb = saver.save_clip(
+                latent=latent,
+                project_name="FrameCountProj",
+                shot_tag="Shot 4",
+                images=thumb_img,
+                save_video=False,
+            )
+            with open(os.path.join(res_thumb["result"][2], "meta.json"), "r", encoding="utf-8") as f:
+                meta_thumb = json.load(f)
+            self.assertEqual(meta_thumb["frames"], 243)
+            self.assertEqual(meta_thumb["latent_frames"], 243)
+        finally:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+
 if __name__ == "__main__":
     unittest.main()
 

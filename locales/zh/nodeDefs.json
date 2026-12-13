@@ -8,7 +8,7 @@
       "audio_tail_carryover": { "name": "音频尾部延续", "tooltip": "控制上一段音频进入下一段的方式。" },
       "audio_feather_ticks": { "name": "音频羽化 Ticks", "tooltip": "在重叠音频末尾释放羽化过渡的 tick 数（40Hz）。" },
       "video_context_denoise": { "name": "视频上下文去噪", "tooltip": "0 表示完全锁定前缀；适当提高可允许轻微重绘。" },
-      "audio_continuation_mode": { "name": "音频接续模式", "tooltip": "Masked Prefix 冻结音频前缀；Native Audio Guide 使用原生音频引导。" }
+      "audio_continuation_mode": { "name": "音频接续模式", "tooltip": "Auto（推荐）：有参考音频时自动用 Native Audio Guide，无参考音频时用羽化 Masked Prefix；也可手动固定。" }
     },
     "outputs": { "0": { "name": "续写配置" } }
   },

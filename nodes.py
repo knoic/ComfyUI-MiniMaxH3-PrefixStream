@@ -188,9 +188,9 @@ class MiniMaxPrefixCacheConfigNode:
                     "default": 0.0, "min": 0.0, "max": 1.0, "step": 0.01,
                     "tooltip": "实验项：0 完全冻结视频前缀；大于 0 使用原生软遮罩允许修正历史上下文。可对比 0/0.03/0.06；可能改善历史斑纹，也可能破坏接缝和运动一致性，尚无 H3 画质验证。"
                 }),
-                "audio_continuation_mode": (["Masked Prefix", "Native Audio Guide"], {
-                    "default": "Masked Prefix",
-                    "tooltip": "Masked Prefix 冻结目标音频前缀；Native Audio Guide 通过 H3 原生音频引导条件继承前段声音，目标音频正常生成，不使用音频冻结或 feather。实验选项，需对照验证听感。"
+                "audio_continuation_mode": (["Auto (Recommended)", "Masked Prefix", "Native Audio Guide"], {
+                    "default": "Auto (Recommended)",
+                    "tooltip": "Auto（推荐）：检测到外部参考音频(ref_audio)时自动使用 Native Audio Guide，避免冻结前缀与参考音轨冲突；无参考音频时使用 Masked Prefix 并自动施加 4 tick 羽化消除硬接缝。也可手动固定为 Masked Prefix 或 Native Audio Guide。"
                 }),
             }
         }
@@ -207,7 +207,7 @@ class MiniMaxPrefixCacheConfigNode:
         audio_tail_carryover: str = "Match Video Handover",
         audio_feather_ticks: int = 0,
         video_context_denoise: float = 0.0,
-        audio_continuation_mode: str = "Masked Prefix",
+        audio_continuation_mode: str = "Auto (Recommended)",
         **kwargs
     ) -> Tuple[KVCacheConfig]:
         # Accept a saved legacy rolling_frames value if an old workflow sends it.
@@ -287,6 +287,20 @@ def _pack_nested_streams(video: torch.Tensor, audio: torch.Tensor):
         return comfy.nested_tensor.NestedTensor((video, audio))
     except (ImportError, AttributeError):
         return (video, audio)
+
+
+def _has_audio_reference(conditioning: Any) -> bool:
+    """Return True when conditioning carries an external reference audio track."""
+    for item in conditioning or []:
+        if not isinstance(item, (list, tuple)) or len(item) != 2 or not isinstance(item[1], dict):
+            continue
+        for ref in item[1].get("minimax_refs") or []:
+            if isinstance(ref, dict) and (
+                ref.get("kind") in ("audio", "video_audio")
+                or ref.get("audio_latent") is not None
+            ):
+                return True
+    return False
 
 
 def _drop_head_keyframes(conditioning: Any, protected_frames: int):
@@ -430,6 +444,7 @@ class MiniMaxPrefixCacheApplierNode:
         if target_latent is not None:
             target_latent = dict(target_latent)
             target_latent.pop(ANCHOR_KEY, None)
+            target_latent.pop("minimax_prefix_frames", None)
             target_latent["minimax_video_start_step"] = 0
             target_latent["minimax_audio_start_tick"] = 0
             target_latent.update(reference_state)
@@ -450,7 +465,11 @@ class MiniMaxPrefixCacheApplierNode:
                 anchor_video_latent=None,
                 source_start_step=int(ctx_target.get("minimax_video_start_step", 0)) if ctx_target else 0,
             )
-            return (patched_model, out_cond, sess, target_latent)
+            out_latent = target_latent
+            if isinstance(out_latent, dict) and ctx_target is not None and sess.last_rolling_frames > 0:
+                out_latent = dict(out_latent)
+                out_latent["minimax_prefix_frames"] = int(sess.last_rolling_frames)
+            return (patched_model, out_cond, sess, out_latent)
 
         if cfg.is_native_masked_av_mode():
             if ctx_target is None:
@@ -476,6 +495,18 @@ class MiniMaxPrefixCacheApplierNode:
             )
             _require_native_masked_av_support()
             sess.is_current_clip_trimmed = False
+            raw_audio_mode = str(cfg.audio_continuation_mode or "Auto (Recommended)").strip()
+            is_auto_audio = raw_audio_mode.lower().startswith("auto")
+            if is_auto_audio:
+                if _has_audio_reference(conditioning):
+                    effective_audio_mode = "Native Audio Guide"
+                    effective_audio_feather = int(cfg.audio_feather_ticks)
+                else:
+                    effective_audio_mode = "Masked Prefix"
+                    effective_audio_feather = int(cfg.audio_feather_ticks) if int(cfg.audio_feather_ticks) > 0 else 4
+            else:
+                effective_audio_mode = raw_audio_mode
+                effective_audio_feather = int(cfg.audio_feather_ticks)
             try:
                 out_v, out_a, video_mask, audio_mask, plan = apply_native_masked_av(
                     target_video=target_video,
@@ -484,7 +515,7 @@ class MiniMaxPrefixCacheApplierNode:
                     source_audio=a_ctx_from_latent,
                     context_frames=cfg.rolling_frames,
                     audio_tail_carryover=cfg.audio_tail_carryover,
-                    audio_feather_ticks=cfg.audio_feather_ticks,
+                    audio_feather_ticks=effective_audio_feather,
                     source_start_step=int(ctx_target.get("minimax_video_start_step", 0)),
                     source_audio_start_tick=int(ctx_target.get("minimax_audio_start_tick", 0)),
                     video_context_denoise=cfg.video_context_denoise,
@@ -499,7 +530,7 @@ class MiniMaxPrefixCacheApplierNode:
                     return safe_native_result(exc)
                 raise
             out_cond = _drop_head_keyframes(conditioning, int(plan["actual_context_frames"]))
-            if cfg.audio_continuation_mode == "Native Audio Guide":
+            if effective_audio_mode == "Native Audio Guide":
                 # Use the same native condition consumed by MiniMaxH3AddGuide.
                 # Freeze only video: audio rows keep their stream timestep.
                 guide = a_ctx_from_latent[..., plan["audio_start_tick"]:plan["audio_end_tick"]].clone()
@@ -513,18 +544,23 @@ class MiniMaxPrefixCacheApplierNode:
                     ]
                     guided.append([embedding, updated])
                 out_cond = guided
-                logger.info("[Native Audio Guide] Conditioning on %d inherited audio ticks; target audio is generated normally.",
-                            plan["audio_steps"])
+                reason_note = " (Auto: external ref_audio detected)" if is_auto_audio else ""
+                logger.info(
+                    "[Native Audio Guide]%s Conditioning on %d inherited audio ticks; target audio is generated normally.",
+                    reason_note,
+                    plan["audio_steps"],
+                )
             masked_latent = pack_av_latent(out_v, out_a, target_latent)
             masked_latent["noise_mask"] = _pack_nested_streams(video_mask, audio_mask)
             masked_latent["minimax_prefix_frames"] = int(plan["actual_context_frames"])
             sess.last_rolling_steps = int(plan["context_steps"])
             sess.last_rolling_frames = int(plan["actual_context_frames"])
             logger.info(
-                "[Native Masked AV] Protected %d video frames; audio context %d ticks (%s); source latent %d:%d.",
+                "[Native Masked AV] Protected %d video frames; audio context %d ticks (%s, feather=%d); source latent %d:%d.",
                 sess.last_rolling_frames,
                 plan["audio_steps"],
-                cfg.audio_continuation_mode,
+                effective_audio_mode,
+                plan["audio_feather_ticks"] if effective_audio_mode != "Native Audio Guide" else 0,
                 plan["start_t"],
                 plan["end_t"],
             )

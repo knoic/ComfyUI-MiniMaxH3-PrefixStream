@@ -105,6 +105,9 @@ const I18N = {
         modalRatingLabel: "品质评级:",
         modalParentLabel: "父镜头血缘:",
         modalPromptLabel: "正向描述词 (Prompt):",
+        modalCopyPromptBtn: "📋 复制提示词",
+        modalCopyPromptDone: "✅ 已复制",
+        modalCopyPromptFail: "❌ 复制失败",
         modalSelectBtn: "🎯 设为当前接力源",
         modalCloseBtn: "关闭",
         modalDeleteBtn: "🗑️ 删除镜头",
@@ -209,6 +212,9 @@ const I18N = {
         modalRatingLabel: "Rating:",
         modalParentLabel: "Parent Clip:",
         modalPromptLabel: "Prompt:",
+        modalCopyPromptBtn: "📋 Copy Prompt",
+        modalCopyPromptDone: "✅ Copied",
+        modalCopyPromptFail: "❌ Copy Failed",
         modalSelectBtn: "🎯 Set as Active Source",
         modalCloseBtn: "Close",
         modalDeleteBtn: "🗑️ Delete Clip",
@@ -2571,7 +2577,13 @@ function setupClipBinPickerWidget(node) {
         if (rangeClips.length > 0) {
             const tags = rangeClips.map(c => escapeHTML(c.shot_tag || c.clip_id.slice(-6)));
             const chainLabel = tags.length <= 5 ? tags.join(" → ") : `${tags[0]} → … → ${tags[tags.length - 1]}`;
-            const approxFrames = rangeClips.reduce((acc, c, i) => acc + Math.max(1, Number(c.frames || 124) - (i > 0 ? 22 : 0)), 0);
+            const approxFrames = rangeClips.reduce((acc, c, i) => {
+                const f = Number(c.frames || 124);
+                const lf = c.latent_frames != null ? Number(c.latent_frames) : null;
+                const alreadyCropped = lf != null && f < lf;
+                const overlap = (i > 0 && !alreadyCropped) ? Number(c.minimax_prefix_frames || 22) : 0;
+                return acc + Math.max(1, f - overlap);
+            }, 0);
             const approxSec = (approxFrames / 24.0).toFixed(1);
             const modeTag = rangeClips.length === 1
                 ? t("lineageModeSingle")
@@ -2722,7 +2734,10 @@ function setupClipBinPickerWidget(node) {
             </div>` : ""}
             ${clip.prompt ? `
             <div class="minimax-modal-prompt-wrap">
-                <div class="label">${escapeHTML(t("modalPromptLabel"))}</div>
+                <div class="minimax-modal-prompt-header">
+                    <div class="label">${escapeHTML(t("modalPromptLabel"))}</div>
+                    <button type="button" class="minimax-modal-copy-prompt-btn" id="minimax-modal-copy-prompt-btn">${escapeHTML(t("modalCopyPromptBtn"))}</button>
+                </div>
                 <div class="prompt-content">${escapeHTML(clip.prompt)}</div>
             </div>` : ""}
         `;
@@ -2731,6 +2746,45 @@ function setupClipBinPickerWidget(node) {
         const starsContainer = metaPanel.querySelector("#minimax-modal-stars-container");
         if (starsContainer) {
             starsContainer.appendChild(renderStars(clip.rating || 3, clip.clip_id, projectName));
+        }
+
+        const copyPromptBtn = metaPanel.querySelector("#minimax-modal-copy-prompt-btn");
+        if (copyPromptBtn && clip.prompt) {
+            let copyResetTimer = null;
+            copyPromptBtn.onclick = async () => {
+                let copied = false;
+                try {
+                    if (navigator.clipboard && window.isSecureContext) {
+                        await navigator.clipboard.writeText(clip.prompt);
+                        copied = true;
+                    }
+                } catch (_) {
+                    copied = false;
+                }
+                if (!copied) {
+                    try {
+                        const ta = document.createElement("textarea");
+                        ta.value = clip.prompt;
+                        ta.style.position = "fixed";
+                        ta.style.opacity = "0";
+                        ta.style.pointerEvents = "none";
+                        document.body.appendChild(ta);
+                        ta.focus();
+                        ta.select();
+                        copied = document.execCommand("copy");
+                        document.body.removeChild(ta);
+                    } catch (_) {
+                        copied = false;
+                    }
+                }
+                if (copyResetTimer) clearTimeout(copyResetTimer);
+                copyPromptBtn.textContent = copied ? t("modalCopyPromptDone") : t("modalCopyPromptFail");
+                copyPromptBtn.classList.toggle("copied", copied);
+                copyResetTimer = setTimeout(() => {
+                    copyPromptBtn.textContent = t("modalCopyPromptBtn");
+                    copyPromptBtn.classList.remove("copied");
+                }, 1500);
+            };
         }
 
         mBody.appendChild(videoWrap);

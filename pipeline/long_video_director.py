@@ -42,6 +42,17 @@ def step_offsets(latent_t: int) -> List[int]:
     return out
 
 
+def _pad_keyframe_spatial(latent: torch.Tensor) -> torch.Tensor:
+    """Pad odd H/W on 5D video keyframe latents to even so H3's 2x2 patchify_video matches PackedLayout."""
+    if latent.ndim != 5:
+        return latent
+    pad_h = int(latent.shape[-2]) % 2
+    pad_w = int(latent.shape[-1]) % 2
+    if pad_h == 0 and pad_w == 0:
+        return latent
+    return torch.nn.functional.pad(latent, (0, pad_w, 0, pad_h, 0, 0), mode="replicate")
+
+
 def inject_minimax_keyframes(
     conditioning: List[Any],
     video_tail: Optional[torch.Tensor] = None,
@@ -65,6 +76,7 @@ def inject_minimax_keyframes(
 
     # 1. Rolling Context Keyframes (Priority: Head of current clip continues tail of previous clip)
     if video_tail is not None:
+        video_tail = _pad_keyframe_spatial(video_tail)
         tail_t = video_tail.shape[2]
         tail_offsets = step_offsets(tail_t)
         head_end = latent_steps_to_pixel_frames(tail_t)
@@ -86,6 +98,7 @@ def inject_minimax_keyframes(
 
     # 2. Origin Anchor Keyframes (Only used if no rolling tail is present, e.g. initial generation)
     elif anchor_video is not None:
+        anchor_video = _pad_keyframe_spatial(anchor_video)
         anc_t = anchor_video.shape[2]
         anc_offsets = step_offsets(anc_t)
         head_end = latent_steps_to_pixel_frames(anc_t)

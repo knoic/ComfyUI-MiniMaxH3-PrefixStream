@@ -98,6 +98,7 @@ class ClipMeta:
     created_at: str = ""
     rating: int = 3
     frames: int = 124
+    latent_frames: Optional[int] = None
     duration_seconds: float = 5.16
     resolution: List[int] = field(default_factory=lambda: [1280, 720])
     fps: float = 24.0
@@ -566,9 +567,20 @@ def save_clip_asset(
     video_cpu = video_tensor.detach().cpu().contiguous()
     audio_cpu = audio_tensor.detach().cpu().contiguous() if audio_tensor is not None else None
 
-    # Frame count calculation (MiniMax H3 VAE temporal grid: steps to frames)
+    # Frame count calculation: prefer actual delivered image frames (post-crop),
+    # while preserving full latent_frames for lineage/stitching diagnostics.
+    # Ignore 1-frame thumbnail tensors when the latent spans multiple frames.
     from .h3_grid import latent_steps_to_pixel_frames
-    frame_count = latent_steps_to_pixel_frames(video_cpu.shape[2])
+    latent_frame_count = latent_steps_to_pixel_frames(video_cpu.shape[2])
+    if (
+        images is not None
+        and isinstance(images, torch.Tensor)
+        and images.ndim == 4
+        and (len(images) > 1 or (len(images) == 1 and latent_frame_count <= 1))
+    ):
+        frame_count = int(images.shape[0])
+    else:
+        frame_count = latent_frame_count
     duration = round(frame_count / float(fps), 2)
 
     tensors = {"video": video_cpu}
@@ -588,6 +600,7 @@ def save_clip_asset(
         created_at=time_display,
         rating=max(1, min(5, int(rating))),
         frames=frame_count,
+        latent_frames=latent_frame_count,
         duration_seconds=duration,
         resolution=[video_cpu.shape[4] * 8, video_cpu.shape[3] * 8],  # Approximate pixel WxH
         fps=fps,
@@ -610,6 +623,7 @@ def save_clip_asset(
                 "project_name": project_name,
                 "shot_tag": shot_tag,
                 "frame_count": str(frame_count),
+                "latent_frame_count": str(latent_frame_count),
                 "created_at": time_display,
                 **state_metadata,
             }

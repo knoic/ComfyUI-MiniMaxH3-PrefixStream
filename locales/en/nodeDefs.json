@@ -8,7 +8,7 @@
       "audio_tail_carryover": { "name": "Audio Carryover", "tooltip": "Controls how audio tail from the previous clip carries into the next." },
       "audio_feather_ticks": { "name": "Audio Feather Ticks", "tooltip": "Number of 40Hz audio ticks feathered at the end of the overlap." },
       "video_context_denoise": { "name": "Video Context Denoise", "tooltip": "0 locks the video prefix; slightly higher allows gentle re-denoising." },
-      "audio_continuation_mode": { "name": "Audio Mode", "tooltip": "Masked Prefix freezes audio prefix; Native Audio Guide uses H3 native audio conditioning." }
+      "audio_continuation_mode": { "name": "Audio Mode", "tooltip": "Auto picks Native Audio Guide when ref_audio is present, or feathered Masked Prefix otherwise; explicit modes override Auto." }
     },
     "outputs": { "0": { "name": "cache_config" } }
   },

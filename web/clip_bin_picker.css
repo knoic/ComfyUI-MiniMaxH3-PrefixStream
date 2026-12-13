@@ -963,6 +963,37 @@
     gap: 6px;
 }
 
+.minimax-modal-prompt-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.minimax-modal-copy-prompt-btn {
+    padding: 3px 9px;
+    border-radius: 6px;
+    border: 1px solid rgba(148, 163, 184, 0.25);
+    background: rgba(30, 41, 59, 0.85);
+    color: #e2e8f0;
+    font-size: 11px;
+    cursor: pointer;
+    transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+    white-space: nowrap;
+}
+
+.minimax-modal-copy-prompt-btn:hover {
+    background: rgba(51, 65, 85, 0.95);
+    border-color: rgba(96, 165, 250, 0.55);
+    color: #ffffff;
+}
+
+.minimax-modal-copy-prompt-btn.copied {
+    background: rgba(22, 163, 74, 0.22);
+    border-color: rgba(74, 222, 128, 0.6);
+    color: #86efac;
+}
+
 .minimax-modal-prompt-wrap .prompt-content {
     padding: 10px;
     border-radius: 8px;
