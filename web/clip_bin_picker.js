@@ -199,7 +199,7 @@ const I18N = {
         deckActiveBadge: "当前接力源",
         deckAutoTitle: "✨ Auto / 自动最新",
         deckAutoMetrics: "首段开辟 / 持续自动",
-        deckAutoLineage: "智能递推 | 零手动配置",
+        deckAutoLineage: "自动识别上下文 | 续写最新片段",
         deckInitialTitle: "✨ 全新首段",
         deckInitialLineage: "无历史上下文（Auto 模式）",
         deckEmpty: "素材库暂无片段，执行生成后将自动收入...",
@@ -350,7 +350,7 @@ const I18N = {
         deckActiveBadge: "Active Source",
         deckAutoTitle: "✨ Auto / Latest",
         deckAutoMetrics: "Initial / Auto-Continue",
-        deckAutoLineage: "Smart Chaining | Zero Setup",
+        deckAutoLineage: "Auto Context | Continue Latest Clip",
         deckInitialTitle: "✨ Fresh Initial",
         deckInitialLineage: "No prior context (Auto mode)",
         deckEmpty: "No clips yet — run a generation to populate this project...",
@@ -1094,7 +1094,7 @@ function setupClipBinPickerWidget(node) {
     railSpacer.className = "minimax-rail-spacer";
     studioRail.appendChild(railSpacer);
 
-    // 3.5 Zero-Manual "Continue Next Clip From" Scrub Card (hidden when Initial or too short)
+    // 3.5 "Continue Next Clip From" Scrub Card (hidden when Initial or too short)
     let activeScrubClip = null;
     let activeCutPoints = [];
     const deckCardRefs = new Map();
