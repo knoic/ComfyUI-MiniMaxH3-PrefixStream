@@ -2192,12 +2192,12 @@ function setupClipBinPickerWidget(node) {
 
         // 4. Auto-Appearing Flat Minimap (bottom-left corner when tree exceeds viewport!)
         const b = getTreeWorldBounds();
-        const needsMinimap = treeScene.placed.length > 4 && (b.width * treeZoom > cssW + 40 || b.height * treeZoom > cssH + 40);
+        const needsMinimap = shouldShowMinimap(b, treeZoom, cssW, cssH);
         if (needsMinimap) {
-            const mmW = 148;
-            const mmH = 82;
-            const mmX = 16;
-            const mmY = cssH - mmH - 14;
+            const mmW = MINIMAP_W;
+            const mmH = MINIMAP_H;
+            const mmX = MINIMAP_MARGIN_LEFT;
+            const mmY = cssH - mmH - MINIMAP_MARGIN_BOTTOM;
             const mmPad = 8;
             const scale = Math.min((mmW - mmPad * 2) / Math.max(1, b.width), (mmH - mmPad * 2) / Math.max(1, b.height));
             const offWorldX = mmX + (mmW - b.width * scale) / 2 - b.minX * scale;
@@ -2279,6 +2279,12 @@ function setupClipBinPickerWidget(node) {
     }
 
     const SNAP_MARGIN = 28;
+    const MINIMAP_W = 148;
+    const MINIMAP_H = 82;
+    const MINIMAP_MARGIN_LEFT = 16;
+    const MINIMAP_MARGIN_BOTTOM = 14;
+    const HUD_SAFE_BOTTOM = 72;
+    const MINIMAP_SAFE_BOTTOM = MINIMAP_H + MINIMAP_MARGIN_BOTTOM + 20;
     const MAGNET_ZONE = 18;
     let velX = 0;
     let velY = 0;
@@ -2287,6 +2293,23 @@ function setupClipBinPickerWidget(node) {
     let lastPanTime = 0;
     let physicsRafId = null;
     let camAnim = null;
+
+    function shouldShowMinimap(bounds = getTreeWorldBounds(), zoomVal = treeZoom, cssW = getCanvasCssSize().w, cssH = getCanvasCssSize().h) {
+        return treeScene.placed.length > 4 && (bounds.width * zoomVal > cssW + 40 || bounds.height * zoomVal > cssH + 40);
+    }
+
+    function getCanvasSafeInsets(zoomVal = treeZoom, bounds = getTreeWorldBounds(), cssSize = getCanvasCssSize()) {
+        const { w: cssW, h: cssH } = cssSize;
+        const hasMinimap = shouldShowMinimap(bounds, zoomVal, cssW, cssH);
+        const rawBottom = hasMinimap ? MINIMAP_SAFE_BOTTOM : HUD_SAFE_BOTTOM;
+        const maxSafeBottom = Math.max(SNAP_MARGIN, Math.floor(cssH * 0.42));
+        return {
+            top: SNAP_MARGIN,
+            left: SNAP_MARGIN,
+            right: SNAP_MARGIN,
+            bottom: Math.min(rawBottom, maxSafeBottom),
+        };
+    }
 
     function stopCameraPhysics() {
         if (physicsRafId != null && typeof cancelAnimationFrame === "function") {
@@ -2300,25 +2323,27 @@ function setupClipBinPickerWidget(node) {
 
     function getCameraSnapRange(zoomVal = treeZoom) {
         if (!treeScene.placed.length && !treeScene.ghostNode) return { minX: 0, maxX: 0, minY: 0, maxY: 0 };
-        const { w: cssW, h: cssH } = getCanvasCssSize();
+        const cssSize = getCanvasCssSize();
+        const { w: cssW, h: cssH } = cssSize;
         const b = getTreeWorldBounds();
+        const insets = getCanvasSafeInsets(zoomVal, b, cssSize);
         const scaledW = b.width * zoomVal;
         const scaledH = b.height * zoomVal;
 
         let minX, maxX;
-        if (scaledW + SNAP_MARGIN * 2 <= cssW) {
-            minX = maxX = SNAP_MARGIN - b.minX * zoomVal;
+        if (scaledW + insets.left + insets.right <= cssW) {
+            minX = maxX = insets.left - b.minX * zoomVal;
         } else {
-            minX = cssW - SNAP_MARGIN - b.maxX * zoomVal;
-            maxX = SNAP_MARGIN - b.minX * zoomVal;
+            minX = cssW - insets.right - b.maxX * zoomVal;
+            maxX = insets.left - b.minX * zoomVal;
         }
 
         let minY, maxY;
-        if (scaledH + SNAP_MARGIN * 2 <= cssH) {
-            minY = maxY = SNAP_MARGIN - b.minY * zoomVal;
+        if (scaledH + insets.top + insets.bottom <= cssH) {
+            minY = maxY = insets.top - b.minY * zoomVal;
         } else {
-            minY = cssH - SNAP_MARGIN - b.maxY * zoomVal;
-            maxY = SNAP_MARGIN - b.minY * zoomVal;
+            minY = cssH - insets.bottom - b.maxY * zoomVal;
+            maxY = insets.top - b.minY * zoomVal;
         }
         return { minX, maxX, minY, maxY };
     }
@@ -2540,14 +2565,17 @@ function setupClipBinPickerWidget(node) {
 
     function fitTreeToViewport() {
         if (!treeScene.placed.length && !treeScene.ghostNode) return;
-        const { w: cssW, h: cssH } = getCanvasCssSize();
+        const cssSize = getCanvasCssSize();
+        const { w: cssW, h: cssH } = cssSize;
         const b = getTreeWorldBounds();
-        const pad = 32;
-        const fitX = (cssW - pad * 2) / Math.max(1, b.width);
-        const fitY = (cssH - pad * 2) / Math.max(1, b.height);
+        const padSide = 32;
+        const padTop = 32;
+        const padBottom = Math.min(HUD_SAFE_BOTTOM, Math.max(32, Math.floor(cssH * 0.25)));
+        const fitX = (cssW - padSide * 2) / Math.max(1, b.width);
+        const fitY = (cssH - padTop - padBottom) / Math.max(1, b.height);
         const targetZoom = Math.max(0.35, Math.min(1.05, +Math.min(fitX, fitY).toFixed(2)));
         const tx = (cssW - b.width * targetZoom) / 2 - b.minX * targetZoom;
-        const ty = (cssH - b.height * targetZoom) / 2 - b.minY * targetZoom;
+        const ty = padTop + (cssH - padTop - padBottom - b.height * targetZoom) / 2 - b.minY * targetZoom;
         animateCameraTo(tx, ty, targetZoom, 220);
     }
 
@@ -2557,12 +2585,14 @@ function setupClipBinPickerWidget(node) {
             treeScene.placed[0] ||
             treeScene.ghostNode;
         if (!target) return;
-        const { w: cssW, h: cssH } = getCanvasCssSize();
+        const cssSize = getCanvasCssSize();
+        const { w: cssW, h: cssH } = cssSize;
+        const insets = getCanvasSafeInsets(treeZoom, getTreeWorldBounds(), cssSize);
         const sx = camX + target.x * treeZoom;
         const sy = camY + target.y * treeZoom;
         const sw = TREE_CARD_W * treeZoom;
         const sh = TREE_CARD_H * treeZoom;
-        const outOfView = (sx + sw < 40) || (sx > cssW - 40) || (sy + sh < 40) || (sy > cssH - 40);
+        const outOfView = (sx + sw < 40) || (sx > cssW - 40) || (sy + sh < 40) || (sy + sh > cssH - insets.bottom + 16) || (sy > cssH - insets.bottom);
         if (outOfView) {
             centerCanvasOnActive(false, true);
         } else {
@@ -2775,7 +2805,16 @@ function setupClipBinPickerWidget(node) {
             }
             return;
         }
-        const { worldX, worldY } = eventToCanvasCoords(e);
+        const { localX, localY, worldX, worldY } = eventToCanvasCoords(e);
+        if (isInsideMinimap(localX, localY)) {
+            const hadHover = hoveredCardId !== null || hoveredAction !== null;
+            hoveredCardId = null;
+            hoveredAction = null;
+            stopCanvasHoverVideo();
+            treeCanvas.style.cursor = "pointer";
+            if (hadHover) requestCanvasDraw();
+            return;
+        }
         const hit = hitTestCanvas(worldX, worldY);
         const nextCardId = hit?.entry?.item?.id || null;
         const prevKey = `${hoveredCardId}|${hoveredAction?.kind}`;
@@ -2801,7 +2840,8 @@ function setupClipBinPickerWidget(node) {
             return;
         }
 
-        const { worldX, worldY } = eventToCanvasCoords(e);
+        const { localX, localY, worldX, worldY } = eventToCanvasCoords(e);
+        if (isInsideMinimap(localX, localY)) return;
         const hit = hitTestCanvas(worldX, worldY);
         if (!hit) return;
 
@@ -2944,7 +2984,8 @@ function setupClipBinPickerWidget(node) {
     });
     treeCanvas.addEventListener("dblclick", (e) => {
         e?.stopPropagation?.();
-        const { worldX, worldY } = eventToCanvasCoords(e);
+        const { localX, localY, worldX, worldY } = eventToCanvasCoords(e);
+        if (isInsideMinimap(localX, localY)) return;
         const hit = hitTestCanvas(worldX, worldY);
         if (hit && hit.entry) {
             stopCanvasHoverVideo();
@@ -2956,7 +2997,7 @@ function setupClipBinPickerWidget(node) {
         e?.stopPropagation?.();
         stopCanvasHoverVideo();
         const { localX, localY, worldX, worldY } = eventToCanvasCoords(e);
-        const hit = hitTestCanvas(worldX, worldY);
+        const hit = isInsideMinimap(localX, localY) ? null : hitTestCanvas(worldX, worldY);
         let ax = localX;
         let ay = localY;
         if (hit && hit.entry) {
@@ -4288,6 +4329,8 @@ function setupClipBinPickerWidget(node) {
             };
             node._minimaxTreeScene = treeScene;
             node._minimaxHitTestTree = hitTestCanvas;
+            node._minimaxGetCanvasSnapRange = getCameraSnapRange;
+            node._minimaxGetCanvasSafeInsets = getCanvasSafeInsets;
             treeEmptyOverlay.style.display = "none";
             if (pendingFocusGhost) {
                 pendingFocusGhost = false;
@@ -4461,6 +4504,8 @@ function setupClipBinPickerWidget(node) {
         };
         node._minimaxTreeScene = treeScene;
         node._minimaxHitTestTree = hitTestCanvas;
+        node._minimaxGetCanvasSnapRange = getCameraSnapRange;
+        node._minimaxGetCanvasSafeInsets = getCanvasSafeInsets;
 
         if (pendingFocusGhost) {
             pendingFocusGhost = false;

@@ -551,5 +551,54 @@ class Element {
     // Deck view also renders dashed ghost placeholder card with escaped metadata
     assert.ok(elements.some(e => String(e.className || '').includes('ghost-next-card')), 'Deck renders ghost-next-card virtual placeholder');
 
+    // Test 11: Canvas safe bottom padding clears bottom-left minimap & bottom-right HUD
+    const tallClips = [];
+    for (let i = 1; i <= 8; i++) {
+        tallClips.push({
+            clip_id: `t_${i}`,
+            shot_tag: `Shot ${i}`,
+            prompt: `shot ${i}`,
+            parent_clip_id: i === 1 ? '' : 't_1',
+            created_at: `2026-09-08 12:0${i}:00`,
+            frames: 124,
+            duration_seconds: 5.16,
+            fps: 24,
+            rating: 4,
+            has_video: false,
+        });
+    }
+    const origFetchTall = context.api.fetchApi;
+    context.api.fetchApi = async (url) => {
+        if (url.startsWith('/minimax/clip_bin/list')) {
+            return { ok: true, json: async () => ({ clips: tallClips }) };
+        }
+        return origFetchTall(url);
+    };
+    const tallNode = {
+        id: 102,
+        type: 'MiniMaxClipBinTreePicker',
+        size: [980, 560],
+        addDOMWidget() {},
+        setSize() {},
+        widgets: [
+            { name: 'project_name', value: 'TallProj' },
+            { name: 'mode', value: 'Auto (首段全新 / 后续自动接力)' },
+            { name: 'clip_selection', value: 't_8' },
+            { name: 'filter_rating', value: 'All' },
+            { name: 'view_mode', value: 'Tree (关系树)' },
+        ],
+    };
+    context.setupClipBinPickerWidget(tallNode);
+    await drainTimers();
+    const insets = tallNode._minimaxGetCanvasSafeInsets(1.0);
+    assert.equal(insets.bottom, 116, 'tall tree with minimap reserves 116px bottom safe inset');
+    const snapRange = tallNode._minimaxGetCanvasSnapRange(1.0);
+    const maxCardY = Math.max(...tallNode._minimaxTreeScene.placed.map(p => p.y + 162));
+    const bottomMostCardScreenY = snapRange.minY + maxCardY;
+    assert.ok(bottomMostCardScreenY <= 560 - 96 - 16, `bottom-most card (${bottomMostCardScreenY}) must scroll cleanly above minimap (top=464)`);
+    tallNode.onRemoved();
+    await drainTimers();
+    context.api.fetchApi = origFetchTall;
+
     console.log('PASS: gallery/modal/tree metadata escaping, node subscription cleanup, export-only isolation, saver context sync, and zh/en locale switching');
 })().catch(error => { console.error(error); process.exitCode = 1; });
