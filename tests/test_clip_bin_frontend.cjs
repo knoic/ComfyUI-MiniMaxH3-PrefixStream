@@ -523,7 +523,8 @@ class Element {
     initialBtn.onclick({ stopPropagation() {} });
     await drainTimers();
     assert.equal(sceneNode._minimaxTreeScene.ghostNode.spec.kind, 'initial', 'initial pill switches ghost preview immediately');
-    assert.equal(sceneNode._minimaxTreeScene.ghostNode.row, 1, 'initial ghost placed cleanly on standalone bottom row');
+    assert.equal(sceneNode._minimaxTreeScene.ghostNode.row, 0, 'initial ghost placed cleanly on top row when newest-roots-top is active');
+    assert.equal(sceneNode._minimaxTreeScene.placed[0].row, 1, 'existing root shifts down one row below top initial ghost');
     cutBtn.onclick({ stopPropagation() {} });
     await drainTimers();
     assert.equal(sceneNode._minimaxTreeScene.ghostNode.spec.kind, 'scene_cut', 'cut pill switches ghost back to scene_cut');
@@ -599,6 +600,63 @@ class Element {
     tallNode.onRemoved();
     await drainTimers();
     context.api.fetchApi = origFetchTall;
+
+    // Test 12: Newer root clips render at top by default, toggleable via root sort button
+    const multiRootClips = [
+        { clip_id: 'root_old', shot_tag: 'Root Old', prompt: 'old', parent_clip_id: '', created_at: '2026-09-08 10:00:00', frames: 124, duration_seconds: 5.16, fps: 24, rating: 4, has_video: false },
+        { clip_id: 'child_old_1', shot_tag: 'Child Old 1', prompt: 'c1', parent_clip_id: 'root_old', created_at: '2026-09-08 10:01:00', frames: 124, duration_seconds: 5.16, fps: 24, rating: 4, has_video: false },
+        { clip_id: 'root_new', shot_tag: 'Root New', prompt: 'new', parent_clip_id: '', created_at: '2026-09-08 12:00:00', frames: 124, duration_seconds: 5.16, fps: 24, rating: 5, has_video: false },
+    ];
+    const origFetchSort = context.api.fetchApi;
+    context.api.fetchApi = async (url) => {
+        if (url.startsWith('/minimax/clip_bin/list')) {
+            return { ok: true, json: async () => ({ clips: multiRootClips }) };
+        }
+        return origFetchSort(url);
+    };
+    const beforeSortEls = elements.length;
+    const sortNode = {
+        id: 103,
+        type: 'MiniMaxClipBinTreePicker',
+        size: [980, 560],
+        addDOMWidget() {},
+        setSize() {},
+        widgets: [
+            { name: 'project_name', value: 'SortProj' },
+            { name: 'mode', value: 'Auto (首段全新 / 后续自动接力)' },
+            { name: 'clip_selection', value: 'latest' },
+            { name: 'filter_rating', value: 'All' },
+            { name: 'view_mode', value: 'Tree (关系树)' },
+        ],
+    };
+    context.setupClipBinPickerWidget(sortNode);
+    await drainTimers();
+    const sortEls = elements.slice(beforeSortEls);
+    const sortBtn = sortEls.find(e => e.dataset?.sortToggle === 'roots');
+    assert.ok(sortBtn, 'root sort toggle button renders in bottom-right canvas HUD');
+    assert.ok(sortBtn.className.includes('minimax-hud-toggle-on'), 'newest-roots-top is active by default');
+    assert.ok(sortBtn.innerText.includes('新片头'), 'HUD sort button shows newest-roots label by default');
+    const rowOf = (id) => sortNode._minimaxTreeScene.placed.find(p => p.item.id === id)?.row;
+    assert.ok(rowOf('root_new') < rowOf('root_old'), 'newer root renders above older root by default');
+    sortBtn.onclick({ stopPropagation() {} });
+    await drainTimers();
+    assert.equal(sortNode.properties.clip_bin_root_sort_desc, false, 'toggling sort persists root sort preference');
+    assert.ok(!sortBtn.className.includes('minimax-hud-toggle-on'), 'toggling sort clears active HUD highlight');
+    assert.ok(sortBtn.innerText.includes('早片头'), 'HUD sort button updates label to oldest-roots');
+    assert.ok(rowOf('root_old') < rowOf('root_new'), 'toggling sort places older root above newer root');
+    // Switching to Fresh Initial mode follows root sort order for the standalone ghost placeholder too
+    const initialSortBtn = sortEls.find(e => e.className?.includes('minimax-seg-btn') && e.dataset?.modeKey === 'initial');
+    initialSortBtn.onclick({ stopPropagation() {} });
+    await drainTimers();
+    assert.equal(sortNode._minimaxTreeScene.ghostNode.row, 2, 'initial ghost goes to bottom row when oldest-roots-top is active');
+    sortBtn.onclick({ stopPropagation() {} });
+    await drainTimers();
+    assert.equal(sortNode._minimaxTreeScene.ghostNode.row, 0, 'initial ghost moves to row 0 when newest-roots-top is toggled back on');
+    assert.equal(rowOf('root_new'), 1, 'newest existing root shifts directly below top initial ghost');
+    assert.equal(rowOf('root_old'), 2, 'older existing root shifts to row 2 below newest root');
+    sortNode.onRemoved();
+    await drainTimers();
+    context.api.fetchApi = origFetchSort;
 
     console.log('PASS: gallery/modal/tree metadata escaping, node subscription cleanup, export-only isolation, saver context sync, and zh/en locale switching');
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -112,6 +112,9 @@ const I18N = {
         ratingOnlyTitle: "仅显示 {value}",
         focusMainline: "仅看当前主线",
         focusMainlineTitle: "仅展示当前选中镜头的血缘主线，隐藏无关分支",
+        sortRootsNewest: "↓ 新片头",
+        sortRootsOldest: "↑ 早片头",
+        sortNewestRootsTitle: "切换独立片头排序：最新片头置顶 / 按时间顺序从上往下",
         advPathPlaceholder: "外部 Clip 目录路径...",
         btnRefresh: "刷新",
         btnRefreshTitle: "刷新素材库",
@@ -263,6 +266,9 @@ const I18N = {
         ratingOnlyTitle: "Show only {value}",
         focusMainline: "Mainline Only",
         focusMainlineTitle: "Show only the active lineage path and hide unrelated branches",
+        sortRootsNewest: "↓ Newest",
+        sortRootsOldest: "↑ Oldest",
+        sortNewestRootsTitle: "Toggle standalone root order: newest roots at top vs chronological",
         advPathPlaceholder: "External clip folder path...",
         btnRefresh: "Refresh",
         btnRefreshTitle: "Refresh clip bin",
@@ -860,6 +866,7 @@ function setupClipBinPickerWidget(node) {
     let projectPopoverOpen = false;
     let advancedOpen = Boolean((customPathWidget?.value || "").trim());
     let focusPathOnly = false;
+    let rootSortDesc = node.properties?.clip_bin_root_sort_desc !== false;
     let treeZoom = 1.0;
     const collapsedNodes = new Set();
     let cachedProjectCounts = new Map();
@@ -1246,6 +1253,8 @@ function setupClipBinPickerWidget(node) {
             focusActiveHudBtn.title = t("hudFocusTitle");
             fitAllHudBtn.innerText = t("hudFit");
             fitAllHudBtn.title = t("hudFitTitle");
+            rootSortHudBtn.innerText = t(rootSortDesc ? "sortRootsNewest" : "sortRootsOldest");
+            rootSortHudBtn.title = t("sortNewestRootsTitle");
             zoomOutBtn.title = t("hudZoomOutTitle");
             zoomResetBtn.title = t("hudZoomResetTitle");
             zoomInBtn.title = t("hudZoomInTitle");
@@ -1346,6 +1355,12 @@ function setupClipBinPickerWidget(node) {
     fitAllHudBtn.className = "minimax-hud-btn";
     fitAllHudBtn.innerText = t("hudFit");
     fitAllHudBtn.title = t("hudFitTitle");
+
+    const rootSortHudBtn = document.createElement("button");
+    rootSortHudBtn.className = "minimax-hud-btn" + (rootSortDesc ? " minimax-hud-toggle-on" : "");
+    if (rootSortHudBtn.dataset) rootSortHudBtn.dataset.sortToggle = "roots";
+    rootSortHudBtn.innerText = t(rootSortDesc ? "sortRootsNewest" : "sortRootsOldest");
+    rootSortHudBtn.title = t("sortNewestRootsTitle");
 
     const hudSep = document.createElement("span");
     hudSep.className = "minimax-hud-sep";
@@ -2671,11 +2686,21 @@ function setupClipBinPickerWidget(node) {
 
     focusActiveHudBtn.onclick = (e) => { e?.stopPropagation?.(); centerCanvasOnActive(true); };
     fitAllHudBtn.onclick = (e) => { e?.stopPropagation?.(); fitTreeToViewport(); };
+    rootSortHudBtn.onclick = (e) => {
+        e?.stopPropagation?.();
+        rootSortDesc = !rootSortDesc;
+        if (!node.properties) node.properties = {};
+        node.properties.clip_bin_root_sort_desc = rootSortDesc;
+        rootSortHudBtn.className = "minimax-hud-btn" + (rootSortDesc ? " minimax-hud-toggle-on" : "");
+        rootSortHudBtn.innerText = t(rootSortDesc ? "sortRootsNewest" : "sortRootsOldest");
+        loadClips();
+    };
     zoomOutBtn.onclick = (e) => { e?.stopPropagation?.(); applyTreeZoom(treeZoom - 0.15); };
     zoomInBtn.onclick = (e) => { e?.stopPropagation?.(); applyTreeZoom(treeZoom + 0.15); };
     zoomResetBtn.onclick = (e) => { e?.stopPropagation?.(); centerCanvasOnActive(true); };
     canvasHud.appendChild(focusActiveHudBtn);
     canvasHud.appendChild(fitAllHudBtn);
+    canvasHud.appendChild(rootSortHudBtn);
     canvasHud.appendChild(hudSep);
     zoomGroup.appendChild(zoomOutBtn);
     zoomGroup.appendChild(zoomResetBtn);
@@ -3310,12 +3335,14 @@ function setupClipBinPickerWidget(node) {
         };
     }
 
-    function buildGhostCanvasState(placed, totalRows, allClips, currentSelection) {
+    function buildGhostCanvasState(basePlaced, baseEdges, totalRows, allClips, currentSelection) {
         const spec = computeNextGhostSpec(allClips, currentSelection);
+        let placed = basePlaced || [];
+        let edges = baseEdges || [];
         let col = 0;
         let row = Math.max(0, totalRows);
         let parentEntry = null;
-        if (spec.parentClip && placed && placed.length > 0) {
+        if (spec.parentClip && placed.length > 0) {
             parentEntry = placed.find(p => p.item.id === spec.parentClip.clip_id) || null;
         }
         if (parentEntry) {
@@ -3325,6 +3352,21 @@ function setupClipBinPickerWidget(node) {
             while (occupiedRows.has(row)) {
                 row += 1;
             }
+        } else if (rootSortDesc && placed.length > 0) {
+            // When newest roots are placed on top, a standalone root ghost belongs at row 0 above existing trees.
+            const dy = TREE_CARD_H + TREE_ROW_GAP;
+            const shiftedMap = new Map();
+            placed = placed.map(entry => {
+                const shifted = { ...entry, row: entry.row + 1, y: entry.y + dy };
+                shiftedMap.set(entry, shifted);
+                return shifted;
+            });
+            edges = edges.map(edge => ({
+                ...edge,
+                from: shiftedMap.get(edge.from) || edge.from,
+                toY: edge.toY + dy,
+            }));
+            row = 0;
         }
         const gx = TREE_PAD_X + col * (TREE_CARD_W + TREE_COL_GAP);
         const gy = TREE_PAD_Y + row * (TREE_CARD_H + TREE_ROW_GAP);
@@ -3338,7 +3380,7 @@ function setupClipBinPickerWidget(node) {
             isSceneCut: spec.isSceneCut,
             cutSec: spec.cutSec,
         } : null;
-        return { ghostSpec: spec, ghostNode, ghostEdge };
+        return { placed, edges, ghostSpec: spec, ghostNode, ghostEdge };
     }
 
     function applyDeckGhostContent(cardEl, spec) {
@@ -3361,8 +3403,10 @@ function setupClipBinPickerWidget(node) {
         const meta = treeScene?._ghostLayoutMeta;
         const liveSel = (selectionWidget?.value || "latest").trim();
         if (meta && currentView === "tree") {
-            const gState = buildGhostCanvasState(meta.placed, meta.totalRows, meta.clips, liveSel);
+            const gState = buildGhostCanvasState(meta.placed, meta.edges, meta.totalRows, meta.clips, liveSel);
             treeScene.currentSelection = liveSel;
+            treeScene.placed = gState.placed;
+            treeScene.edges = gState.edges;
             treeScene.ghostSpec = gState.ghostSpec;
             treeScene.ghostNode = gState.ghostNode;
             treeScene.ghostEdge = gState.ghostEdge;
@@ -4319,13 +4363,13 @@ function setupClipBinPickerWidget(node) {
         stopCanvasHoverVideo();
 
         if (!filteredClips || filteredClips.length === 0) {
-            const gEmpty = buildGhostCanvasState([], 0, [], currentSelection);
+            const gEmpty = buildGhostCanvasState([], [], 0, [], currentSelection);
             treeScene = {
                 placed: [], edges: [], projectName: currentProject, currentSelection,
                 latestActiveId: null, customStartId: "", hasValidCustomStart: false,
                 pathIds: new Set(), exportRangeIds: new Set(),
                 ghostSpec: gEmpty.ghostSpec, ghostNode: gEmpty.ghostNode, ghostEdge: gEmpty.ghostEdge,
-                _ghostLayoutMeta: { placed: [], totalRows: 0, clips: [], selection: currentSelection },
+                _ghostLayoutMeta: { placed: [], edges: [], totalRows: 0, clips: [], selection: currentSelection },
             };
             node._minimaxTreeScene = treeScene;
             node._minimaxHitTestTree = hitTestCanvas;
@@ -4417,13 +4461,17 @@ function setupClipBinPickerWidget(node) {
             return total;
         }
 
-        // Stable chronological order: NEVER reshuffle rows when clicking a node,
-        // so spatial memory stays intact and the glowing blue path clearly traces the chosen branch!
-        function sortStableChronological(a, b) {
-            return String(a.clip.created_at || a.id).localeCompare(String(b.clip.created_at || b.id));
+        // Stable chronological order: newer standalone roots at top by default (toggleable via rootSortDesc),
+        // while keeping child branches in deterministic chronological order.
+        function compareChronologicalAsc(a, b) {
+            const ta = String(a.clip.created_at || "");
+            const tb = String(b.clip.created_at || "");
+            const cmp = ta.localeCompare(tb);
+            if (cmp !== 0) return cmp;
+            return String(a.id || "").localeCompare(String(b.id || ""));
         }
-        roots.sort(sortStableChronological);
-        clipMap.forEach(item => item.children.sort(sortStableChronological));
+        roots.sort((a, b) => (rootSortDesc ? compareChronologicalAsc(b, a) : compareChronologicalAsc(a, b)));
+        clipMap.forEach(item => item.children.sort(compareChronologicalAsc));
 
         const visibleRoots = focusPathOnly && pathIds.size > 0
             ? roots.filter(r => pathIds.has(r.id))
@@ -4484,11 +4532,11 @@ function setupClipBinPickerWidget(node) {
         const exportOrderMap = new Map();
         rangeNodes.forEach((rn, idx) => exportOrderMap.set(rn.id, idx + 1));
 
-        const gPopulated = buildGhostCanvasState(placed, totalRows, filteredClips, currentSelection);
+        const gPopulated = buildGhostCanvasState(placed, edges, totalRows, filteredClips, currentSelection);
 
         treeScene = {
-            placed,
-            edges,
+            placed: gPopulated.placed,
+            edges: gPopulated.edges,
             projectName: currentProject,
             currentSelection,
             latestActiveId,
@@ -4500,7 +4548,7 @@ function setupClipBinPickerWidget(node) {
             ghostSpec: gPopulated.ghostSpec,
             ghostNode: gPopulated.ghostNode,
             ghostEdge: gPopulated.ghostEdge,
-            _ghostLayoutMeta: { placed, totalRows, clips: filteredClips, selection: currentSelection },
+            _ghostLayoutMeta: { placed, edges, totalRows, clips: filteredClips, selection: currentSelection },
         };
         node._minimaxTreeScene = treeScene;
         node._minimaxHitTestTree = hitTestCanvas;
