@@ -29,10 +29,10 @@ In traditional clip-by-clip video continuation, **most visible degradation (soft
 
 ## What's New in v2.0.4
 
-- **Anti-Degradation Anchor Sink Suite (Global RoPE + Fixed Shot Keystone + Tail Noise Aug)**:
-  - **Origin 1f (Global RoPE)**: Anchors the clean Segment-1 keyframe at true timeline origin within H3's native 15s (362-frame) RoPE span, helping reduce texture decay, color shift, and subject drift across long continuations;
-  - **Fixed Shot Keystone**: Dedicated tripod/locked-camera preset featuring slot-0 locking and Late Lock Tail Capstone stabilization;
-  - **Tail Conditioning Light Noise (`tail_noise_aug`)**: Injects light flow-matching prefix noise (e.g. `0.08`) to diffuse accumulated high-frequency tail artifacts while preserving tail motion continuity.
+- **Anti-Degradation Anchor Sink Suite (Fixed Shot Keystone + Global RoPE + Tail Noise Aug)**:
+  - **Fixed Shot Keystone (Strongest Anti-Degradation for Locked/Low-Motion Shots)**: Temporarily swaps prefix Slot 0 to Segment-1 Frame-0 during sampling (cleanly restored afterward), attaches a **Late Lock Tail Capstone** in the second half of denoising (trimmed after sampling), applies H3 lighting/skin-tone attention bias, and runs a 5-step phase Join Match after denoising—directly curbing skin texture decay, blotches, and warm color drift across multi-clip chains;
+  - **Origin 1f (Global RoPE)**: Built for dynamic camera motion or scene-wide pans, anchoring the Segment-1 keyframe across H3's native 15s (362-frame) RoPE window to reduce gradual subject/background drift;
+  - **Tail Conditioning Light Noise (`tail_noise_aug`)**: Injects tapered flow-matching noise along the prefix slots (`0.08` in the Fixed Shot preset, skipping Slot 0) to diffuse accumulated tail artifacts while keeping motion transitions sticky.
 - **2D Canvas Storyboard Studio**:
   - **✂️ New Scene Cut**: Arm a fresh zero-carryover scene cleanly ordered right after the active clip (automatically resumes **Auto Continue** once the new root lands); supports post-hoc timeline reparenting in the detail modal, per-scene continuous VAE decoding during full-film export, and 0-frame hard cut + 2ms audio de-click joins;
   - **🌿 Mid-Clip Branching**: Scrub the left-rail slider or modal time marker to truncate any clip on the H3 phase grid and branch out alternate storylines while preserving the full parent clip;
