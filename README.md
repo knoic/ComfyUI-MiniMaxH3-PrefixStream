@@ -9,6 +9,8 @@
 
 面向 **MiniMax H3** 的长视频续写与媒体库工作台套件：用原生分流遮罩（Native Masked AV）低侵入接力生成，配合 **2D Canvas 故事板树谱** 与 **多窗口组合 Latent 连续解码**，从根源上解决分段续写的画质与音质劣化问题。
 
+![MiniMax H3 2D Canvas 故事板树谱](assets/readme/storyboard-tree-zh.jpg)
+
 ---
 
 ## 为什么「组合 Latent 连续解码」能解决大部分劣化？

@@ -9,6 +9,8 @@ English | [简体中文](README.md)
 
 A ComfyUI long-video continuation and media-pool studio for **MiniMax H3**. It combines low-intrusion **Native Masked AV** continuation with a **2D Canvas Storyboard Tree** and **combined multi-window continuous AV VAE decoding** to solve most long-form continuation degradation at the root.
 
+![MiniMax H3 2D Canvas Storyboard Tree](assets/readme/storyboard-tree-en.jpg)
+
 ---
 
 ## Why Combined Latent Continuous Decoding Solves Most Degradation
