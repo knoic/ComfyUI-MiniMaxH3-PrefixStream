@@ -35,6 +35,7 @@ try:
         prepare_identity_references,
         ANCHOR_KEY,
         SINK_ANCHORS_KEY,
+        ROOT_SPECTRAL_BASELINE_KEY,
     )
     from .engine.h3_grid import (
         KVCacheConfig,
@@ -53,6 +54,7 @@ try:
         is_fixed_shot_keystone_mode,
         parse_anchor_sink_count,
         extract_sink_anchors,
+        extract_root_spectral_baseline,
         select_active_sink_anchors,
         inject_sink_anchor_keyframes,
         attach_anchor_sink_wrapper,
@@ -112,6 +114,7 @@ except (ImportError, ValueError):
         prepare_identity_references,
         ANCHOR_KEY,
         SINK_ANCHORS_KEY,
+        ROOT_SPECTRAL_BASELINE_KEY,
     )
     from engine.h3_grid import (
         KVCacheConfig,
@@ -130,6 +133,7 @@ except (ImportError, ValueError):
         is_fixed_shot_keystone_mode,
         parse_anchor_sink_count,
         extract_sink_anchors,
+        extract_root_spectral_baseline,
         select_active_sink_anchors,
         inject_sink_anchor_keyframes,
         attach_anchor_sink_wrapper,
@@ -244,6 +248,18 @@ class MiniMaxPrefixCacheConfigNode:
                     "default": 0.0, "min": 0.0, "max": 0.25, "step": 0.01,
                     "tooltip": "【阶梯递减尾巴条件加噪（实验，推荐 0.05~0.12 搭配锚点模式）】仅对 DiT 看到的续写前缀施加「前重(1.8x)后轻(0.2x)」的阶梯递减条件噪：前半段削弱历史斑纹/色偏权重、逼模型回看第 1 段锚点，紧邻接缝的末帧几乎全净以锁死动作粘性；输出接缝保持原样无损。"
                 }),
+                "spectral_clamp_strength": ("FLOAT", {
+                    "default": 0.55, "min": 0.0, "max": 1.0, "step": 0.05,
+                    "tooltip": "【去噪环内 x0 单向频谱限幅（CFG=1 原生，零额外 NFE，默认 0.55，设为 0.0 关闭）】按 H3 5-step 相位对比第 1 段干净基线，仅在中段去噪步对平坦区（皮肤/背景）超出基线的高频过冲做软膝盖回拉，末步自动跳过让后续步重建自然纹理；固定机位与自由运镜通用。"
+                }),
+                "dit_feature_guard": ("FLOAT", {
+                    "default": 0.55, "min": 0.0, "max": 1.0, "step": 0.05,
+                    "tooltip": "【DiT 隐层质感护盾（double_block 前缀高频阻尼，默认 0.55，设为 0.0 关闭）】在 DiT 中后层（blocks 26-47）柔化历史前缀的高频微斑，零额外 SDPA 且无跨构图色偏；固定机位与自由运镜通用。"
+                }),
+                "ref_lighting_balance": ("FLOAT", {
+                    "default": 1.5, "min": 1.0, "max": 2.5, "step": 0.1,
+                    "tooltip": "【参考图光影层注意力倾斜（默认 x1.5，设为 1.0 关闭）】在 H3 光影/肤质层（blocks 31-47）仅对新生成视频帧 Query（不动文本/音频）把注意力权重从历史前缀迁回原始高清 ref_img（无参考图时回退到 Origin 1f 锚点），不锁机位、守恒不稀释提示词。"
+                }),
             }
         }
 
@@ -262,6 +278,9 @@ class MiniMaxPrefixCacheConfigNode:
         audio_continuation_mode: str = "Auto (Recommended)",
         anchor_sink_mode: str = "Off (Default)",
         tail_noise_aug: float = 0.0,
+        spectral_clamp_strength: float = 0.55,
+        dit_feature_guard: float = 0.55,
+        ref_lighting_balance: float = 1.5,
         **kwargs
     ) -> Tuple[KVCacheConfig]:
         # Accept a saved legacy rolling_frames value if an old workflow sends it.
@@ -280,6 +299,9 @@ class MiniMaxPrefixCacheConfigNode:
             audio_continuation_mode=audio_continuation_mode,
             anchor_sink_mode=str(anchor_sink_mode or ANCHOR_SINK_MODES[0]),
             tail_noise_aug=max(0.0, min(0.25, float(tail_noise_aug or 0.0))),
+            spectral_clamp_strength=max(0.0, min(1.0, float(spectral_clamp_strength or 0.0))),
+            dit_feature_guard=max(0.0, min(1.0, float(dit_feature_guard or 0.0))),
+            ref_lighting_balance=max(1.0, min(2.5, float(ref_lighting_balance or 1.0))),
         )
         return (config,)
 
@@ -611,22 +633,34 @@ class MiniMaxPrefixCacheApplierNode:
             masked_latent["noise_mask"] = _pack_nested_streams(video_mask, audio_mask)
             masked_latent["minimax_prefix_frames"] = int(plan["actual_context_frames"])
 
-            # Always carry Segment 1's clean anchor bank & true global origin frame forward
+            # Always carry Segment 1's clean anchor bank, spectral baseline & true global origin frame forward
+            src_start_step = int(ctx_target.get("minimax_video_start_step", 0))
             sink_bank = ctx_target.get(SINK_ANCHORS_KEY)
             if not sink_bank:
                 sink_bank = extract_sink_anchors(
                     v_ctx,
                     max_anchors=3,
-                    source_start_step=int(ctx_target.get("minimax_video_start_step", 0)),
+                    source_start_step=src_start_step,
+                )
+            root_spectral = ctx_target.get(ROOT_SPECTRAL_BASELINE_KEY)
+            if not root_spectral:
+                root_spectral = extract_root_spectral_baseline(
+                    v_ctx,
+                    source_start_step=src_start_step,
                 )
             prev_global_origin = int(ctx_target.get("minimax_global_origin_frame", 0) or 0)
             curr_global_origin = prev_global_origin + int(plan["source_start_frame"])
             masked_latent["minimax_global_origin_frame"] = curr_global_origin
             if sink_bank:
                 masked_latent[SINK_ANCHORS_KEY] = sink_bank
+            if root_spectral:
+                masked_latent[ROOT_SPECTRAL_BASELINE_KEY] = root_spectral
 
             sink_mode = getattr(cfg, "anchor_sink_mode", "Off")
             tail_aug = max(0.0, min(0.25, float(getattr(cfg, "tail_noise_aug", 0.0) or 0.0)))
+            spectral_clamp = max(0.0, min(1.0, float(getattr(cfg, "spectral_clamp_strength", 0.0) or 0.0)))
+            feature_guard = max(0.0, min(1.0, float(getattr(cfg, "dit_feature_guard", 0.0) or 0.0)))
+            ref_balance = max(1.0, min(2.5, float(getattr(cfg, "ref_lighting_balance", 1.0) or 1.0)))
             if is_fixed_shot_keystone_mode(sink_mode) and sink_bank:
                 original_slot0 = out_v[:, :, 0:1].clone()
                 keystone_lat = match_keystone_spatial(sink_bank[0]["latent"], out_v)
@@ -637,6 +671,8 @@ class MiniMaxPrefixCacheApplierNode:
                 masked_latent["minimax_prefix_frames"] = int(plan["actual_context_frames"])
                 masked_latent["minimax_global_origin_frame"] = curr_global_origin
                 masked_latent[SINK_ANCHORS_KEY] = sink_bank
+                if root_spectral:
+                    masked_latent[ROOT_SPECTRAL_BASELINE_KEY] = root_spectral
 
                 end_t = int(plan["end_t"])
                 parent_tail5 = v_ctx[:, :, max(0, end_t - 5):end_t].detach().cpu().contiguous().clone() if end_t >= 5 else None
@@ -651,14 +687,21 @@ class MiniMaxPrefixCacheApplierNode:
                     keystone_balance=DEFAULT_KEYSTONE_BALANCE,
                     tail_capstone_latent=keystone_lat,
                     late_lock_ratio=DEFAULT_LATE_LOCK_RATIO,
+                    root_spectral_baseline=root_spectral,
+                    spectral_clamp_strength=spectral_clamp,
+                    dit_feature_guard=feature_guard,
+                    ref_lighting_balance=ref_balance,
                 )
                 logger.info(
-                    "[Fixed Shot Keystone] Replaced slot 0 with Segment 1 frame 0 | prefix_steps=%d | skip_first_tail_aug=%.3f | lighting_balance=x%.1f | join_match=%s | late_lock_capstone=%.2f",
+                    "[Fixed Shot Keystone] Replaced slot 0 with Segment 1 frame 0 | prefix_steps=%d | skip_first_tail_aug=%.3f | lighting_balance=x%.1f | join_match=%s | late_lock_capstone=%.2f | spectral_clamp=%.2f | dit_guard=%.2f | ref_light=x%.1f",
                     int(plan["context_steps"]),
                     eff_tail_aug,
                     DEFAULT_KEYSTONE_BALANCE,
                     parent_tail5 is not None,
                     DEFAULT_LATE_LOCK_RATIO,
+                    spectral_clamp,
+                    feature_guard,
+                    ref_balance,
                 )
             else:
                 anchor_count = parse_anchor_sink_count(sink_mode)
@@ -674,21 +717,28 @@ class MiniMaxPrefixCacheApplierNode:
                     )
                     if active_anchors:
                         out_cond = inject_sink_anchor_keyframes(out_cond, active_anchors)
-                if effective_origin > 0 or tail_aug > 0.0:
+                if effective_origin > 0 or tail_aug > 0.0 or spectral_clamp > 0.0 or feature_guard > 0.0 or ref_balance > 1.0 + 1e-4:
                     model = attach_anchor_sink_wrapper(
                         model,
                         clean_video_prefix=out_v,
                         prefix_steps=int(plan["context_steps"]),
                         effective_origin_frame=effective_origin,
                         tail_noise_aug=tail_aug,
+                        root_spectral_baseline=root_spectral,
+                        spectral_clamp_strength=spectral_clamp,
+                        dit_feature_guard=feature_guard,
+                        ref_lighting_balance=ref_balance,
                     )
                     logger.info(
-                        "[Anchor Sink] Active=%d root anchor(s) at frames=%s | global_origin=%df (effective=%df) | tail_noise_aug=%.3f",
+                        "[Anchor Sink] Active=%d root anchor(s) at frames=%s | global_origin=%df (effective=%df) | tail_noise_aug=%.3f | spectral_clamp=%.2f | dit_guard=%.2f | ref_light=x%.1f",
                         len(active_anchors),
                         [a["frame_index"] for a in active_anchors],
                         curr_global_origin,
                         effective_origin,
                         tail_aug,
+                        spectral_clamp,
+                        feature_guard,
+                        ref_balance,
                     )
 
             sess.last_rolling_steps = int(plan["context_steps"])
@@ -1647,9 +1697,11 @@ class MiniMaxClipBinPickerNode:
         out_latent = pack_av_latent(video, audio)
         out_latent.update(decode_state(meta_dict, meta_dict))
 
-        # Legacy Clip Bin backfill: if this continuation clip predates sink-anchor persistence,
-        # walk parent_clip_id back to Segment 1 so Global RoPE + clean root anchors still work.
-        if meta_dict.get("parent_clip_id") and not out_latent.get(SINK_ANCHORS_KEY):
+        # Legacy Clip Bin backfill: if this continuation clip predates sink-anchor or spectral-baseline
+        # persistence, walk parent_clip_id back to Segment 1 so Global RoPE + clean root stats still work.
+        if meta_dict.get("parent_clip_id") and (
+            not out_latent.get(SINK_ANCHORS_KEY) or not out_latent.get(ROOT_SPECTRAL_BASELINE_KEY)
+        ):
             try:
                 proj_idx = load_project_index(p_name)
                 by_id = {c["clip_id"]: c for c in proj_idx.get("clips", []) if c.get("clip_id")}
@@ -1667,11 +1719,20 @@ class MiniMaxClipBinPickerNode:
                 if len(chain) >= 2:
                     root_meta = chain[0]
                     root_v, _, _, _, root_m = load_clip_asset(p_name, root_meta["clip_id"])
-                    out_latent[SINK_ANCHORS_KEY] = extract_sink_anchors(
-                        root_v,
-                        max_anchors=3,
-                        source_start_step=int(root_m.get("minimax_video_start_step", 0)),
-                    )
+                    root_start_step = int(root_m.get("minimax_video_start_step", 0))
+                    if not out_latent.get(SINK_ANCHORS_KEY):
+                        out_latent[SINK_ANCHORS_KEY] = extract_sink_anchors(
+                            root_v,
+                            max_anchors=3,
+                            source_start_step=root_start_step,
+                        )
+                    if not out_latent.get(ROOT_SPECTRAL_BASELINE_KEY):
+                        root_spec = extract_root_spectral_baseline(
+                            root_v,
+                            source_start_step=root_start_step,
+                        )
+                        if root_spec:
+                            out_latent[ROOT_SPECTRAL_BASELINE_KEY] = root_spec
                     if int(out_latent.get("minimax_global_origin_frame", 0) or 0) <= 0:
                         origin_acc = 0
                         for idx_c in range(len(chain) - 1):

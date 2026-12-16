@@ -9,6 +9,8 @@ REFERENCES_KEY = "minimax_identity_refs"
 MANIFEST_KEY = "minimax_identity_refs_json"
 SINK_ANCHORS_KEY = "minimax_sink_anchors"
 SINK_MANIFEST_KEY = "minimax_sink_anchors_json"
+ROOT_SPECTRAL_BASELINE_KEY = "minimax_root_spectral_baseline"
+ROOT_SPECTRAL_KEYS = ("hf_rms_p0", "hf_rms_p14", "ch_std_p0", "ch_std_p14")
 
 
 def encode_state(latent):
@@ -40,6 +42,13 @@ def encode_state(latent):
             "step_index": int(item.get("step_index", 0)),
         })
     metadata[SINK_MANIFEST_KEY] = json.dumps(sink_manifest)
+
+    spectral = latent.get(ROOT_SPECTRAL_BASELINE_KEY)
+    if isinstance(spectral, dict):
+        for sk in ROOT_SPECTRAL_KEYS:
+            val = spectral.get(sk)
+            if torch.is_tensor(val):
+                tensors[f"{ROOT_SPECTRAL_BASELINE_KEY}_{sk}"] = val.detach().cpu().float().contiguous().clone()
     return tensors, metadata
 
 
@@ -70,6 +79,18 @@ def decode_state(tensors, metadata):
         ]
     if sinks:
         state[SINK_ANCHORS_KEY] = sinks
+
+    spectral = tensors.get(ROOT_SPECTRAL_BASELINE_KEY)
+    if isinstance(spectral, dict) and all(torch.is_tensor(spectral.get(sk)) for sk in ROOT_SPECTRAL_KEYS):
+        state[ROOT_SPECTRAL_BASELINE_KEY] = spectral
+    else:
+        restored_spectral = {
+            sk: tensors[f"{ROOT_SPECTRAL_BASELINE_KEY}_{sk}"]
+            for sk in ROOT_SPECTRAL_KEYS
+            if f"{ROOT_SPECTRAL_BASELINE_KEY}_{sk}" in tensors
+        }
+        if len(restored_spectral) == len(ROOT_SPECTRAL_KEYS):
+            state[ROOT_SPECTRAL_BASELINE_KEY] = restored_spectral
     return state
 
 

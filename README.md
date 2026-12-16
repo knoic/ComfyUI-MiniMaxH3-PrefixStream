@@ -1,7 +1,7 @@
 # ComfyUI-MiniMaxH3-PrefixStream
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.0.4-blue.svg)]()
+[![Version](https://img.shields.io/badge/version-2.0.5-blue.svg)]()
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-green.svg)]()
 [![Model](https://img.shields.io/badge/model-MiniMax--H3-orange.svg)]()
 
@@ -29,9 +29,14 @@
 
 ---
 
-## 核心亮点（v2.0.4 新增）
+## 核心亮点（v2.0.5 新增）
 
-- **首段防劣化体系（Fixed Shot Keystone + 全局 RoPE + 尾巴轻加噪）**：
+- **CFG=1 原生三件套防劣化（默认开箱启用，固定机位与自由运镜通用）**：
+  - **去噪环内 $\hat{x}_0$ 单向频谱限幅 (`spectral_clamp_strength`，默认 `0.55`)**：零额外 NFE，按 H3 5-step 周期相位对比第 1 段干净基线，仅在中段去噪步对平坦区域（皮肤/纯色背景）超出基线的高频过冲施加 C1 软膝盖回拉，并自动跳过最后一步由 DiT 自然重建细节；
+  - **DiT 隐层质感护盾 (`dit_feature_guard`，默认 `0.55`)**：通过 `double_block` 在中后层（blocks 26–47）对历史前缀隐特征施加渐进空间高频阻尼（并在固定机位 `slot 0` 下配合单向对比度上限），零额外 SDPA 且无跨构图色偏；
+  - **参考图光影层注意力倾斜 (`ref_lighting_balance`，默认 `x1.5`)**：在 H3 光影/肤质层（blocks 31–47）仅对新生成视频帧 Query（`q_gen`）将注意力权重从历史前缀守恒迁回原始高清 `ref_img`（无参考图时回退到 `Origin 1f` 锚点），不锁机位、不稀释文本提示词与音频同步；
+  - 三个快捷预设（固定机位 / 运镜锚点 / 原生标准）与默认节点参数均已内置该组合，老工作流更新后自动继承且支持随时手动调回 `0.0 / 0.0 / 1.0` 关闭。
+- **首段锚点体系（v2.0.4）**：
   - **固定机位首帧锁定 (`Fixed Shot Keystone`，防劣化效果最显著)**：适合人物与构图相对稳定的固定机位/小幅运镜长接力——采样时以第 1 段干净首帧临时替身 Slot 0（采样后无损还原）、后半程自动外挂第 1 段首帧作 **Late Lock Tail Capstone** 尾部锁定（采样后自动裁除），并联动 H3 光影/肤色层注意力偏置与采样后 5-step 同相位 Join Match 校平，有效抑制多段续写后的肤质粗糙、斑纹与色温偏暖；
   - **运镜锚点 1f (`Origin 1f (Global RoPE)`)**：适合大运镜或画面切换较多的镜头，保留第 1 段首帧锚点并在 15s 原生 RoPE 跨度内映射全局坐标，缓解人物与背景随接力逐步走形；
   - **尾巴条件轻加噪 (`tail_noise_aug`)**：沿流匹配轨迹加入微量阶梯前缀扰动（固定机位预设默认 `0.08`，并自动跳过 Slot 0），弱化上一段尾部高频斑纹累积同时兼顾动作衔接。

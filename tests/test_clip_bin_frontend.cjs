@@ -448,6 +448,9 @@ class Element {
             { name: 'audio_continuation_mode', type: 'combo', value: 'Auto (Recommended)' },
             { name: 'anchor_sink_mode', type: 'combo', value: 'Off (Default)' },
             { name: 'tail_noise_aug', type: 'number', value: 0.0 },
+            { name: 'spectral_clamp_strength', type: 'number', value: 0.55 },
+            { name: 'dit_feature_guard', type: 'number', value: 0.55 },
+            { name: 'ref_lighting_balance', type: 'number', value: 1.5 },
         ],
     };
     cfgCtx.setupCacheConfigWidget(cfgStudioNode);
@@ -456,14 +459,37 @@ class Element {
     }
     const cfgEls = elements.slice(beforeCfgEls);
     const fixedPresetBtn = cfgEls.find(e => e.dataset?.presetKey === 'fixed');
-    assert.ok(fixedPresetBtn, 'fixed shot preset button renders');
-    fixedPresetBtn.onclick({ stopPropagation() {} });
-    assert.equal(cfgStudioNode.widgets.find(w => w.name === 'anchor_sink_mode').value, 'Fixed Shot Keystone (固定机位防劣化)');
-    assert.equal(cfgStudioNode.widgets.find(w => w.name === 'tail_noise_aug').value, 0.08);
+    const ropePresetBtn = cfgEls.find(e => e.dataset?.presetKey === 'rope');
+    const stdPresetBtn = cfgEls.find(e => e.dataset?.presetKey === 'std');
+    assert.ok(fixedPresetBtn && ropePresetBtn && stdPresetBtn, 'all three preset buttons render');
+    for (const [btn, expectedAnchor, expectedAug] of [
+        [fixedPresetBtn, 'Fixed Shot Keystone (固定机位防劣化)', 0.08],
+        [ropePresetBtn, 'Origin 1f (Global RoPE)', 0.08],
+        [stdPresetBtn, 'Off (Default)', 0.0],
+    ]) {
+        btn.onclick({ stopPropagation() {} });
+        assert.equal(cfgStudioNode.widgets.find(w => w.name === 'anchor_sink_mode').value, expectedAnchor);
+        assert.equal(cfgStudioNode.widgets.find(w => w.name === 'tail_noise_aug').value, expectedAug);
+        assert.equal(cfgStudioNode.widgets.find(w => w.name === 'spectral_clamp_strength').value, 0.55);
+        assert.equal(cfgStudioNode.widgets.find(w => w.name === 'dit_feature_guard').value, 0.55);
+        assert.equal(cfgStudioNode.widgets.find(w => w.name === 'ref_lighting_balance').value, 1.5);
+    }
     const chip22 = cfgEls.find(e => e.dataset?.frames === '22');
     assert.ok(chip22, '22-frame overlap chip renders');
     chip22.onclick({ stopPropagation() {} });
     assert.equal(cfgStudioNode.widgets.find(w => w.name === 'continuation_frames').value, '22');
+    const clamp55 = cfgEls.find(e => e.dataset?.spectralClamp === '0.55');
+    assert.ok(clamp55, '0.55 spectral clamp quick chip renders');
+    clamp55.onclick({ stopPropagation() {} });
+    assert.equal(cfgStudioNode.widgets.find(w => w.name === 'spectral_clamp_strength').value, 0.55);
+    const guard55 = cfgEls.find(e => e.dataset?.featureGuard === '0.55');
+    assert.ok(guard55, '0.55 DiT feature guard quick chip renders');
+    guard55.onclick({ stopPropagation() {} });
+    assert.equal(cfgStudioNode.widgets.find(w => w.name === 'dit_feature_guard').value, 0.55);
+    const refLight17 = cfgEls.find(e => e.dataset?.refLight === '1.7');
+    assert.ok(refLight17, '1.7 ref lighting tilt quick chip renders');
+    refLight17.onclick({ stopPropagation() {} });
+    assert.equal(cfgStudioNode.widgets.find(w => w.name === 'ref_lighting_balance').value, 1.7);
     // Switching locale updates labels cleanly
     currentLocale = 'en';
     cfgStudioNode._syncConfigStudio();

@@ -34,6 +34,18 @@
       "tail_noise_aug": {
         "name": "Tail Condition Noise Aug",
         "tooltip": "Tapered asymmetric noise (try 0.05-0.12 with Root Anchor): applies front-heavy (1.8x) to seam-light (0.2x) conditional noise across the DiT prefix view so earlier frames de-weight inherited spots while the seam stays motion-locked and output seams remain bit-exact."
+      },
+      "spectral_clamp_strength": {
+        "name": "In-Loop Spectral Clamp",
+        "tooltip": "In-loop one-sided x0 spectral envelope clamping (CFG=1 native, zero extra NFE; try 0.45-0.65): suppresses phase-matched HF overshoot on flat skin/wall regions during mid denoising steps while skipping the final step so DiT regenerates crisp natural texture."
+      },
+      "dit_feature_guard": {
+        "name": "DiT Feature Guard",
+        "tooltip": "Mid-late DiT double_block Context HF Damping + Lighting-Block Feature AdaIN (zero extra SDPA; try 0.40-0.65): softens stale prefix micro-spots in blocks 26-47 and gently locks generated feature moments to the clean anchor (slot 0 / cond / ref_img)."
+      },
+      "ref_lighting_balance": {
+        "name": "Ref Lighting Tilt",
+        "tooltip": "Moving-camera anti-degradation (1.0=off; try 1.4-1.8): rebalances attention strictly on newly generated video queries (q_gen) in H3 lighting blocks (31-47) from drifted prefix tokens back to crisp ref_img (or Origin 1f cond) without diluting text or audio."
       }
     },
     "outputs": {

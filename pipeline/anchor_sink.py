@@ -40,11 +40,18 @@ FRAME_RESCALE = 5.0 / 3.0
 MAX_NATIVE_ROPE_FRAMES = 362
 MIN_ANCHOR_TO_WINDOW_GAP_FRAMES = 17
 LIGHTING_BLOCK_INDICES = (31, 32, 33, 36, 37, 38, 39, 40, 41, 42, 43, 44, 47)
+CONTEXT_HF_DAMP_BLOCK_INDICES = (26, 29, 32, 35, 38, 41, 44, 47)
+FEATURE_GUARD_BLOCK_INDICES = tuple(sorted(set(CONTEXT_HF_DAMP_BLOCK_INDICES) | set(LIGHTING_BLOCK_INDICES)))
 DEFAULT_KEYSTONE_BALANCE = 2.5
 DEFAULT_KEYSTONE_TAIL_AUG = 0.08
 DEFAULT_LATE_LOCK_RATIO = 0.5
 _KEYSTONE_BLEND_SLICE = 8192
 _VISUAL_COND_TIMESTEP = 0.999
+# MiniMaxH3Video 24ch channels with low RGB-mean weights primarily carry intra-16x16 fine texture.
+_DETAIL_CHANNEL_MASK = torch.tensor(
+    [1, 0, 0, 0, 1, 1, 0, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1],
+    dtype=torch.float32,
+).view(1, 24, 1, 1, 1)
 
 ANCHOR_SINK_MODES = (
     "Off (Default)",
@@ -376,6 +383,182 @@ def _split_latent_smooth_fine(t5: torch.Tensor) -> Tuple[torch.Tensor, torch.Ten
     return smooth, t5 - smooth
 
 
+def _split_smooth_fine_and_flat_mask(x5: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Split [B, C, T, H, W] into 3x3 smooth, fine residual, and flat-region mask [B, 1, T, H, W]."""
+    smooth, fine = _split_latent_smooth_fine(x5)
+    b, _, t, _, _ = x5.shape
+    gx = F.pad(smooth[:, :, :, :, 1:] - smooth[:, :, :, :, :-1], (0, 1))
+    gy = F.pad(smooth[:, :, :, 1:, :] - smooth[:, :, :, :-1, :], (0, 0, 0, 1))
+    grad = torch.sqrt((gx * gx + gy * gy).mean(dim=1, keepdim=True) + 1e-8)
+    g_med = grad.flatten(3).median(dim=-1).values.view(b, 1, t, 1, 1).clamp_min(1e-4)
+    # Flat skin/wall areas -> ~1.0; strong structural edges (hair/leaves/text) -> ~0.25
+    flat_mask = 0.25 + 0.75 * torch.exp(-0.7 * (grad / g_med))
+    return smooth, fine, flat_mask
+
+
+def extract_root_spectral_baseline(
+    root_video_latent: torch.Tensor,
+    source_start_step: int = 0,
+) -> Optional[Dict[str, torch.Tensor]]:
+    """Extract phase-separated (phase 0 vs phase 1..4) clean HF & channel-std baselines from Segment 1."""
+    if root_video_latent is None or root_video_latent.ndim != 5 or root_video_latent.shape[2] < 1:
+        return None
+    with torch.no_grad():
+        x = root_video_latent.detach().float().cpu()
+        t_len = int(x.shape[2])
+        _, fine, flat_mask = _split_smooth_fine_and_flat_mask(x)
+        w_flat = flat_mask.clamp_min(1e-6)
+
+        phases = torch.tensor([(int(source_start_step) + i) % 5 for i in range(t_len)], dtype=torch.long)
+        p0_idx = torch.nonzero(phases == 0, as_tuple=False).flatten()
+        p14_idx = torch.nonzero(phases != 0, as_tuple=False).flatten()
+
+        def _group_stats(indices: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
+            if indices.numel() == 0:
+                indices = torch.arange(t_len)
+            f_sub = fine.index_select(2, indices)
+            m_sub = w_flat.index_select(2, indices)
+            x_sub = x.index_select(2, indices)
+            hf_rms = torch.sqrt(
+                ((f_sub * f_sub) * m_sub).sum(dim=(0, 2, 3, 4), keepdim=True)
+                / m_sub.sum(dim=(0, 2, 3, 4), keepdim=True)
+            ).clamp_min(1e-5)
+            ch_std = x_sub.std(dim=(0, 2, 3, 4), unbiased=False, keepdim=True).clamp_min(1e-5)
+            return hf_rms.contiguous(), ch_std.contiguous()
+
+        hf_p0, std_p0 = _group_stats(p0_idx)
+        hf_p14, std_p14 = _group_stats(p14_idx)
+        return {
+            "hf_rms_p0": hf_p0,
+            "hf_rms_p14": hf_p14,
+            "ch_std_p0": std_p0,
+            "ch_std_p14": std_p14,
+        }
+
+
+def _spectral_step_window_weight(
+    sigma_v: float,
+    transformer_options: Optional[Dict[str, Any]],
+    min_sigma: float = 0.20,
+    max_sigma: float = 0.90,
+) -> float:
+    """Smooth C1 cosine bell in [min_sigma, max_sigma]; strictly 0.0 on the final denoising step."""
+    if sigma_v < min_sigma or sigma_v > max_sigma:
+        return 0.0
+    topts = transformer_options if isinstance(transformer_options, dict) else {}
+    sigmas = topts.get("sample_sigmas", None)
+    if sigmas is not None and torch.is_tensor(sigmas) and sigmas.numel() >= 2:
+        flat = sigmas.detach().float().cpu().flatten()
+        total_steps = max(1, int(flat.numel()) - 1)
+        step = int(torch.argmin((flat[:total_steps] - float(sigma_v)).abs()).item())
+        sigma_next = float(flat[min(step + 1, total_steps)].item())
+        if step >= total_steps - 1 or sigma_next <= 1e-4:
+            return 0.0
+    u = (float(sigma_v) - min_sigma) / max(1e-5, max_sigma - min_sigma)
+    return 0.5 * (1.0 - math.cos(2.0 * math.pi * u))
+
+
+def clamp_x0_spectral_envelope_in_loop(
+    video_x: torch.Tensor,
+    video_vel: torch.Tensor,
+    sigma_v: float,
+    prefix_steps: int,
+    root_baseline: Optional[Dict[str, torch.Tensor]],
+    transformer_options: Optional[Dict[str, Any]] = None,
+    overshoot_ratio: float = 1.05,
+    strength: float = 0.55,
+    detail_std_strength: float = 0.25,
+    min_sigma: float = 0.20,
+    max_sigma: float = 0.90,
+    phase_offset: Optional[int] = None,
+) -> torch.Tensor:
+    """In-loop one-sided C1 soft-knee spectral overshoot clamp on predicted x0 (CFG=1 native).
+
+    Works directly with ComfyUI CONST / ModelSamplingAV (`x0 = x - sigma * v`):
+    only pulls back generated-tail HF energy that exceeds Segment 1's phase-matched
+    clean envelope, weighted toward flat skin/background regions and skipped on the
+    final step so subsequent DiT steps regenerate natural fine texture.
+    """
+    eff_prefix = max(0, int(prefix_steps))
+    if (
+        root_baseline is None
+        or video_x.ndim != 5
+        or video_vel.ndim != 5
+        or video_x.shape[2] <= eff_prefix
+        or sigma_v <= 1e-4
+        or strength <= 0.0
+    ):
+        return video_vel
+
+    win_w = _spectral_step_window_weight(sigma_v, transformer_options, min_sigma=min_sigma, max_sigma=max_sigma)
+    if win_w <= 1e-4:
+        return video_vel
+
+    eff_strength = float(strength) * win_w
+    eff_std_strength = float(detail_std_strength) * float(strength) * win_w
+    p_off = eff_prefix if phase_offset is None else int(phase_offset)
+
+    with torch.no_grad():
+        x_gen = video_x[:, :, eff_prefix:].float()
+        v_gen = video_vel[:, :, eff_prefix:].float()
+        x0 = x_gen - float(sigma_v) * v_gen
+        t_gen = int(x0.shape[2])
+
+        smooth, fine, flat_mask = _split_smooth_fine_and_flat_mask(x0)
+
+        ramp = torch.ones((1, 1, t_gen, 1, 1), device=x0.device, dtype=torch.float32)
+        if eff_prefix > 0:
+            if t_gen >= 1:
+                ramp[:, :, 0] = 0.50
+            if t_gen >= 2:
+                ramp[:, :, 1] = 0.85
+
+        phases = torch.tensor([(p_off + i) % 5 for i in range(t_gen)], device=x0.device)
+        p0_mask = (phases == 0).view(1, 1, t_gen, 1, 1)
+        p14_mask = ~p0_mask
+
+        fine_out = fine.clone()
+        for mask_t, hf_key in ((p0_mask, "hf_rms_p0"), (p14_mask, "hf_rms_p14")):
+            base_hf = root_baseline.get(hf_key)
+            if base_hf is None or not bool(mask_t.any()):
+                continue
+            w = flat_mask * mask_t.float()
+            w_den = w.sum(dim=(0, 2, 3, 4), keepdim=True).clamp_min(1e-6)
+            curr_rms = torch.sqrt(((fine * fine) * w).sum(dim=(0, 2, 3, 4), keepdim=True) / w_den).clamp_min(1e-5)
+            cap = base_hf.to(device=x0.device, dtype=torch.float32) * float(overshoot_ratio)
+            excess = (curr_rms - cap).clamp_min(0.0)
+            compressed_excess = excess / (1.0 + 2.5 * eff_strength * (excess / cap.clamp_min(1e-5)))
+            target_rms = cap + compressed_excess
+            raw_scale = (target_rms / curr_rms).clamp(0.75, 1.0)
+            spatial_scale = 1.0 - (1.0 - raw_scale) * flat_mask * ramp
+            fine_out = torch.where(mask_t, fine * spatial_scale, fine_out)
+
+        x0_fixed = smooth + fine_out
+
+        # Mild one-sided std cap on intra-16x16 fine-detail channels (suppresses 2-8px burn)
+        if eff_std_strength > 1e-4 and x0_fixed.shape[1] == 24:
+            ch_mask = _DETAIL_CHANNEL_MASK.to(device=x0.device, dtype=torch.float32)
+            for mask_t, std_key in ((p0_mask, "ch_std_p0"), (p14_mask, "ch_std_p14")):
+                base_std = root_baseline.get(std_key)
+                if base_std is None or not bool(mask_t.any()):
+                    continue
+                idx = torch.nonzero(mask_t.flatten(), as_tuple=False).flatten()
+                sub = x0_fixed.index_select(2, idx)
+                mu = sub.mean(dim=(0, 2, 3, 4), keepdim=True)
+                curr_std = sub.std(dim=(0, 2, 3, 4), unbiased=False, keepdim=True).clamp_min(1e-5)
+                cap_std = base_std.to(device=x0.device, dtype=torch.float32) * (float(overshoot_ratio) + 0.03)
+                ex_std = (curr_std - cap_std).clamp_min(0.0)
+                tgt_std = cap_std + ex_std / (1.0 + 2.5 * eff_std_strength * (ex_std / cap_std.clamp_min(1e-5)))
+                s_std = 1.0 - (1.0 - (tgt_std / curr_std).clamp(0.85, 1.0)) * ch_mask
+                sub_scale = 1.0 - (1.0 - s_std) * flat_mask.index_select(2, idx) * ramp.index_select(2, idx)
+                x0_fixed = x0_fixed.index_copy(2, idx, mu + (sub - mu) * sub_scale)
+
+        v_fixed = (x_gen - x0_fixed) / float(sigma_v)
+        out = video_vel.clone()
+        out[:, :, eff_prefix:] = v_fixed.to(video_vel.dtype)
+        return out
+
+
 def join_match_video_latent(
     sampled_video: torch.Tensor,
     parent_tail5: Optional[torch.Tensor],
@@ -491,8 +674,10 @@ def make_anchor_sink_diffusion_wrapper(
     skip_first: bool = False,
     tail_capstone_latent: Optional[torch.Tensor] = None,
     late_lock_ratio: float = DEFAULT_LATE_LOCK_RATIO,
+    root_spectral_baseline: Optional[Dict[str, torch.Tensor]] = None,
+    spectral_clamp_strength: float = 0.0,
 ):
-    """Build a ComfyUI WrappersMP.DIFFUSION_MODEL wrapper for Global RoPE, tail noise aug & Late Lock Capstone."""
+    """Build a ComfyUI WrappersMP.DIFFUSION_MODEL wrapper for Global RoPE, tail noise aug, Late Lock Capstone & In-Loop x0 Spectral Clamp."""
     delta_t = FRAME_RESCALE * max(0, int(effective_origin_frame))
     clean_cpu = (
         clean_video_prefix[:, :, :prefix_steps].detach().cpu().contiguous().clone()
@@ -502,6 +687,12 @@ def make_anchor_sink_diffusion_wrapper(
     capstone_cpu = (
         tail_capstone_latent[:, :, :1].detach().cpu().contiguous().clone()
         if (tail_capstone_latent is not None and tail_capstone_latent.ndim == 5 and tail_capstone_latent.shape[2] >= 1)
+        else None
+    )
+    clamp_str = max(0.0, min(1.0, float(spectral_clamp_strength or 0.0)))
+    spectral_cpu = (
+        {k: v.detach().cpu().float().contiguous().clone() for k, v in root_spectral_baseline.items() if torch.is_tensor(v)}
+        if (isinstance(root_spectral_baseline, dict) and clamp_str > 0.0)
         else None
     )
     layout_cache: Dict[Tuple[Any, ...], Any] = {}
@@ -553,7 +744,8 @@ def make_anchor_sink_diffusion_wrapper(
 
         eff_x = x
         eff_denoise_mask = denoise_mask
-        sigma_v = float(timestep.flatten()[0].item()) / 1000.0 if (clean_cpu is not None or capstone_cpu is not None) else 0.0
+        need_sigma = (clean_cpu is not None) or (capstone_cpu is not None) or (spectral_cpu is not None)
+        sigma_v = float(timestep.flatten()[0].item()) / 1000.0 if need_sigma else 0.0
         seed = int((eff_payload or {}).get("seed", 0)) if isinstance(eff_payload, dict) else 0
 
         if clean_cpu is not None and isinstance(x, (list, tuple)) and len(x) >= 2 and denoise_mask is not None:
@@ -573,6 +765,7 @@ def make_anchor_sink_diffusion_wrapper(
                 eff_denoise_mask = m_mod
 
         capstone_orig_t = None
+        eff_topts = transformer_options
         if capstone_cpu is not None and isinstance(eff_x, (list, tuple)) and len(eff_x) >= 2:
             v_cur = eff_x[0]
             topts = transformer_options if isinstance(transformer_options, dict) else {}
@@ -638,12 +831,14 @@ def make_anchor_sink_diffusion_wrapper(
                     eff_payload["layout"] = cap_layout
 
                 capstone_orig_t = orig_t
+                eff_topts = dict(topts)
+                eff_topts["minimax_h3_capstone_appended"] = True
 
         res = executor(
             eff_x,
             timestep,
             context,
-            transformer_options,
+            eff_topts,
             minimax_payload=eff_payload,
             denoise_mask=eff_denoise_mask,
             audio_denoise_mask=audio_denoise_mask,
@@ -651,9 +846,44 @@ def make_anchor_sink_diffusion_wrapper(
         )
         if capstone_orig_t is not None:
             if isinstance(res, (list, tuple)) and len(res) >= 1 and res[0].ndim == 5 and res[0].shape[2] > capstone_orig_t:
-                return [res[0][:, :, :capstone_orig_t]] + list(res[1:])
-            if torch.is_tensor(res) and res.ndim == 5 and res.shape[2] > capstone_orig_t:
-                return res[:, :, :capstone_orig_t]
+                res = [res[0][:, :, :capstone_orig_t]] + list(res[1:])
+            elif torch.is_tensor(res) and res.ndim == 5 and res.shape[2] > capstone_orig_t:
+                res = res[:, :, :capstone_orig_t]
+
+        if spectral_cpu is not None and clamp_str > 0.0:
+            orig_v = x[0] if isinstance(x, (list, tuple)) and len(x) >= 1 else x
+            topts = transformer_options if isinstance(transformer_options, dict) else {}
+            win = topts.get("context_window", None)
+            if win is not None and getattr(win, "index_list", None) and int(win.index_list[0]) > 0:
+                eff_pref = 0
+                phase_off = int(win.index_list[0])
+            else:
+                eff_pref = int(prefix_steps)
+                phase_off = int(prefix_steps)
+            if isinstance(res, (list, tuple)) and len(res) >= 1 and torch.is_tensor(res[0]) and torch.is_tensor(orig_v):
+                v_clamped = clamp_x0_spectral_envelope_in_loop(
+                    video_x=orig_v,
+                    video_vel=res[0],
+                    sigma_v=sigma_v,
+                    prefix_steps=eff_pref,
+                    root_baseline=spectral_cpu,
+                    transformer_options=topts,
+                    strength=clamp_str,
+                    phase_offset=phase_off,
+                )
+                if v_clamped is not res[0]:
+                    res = [v_clamped] + list(res[1:])
+            elif torch.is_tensor(res) and torch.is_tensor(orig_v):
+                res = clamp_x0_spectral_envelope_in_loop(
+                    video_x=orig_v,
+                    video_vel=res,
+                    sigma_v=sigma_v,
+                    prefix_steps=eff_pref,
+                    root_baseline=spectral_cpu,
+                    transformer_options=topts,
+                    strength=clamp_str,
+                    phase_offset=phase_off,
+                )
         return res
 
     return _wrapper
@@ -708,14 +938,27 @@ def _balanced_attention_group(
     ki: torch.Tensor,
     ci: torch.Tensor,
     balance: float,
+    q_range: Optional[Tuple[int, int]] = None,
 ) -> Optional[torch.Tensor]:
-    """Rebalance attention strictly between keystone tokens `ki` and context tokens `ci`.
+    """Rebalance attention strictly between anchor tokens `ki` and context tokens `ci`.
 
+    When `q_range=(q0, q1)` is provided, Pass 2/3 and blending run ONLY on queries `[q0:q1]`,
+    leaving all other queries (text, audio, ref_img, prefix) bit-exact untouched and conserving
+    total share `pK + pC` per generated video query.
     Returns `[1, h, S, D]` on success, or None if LSE attention kernel is unavailable.
     """
     d = qb.shape[-1]
     scale = d ** -0.5
     s_len = int(kb.shape[2])
+    if q_range is not None:
+        q0, q1 = max(0, int(q_range[0])), min(s_len, int(q_range[1]))
+        if q1 <= q0:
+            q0, q1 = 0, s_len
+    else:
+        q0, q1 = 0, s_len
+    q_len = q1 - q0
+    qb_sub = qb if (q0 == 0 and q1 == s_len) else qb[:, :, q0:q1]
+
     kK, vK = kb.index_select(2, ki), vb.index_select(2, ki)
     kC, vC = kb.index_select(2, ci), vb.index_select(2, ci)
 
@@ -726,16 +969,16 @@ def _balanced_attention_group(
                 qb, kb, vb, None, True, 0.0, False, scale=scale
             )[:2]
             oK, lseK = torch.ops.aten._scaled_dot_product_efficient_attention(
-                qb, kK, vK, None, True, 0.0, False, scale=scale
+                qb_sub, kK, vK, None, True, 0.0, False, scale=scale
             )[:2]
             oC, lseC = torch.ops.aten._scaled_dot_product_efficient_attention(
-                qb, kC, vC, None, True, 0.0, False, scale=scale
+                qb_sub, kC, vC, None, True, 0.0, False, scale=scale
             )[:2]
-            lse = lse.float()[..., :s_len]
-            lseK = lseK.float()[..., :s_len]
-            lseC = lseC.float()[..., :s_len]
-            pK = torch.exp(lseK - lse).unsqueeze(-1)
-            pC = torch.exp(lseC - lse).unsqueeze(-1)
+            lse_sub = lse.float()[..., q0:q1]
+            lseK = lseK.float()[..., :q_len]
+            lseC = lseC.float()[..., :q_len]
+            pK = torch.exp(lseK - lse_sub).unsqueeze(-1)
+            pC = torch.exp(lseC - lse_sub).unsqueeze(-1)
         except RuntimeError as exc:
             if "out of memory" in str(exc).lower():
                 raise
@@ -747,30 +990,63 @@ def _balanced_attention_group(
         # Exact reference path for small/CPU tensors in unit tests
         scores = torch.matmul(qb.float(), kb.float().transpose(-2, -1)) * scale
         probs = torch.softmax(scores, dim=-1)
-        pK = probs[:, :, :, ki].sum(dim=-1, keepdim=True)
-        pC = probs[:, :, :, ci].sum(dim=-1, keepdim=True)
+        probs_sub = probs if (q0 == 0 and q1 == s_len) else probs[:, :, q0:q1]
+        pK = probs_sub[:, :, :, ki].sum(dim=-1, keepdim=True)
+        pC = probs_sub[:, :, :, ci].sum(dim=-1, keepdim=True)
         out = torch.matmul(probs, vb.float()).to(qb.dtype)
-        oK = F.scaled_dot_product_attention(qb, kK, vK, scale=scale)
-        oC = F.scaled_dot_product_attention(qb, kC, vC, scale=scale)
+        oK = F.scaled_dot_product_attention(qb_sub, kK, vK, scale=scale)
+        oC = F.scaled_dot_product_attention(qb_sub, kC, vC, scale=scale)
 
     sh = pK + pC
     denom = float(balance) * pK + pC
     new_pK = torch.where(denom > 1e-12, sh * (float(balance) * pK) / denom.clamp_min(1e-12), pK)
     delta = new_pK - pK
-    for t0 in range(0, s_len, _KEYSTONE_BLEND_SLICE):
-        sl = slice(t0, min(s_len, t0 + _KEYSTONE_BLEND_SLICE))
-        o_sl = out[:, :, sl].float() + delta[:, :, sl] * (oK[:, :, sl].float() - oC[:, :, sl].float())
-        out[:, :, sl] = o_sl.to(out.dtype)
+    for rel0 in range(0, q_len, _KEYSTONE_BLEND_SLICE):
+        rel1 = min(q_len, rel0 + _KEYSTONE_BLEND_SLICE)
+        sl_sub = slice(rel0, rel1)
+        sl_out = slice(q0 + rel0, q0 + rel1)
+        o_sl = out[:, :, sl_out].float() + delta[:, :, sl_sub] * (oK[:, :, sl_sub].float() - oC[:, :, sl_sub].float())
+        out[:, :, sl_out] = o_sl.to(out.dtype)
     return out
 
 
-def _make_lighting_attn_forward(prev_fn: Any, prefix_steps: int, balance: float):
-    """Create a drop-in attention.forward wrapper boosting slot 0 on H3 lighting blocks."""
+def _collect_segment_indices(layout: Any, kinds: Sequence[str], device: torch.device) -> Optional[torch.Tensor]:
+    """Collect token indices for the first matching segment kind(s) in layout.segments."""
+    segs = getattr(layout, "segments", None) or ()
+    for kind in kinds:
+        chunks = [
+            torch.arange(int(a), int(b), device=device, dtype=torch.long)
+            for a, b, k in segs
+            if k == kind and int(b) > int(a)
+        ]
+        if chunks:
+            return chunks[0] if len(chunks) == 1 else torch.cat(chunks, dim=0)
+    return None
+
+
+def _make_lighting_attn_forward(
+    prev_fn: Any,
+    prefix_steps: int,
+    balance: float,
+    mode: str = "slot0",
+    include_ref_img: bool = False,
+):
+    """Create a drop-in attention.forward wrapper rebalancing H3 lighting blocks (blocks 31-47).
+
+    Modes:
+    - 'slot0': Fixed Shot Keystone mode (rebalances slots 1..prefix-1 -> clean slot 0; optionally
+      includes ref_img tokens in ki when include_ref_img=True).
+    - 'ref_img': Moving-camera / general mode (rebalances generated video queries q_gen ONLY from
+      inherited prefix tokens -> clean ref_img tokens, falling back to cond root anchors when no
+      ref_img exists; leaves text/audio/prefix queries bit-exact untouched).
+    """
     lse_disabled = {"flag": False}
+    is_ref_mode = (mode == "ref_img")
+    active_key = "minimax_h3_ref_lighting_active" if is_ref_mode else "minimax_h3_keystone_active"
 
     def forward(self_attn, x, rope_freqs=None, transformer_options={}):
         topts = transformer_options if isinstance(transformer_options, dict) else {}
-        if not topts.get("minimax_h3_keystone_active", False) or abs(float(balance) - 1.0) < 1e-6:
+        if not topts.get(active_key, False) or abs(float(balance) - 1.0) < 1e-6:
             return prev_fn(x, rope_freqs=rope_freqs, transformer_options=transformer_options)
 
         layout = topts.get("minimax_h3_layout")
@@ -778,7 +1054,12 @@ def _make_lighting_attn_forward(prev_fn: Any, prefix_steps: int, balance: float)
             return prev_fn(x, rope_freqs=rope_freqs, transformer_options=transformer_options)
 
         latent_t = int(layout.signature[1])
-        if latent_t <= prefix_steps or prefix_steps < 2:
+        min_prefix = 1 if is_ref_mode else 2
+        if latent_t <= prefix_steps or prefix_steps < min_prefix:
+            return prev_fn(x, rope_freqs=rope_freqs, transformer_options=transformer_options)
+
+        win = topts.get("context_window", None)
+        if win is not None and getattr(win, "index_list", None) and int(win.index_list[0]) > 0:
             return prev_fn(x, rope_freqs=rope_freqs, transformer_options=transformer_options)
 
         video_seg = next((s for s in layout.segments if s[2] == "video"), None)
@@ -789,10 +1070,33 @@ def _make_lighting_attn_forward(prev_fn: Any, prefix_steps: int, balance: float)
         if frame_tokens <= 0 or va + prefix_steps * frame_tokens > vb or lse_disabled["flag"]:
             return prev_fn(x, rope_freqs=rope_freqs, transformer_options=transformer_options)
 
+        raw_x = x[0] if isinstance(x, list) else x
+        device, dtype = raw_x.device, raw_x.dtype
+        if is_ref_mode:
+            ki = _collect_segment_indices(layout, ("ref_img", "cond"), device=device)
+            if ki is None or ki.numel() == 0:
+                return prev_fn(x, rope_freqs=rope_freqs, transformer_options=transformer_options)
+            ci = torch.arange(va, va + prefix_steps * frame_tokens, device=device, dtype=torch.long)
+            capstone_appended = bool(topts.get("minimax_h3_capstone_appended", False))
+            gen_end_step = latent_t - 1 if (capstone_appended and latent_t > prefix_steps + 1) else latent_t
+            q_range: Optional[Tuple[int, int]] = (
+                va + prefix_steps * frame_tokens,
+                va + gen_end_step * frame_tokens,
+            )
+            if q_range[1] <= q_range[0]:
+                return prev_fn(x, rope_freqs=rope_freqs, transformer_options=transformer_options)
+        else:
+            ki = torch.arange(va, va + frame_tokens, device=device, dtype=torch.long)
+            if include_ref_img:
+                ref_idx = _collect_segment_indices(layout, ("ref_img",), device=device)
+                if ref_idx is not None and ref_idx.numel() > 0:
+                    ki = torch.cat([ki, ref_idx], dim=0)
+            ci = torch.arange(va + frame_tokens, va + prefix_steps * frame_tokens, device=device, dtype=torch.long)
+            q_range = None
+
         if isinstance(x, list):
             x = x.pop()
         s_len = int(x.shape[0])
-        device, dtype = x.device, x.dtype
 
         qkv = self_attn.qkv_proj(x)
         del x
@@ -822,8 +1126,6 @@ def _make_lighting_attn_forward(prev_fn: Any, prefix_steps: int, balance: float)
         k = k.transpose(0, 1).unsqueeze(0)
         v = v.transpose(0, 1).unsqueeze(0)
 
-        ki = torch.arange(va, va + frame_tokens, device=device, dtype=torch.long)
-        ci = torch.arange(va + frame_tokens, va + prefix_steps * frame_tokens, device=device, dtype=torch.long)
         n_chunks = max(1, min(int(topts.get("minimax_head_chunks", 4) or 4), self_attn.heads))
         sizes = [self_attn.heads // n_chunks + (1 if i < self_attn.heads % n_chunks else 0) for i in range(n_chunks)]
 
@@ -831,7 +1133,7 @@ def _make_lighting_attn_forward(prev_fn: Any, prefix_steps: int, balance: float)
         hs = 0
         for sz in sizes:
             he = hs + sz
-            o_g = _balanced_attention_group(q[:, hs:he], k[:, hs:he], v[:, hs:he], ki, ci, balance)
+            o_g = _balanced_attention_group(q[:, hs:he], k[:, hs:he], v[:, hs:he], ki, ci, balance, q_range=q_range)
             if o_g is None:
                 lse_disabled["flag"] = True
                 from comfy.ldm.modules.attention import optimized_attention
@@ -853,24 +1155,342 @@ def _make_lighting_attn_forward(prev_fn: Any, prefix_steps: int, balance: float)
     return forward
 
 
+def _attach_lighting_block_attention_patches(
+    cloned: Any,
+    prefix_steps: int,
+    balance: float,
+    mode: str = "slot0",
+    include_ref_img: bool = False,
+) -> int:
+    """Attach (or unwrap cleanly) lighting-block attention rebalancing patches on blocks 31-47."""
+    if not (hasattr(cloned, "get_model_object") and hasattr(cloned, "add_object_patch")):
+        return 0
+    patched_blocks = 0
+    try:
+        diff_model = cloned.get_model_object("diffusion_model")
+        blocks = getattr(diff_model, "blocks", None)
+        if blocks and hasattr(blocks[0], "attn") and hasattr(blocks[0].attn, "qkv_proj"):
+            obj_patches = getattr(cloned, "object_patches", {}) or {}
+            for b_idx in LIGHTING_BLOCK_INDICES:
+                if b_idx >= len(blocks):
+                    continue
+                attn = blocks[b_idx].attn
+                key_name = f"diffusion_model.blocks.{b_idx}.attn.forward"
+                prev = obj_patches.get(key_name)
+                while prev is not None and getattr(getattr(prev, "__func__", prev), "_minimax_h3_lighting_attn", False):
+                    prev = getattr(getattr(prev, "__func__", prev), "_minimax_prev_forward", None)
+                if prev is None:
+                    prev = types.MethodType(type(attn).forward, attn)
+                fwd = _make_lighting_attn_forward(
+                    prev,
+                    prefix_steps=prefix_steps,
+                    balance=float(balance),
+                    mode=mode,
+                    include_ref_img=include_ref_img,
+                )
+                cloned.add_object_patch(key_name, types.MethodType(fwd, attn))
+                patched_blocks += 1
+    except Exception as exc:
+        logger.warning("[Lighting Attention (%s)] Skipping lighting-block attention patch: %s", mode, exc)
+    return patched_blocks
+
+
+def _damp_context_tokens_hf(
+    h: torch.Tensor,
+    layout: Any,
+    prefix_steps: int,
+    strength: float,
+    skip_first: bool = False,
+) -> None:
+    """In-place gentle 3x3 spatial HF damping on inherited prefix hidden tokens inside DiT mid-late blocks.
+
+    Preserves 100% of low-frequency motion/layout while softening stale prefix micro-spots so new
+    frames synthesize clean skin/surface texture from clean anchors and the model prior.
+    """
+    if h is None or h.ndim != 2 or strength <= 0.0 or prefix_steps <= 0:
+        return
+    sig = getattr(layout, "signature", None)
+    segs = getattr(layout, "segments", None)
+    if not sig or len(sig) < 4 or not segs:
+        return
+    latent_t, lat_h, lat_w = int(sig[1]), int(sig[2]), int(sig[3])
+    hp, wp = lat_h // 2, lat_w // 2
+    frame_tokens = hp * wp
+    if frame_tokens <= 0 or hp < 2 or wp < 2:
+        return
+
+    video_seg = next((s for s in segs if s[2] == "video"), None)
+    if video_seg is None:
+        return
+    va, vb, _ = video_seg
+    if vb - va != latent_t * frame_tokens:
+        return
+
+    start_step = 1 if (skip_first and prefix_steps > 1) else 0
+    end_step = min(int(prefix_steps), latent_t)
+    span = end_step - start_step
+    if span <= 0:
+        return
+
+    s0 = va + start_step * frame_tokens
+    s1 = va + end_step * frame_tokens
+    if s1 > h.shape[0]:
+        return
+
+    with torch.no_grad():
+        d_dim = int(h.shape[1])
+        ctx = h[s0:s1].float().reshape(span, hp, wp, d_dim).permute(0, 3, 1, 2).contiguous()
+        smooth = F.avg_pool2d(F.pad(ctx, (1, 1, 1, 1), mode="replicate"), kernel_size=3, stride=1)
+        fine = ctx - smooth
+
+        # Taper from oldest prefix step (1.0x) down to seam-adjacent step (0.35x)
+        if span == 1:
+            taper = torch.tensor([0.5], device=h.device, dtype=torch.float32)
+        else:
+            u = torch.linspace(0.0, 1.0, steps=span, device=h.device, dtype=torch.float32)
+            taper = 1.0 - 0.65 * u
+        # Compound-safe across 8 mid-late blocks: 0.045 * s per block -> ~18% total HF damp at s=0.55
+        hf_retain = (1.0 - (0.045 * float(strength)) * taper).clamp(0.85, 1.0).view(span, 1, 1, 1)
+        updated = (smooth + fine * hf_retain).permute(0, 2, 3, 1).reshape(span * frame_tokens, d_dim)
+        h[s0:s1].copy_(updated.to(h.dtype))
+
+
+def _resolve_clean_anchor_slice(
+    layout: Any,
+    va: int,
+    frame_tokens: int,
+    skip_first: bool,
+) -> Optional[Tuple[int, int]]:
+    """Locate a same-framing clean anchor span for global AdaIN (Fixed Shot Keystone slot 0 only).
+
+    Cross-framing `ref_img` (e.g. wide multi-view character sheets) have different foreground/background
+    ratios and must NOT drive global feature mean/std AdaIN; use semantic `ref_lighting_balance` instead.
+    """
+    if skip_first and frame_tokens > 0:
+        return (va, va + frame_tokens)
+    return None
+
+
+def _adain_lock_generated_tokens(
+    h: torch.Tensor,
+    layout: Any,
+    prefix_steps: int,
+    strength: float,
+    skip_first: bool = False,
+    capstone_appended: bool = False,
+) -> None:
+    """Gentle same-framing, one-sided anti-overshoot AdaIN on lighting blocks (Fixed Shot Keystone only)."""
+    if h is None or h.ndim != 2 or strength <= 0.0 or not skip_first:
+        return
+    sig = getattr(layout, "signature", None)
+    segs = getattr(layout, "segments", None)
+    if not sig or len(sig) < 4 or not segs:
+        return
+    latent_t, lat_h, lat_w = int(sig[1]), int(sig[2]), int(sig[3])
+    frame_tokens = (lat_h // 2) * (lat_w // 2)
+    if frame_tokens <= 0:
+        return
+
+    video_seg = next((s for s in segs if s[2] == "video"), None)
+    if video_seg is None:
+        return
+    va, vb, _ = video_seg
+    if vb - va != latent_t * frame_tokens:
+        return
+
+    anchor_span = _resolve_clean_anchor_slice(layout, va, frame_tokens, skip_first=skip_first)
+    if anchor_span is None:
+        return
+    a0, a1 = anchor_span
+    gen_start_step = max(0, int(prefix_steps))
+    gen_end_step = latent_t - 1 if (capstone_appended and latent_t > gen_start_step + 1) else latent_t
+    gen_steps = gen_end_step - gen_start_step
+    if gen_steps <= 0 or a1 > h.shape[0]:
+        return
+    g0 = va + gen_start_step * frame_tokens
+    g1 = va + gen_end_step * frame_tokens
+    if g1 > h.shape[0] or g1 <= g0:
+        return
+
+    # Compound-safe across 13 lighting blocks: 0.025 * s per block -> ~16.5% cumulative cap at s=0.55
+    beta = max(0.0, min(0.06, 0.025 * float(strength)))
+    if beta <= 1e-5:
+        return
+
+    with torch.no_grad():
+        anc = h[a0:a1].float()
+        gen = h[g0:g1].float()
+
+        mu_a = anc.mean(dim=0, keepdim=True)
+        std_a = anc.std(dim=0, unbiased=False, keepdim=True).clamp_min(1e-4)
+        mu_g = gen.mean(dim=0, keepdim=True)
+        std_g = gen.std(dim=0, unbiased=False, keepdim=True).clamp_min(1e-4)
+
+        # One-sided contrast cap (<= 1.0): suppresses over-burned shadows without ever amplifying contrast
+        scale = (std_a / std_g).clamp(0.85, 1.0)
+        target_mu = mu_g + 0.5 * (mu_a - mu_g)
+        aligned = (gen - mu_g) * scale + target_mu
+
+        if gen_start_step > 0 and gen_steps >= 1:
+            ramp = torch.ones((gen_steps, 1, 1), device=h.device, dtype=torch.float32)
+            ramp[0] = 0.50
+            if gen_steps >= 2:
+                ramp[1] = 0.85
+            step_beta = (beta * ramp).expand(gen_steps, frame_tokens, 1).reshape(gen_steps * frame_tokens, 1)
+            blended = gen + step_beta * (aligned - gen)
+        else:
+            blended = gen + beta * (aligned - gen)
+        h[g0:g1].copy_(blended.to(h.dtype))
+
+
+class _MinimaxFeatureGuardBlockPatch:
+    """ComfyUI double_block replace patch for Context HF Damping + Lighting-Block Feature AdaIN."""
+
+    _is_minimax_h3_feature_guard = True
+
+    def __init__(
+        self,
+        block_index: int,
+        prefix_steps: int,
+        strength: float,
+        skip_first: bool,
+        previous: Any = None,
+    ):
+        self.block_index = int(block_index)
+        self.prefix_steps = int(prefix_steps)
+        self.strength = float(strength)
+        self.skip_first = bool(skip_first)
+        self.previous = previous
+        self._do_hf_damp = self.block_index in CONTEXT_HF_DAMP_BLOCK_INDICES
+        self._do_adain = self.block_index in LIGHTING_BLOCK_INDICES
+
+    def __call__(self, args: Dict[str, Any], extra_args: Dict[str, Any]) -> Dict[str, Any]:
+        topts = args.get("transformer_options") or {}
+        active = bool(topts.get("minimax_h3_feature_guard_active", False)) and self.strength > 0.0
+        layout = args.get("layout")
+
+        if active and self._do_hf_damp and layout is not None and torch.is_tensor(args.get("img")):
+            win = topts.get("context_window", None)
+            if win is None or not getattr(win, "index_list", None) or int(win.index_list[0]) == 0:
+                _damp_context_tokens_hf(
+                    args["img"],
+                    layout=layout,
+                    prefix_steps=self.prefix_steps,
+                    strength=self.strength,
+                    skip_first=self.skip_first,
+                )
+
+        if self.previous is None:
+            out = extra_args["original_block"](args)
+        else:
+            out = self.previous(args, extra_args)
+
+        if active and self._do_adain and layout is not None and isinstance(out, dict) and torch.is_tensor(out.get("img")):
+            win = topts.get("context_window", None)
+            eff_pref = (
+                0
+                if (win is not None and getattr(win, "index_list", None) and int(win.index_list[0]) > 0)
+                else self.prefix_steps
+            )
+            _adain_lock_generated_tokens(
+                out["img"],
+                layout=layout,
+                prefix_steps=eff_pref,
+                strength=self.strength,
+                skip_first=self.skip_first,
+                capstone_appended=bool(topts.get("minimax_h3_capstone_appended", False)),
+            )
+        return out
+
+
+def _get_or_clone_dit_blocks_replace(model_patcher: Any) -> Optional[Dict[Any, Any]]:
+    if not hasattr(model_patcher, "model_options") or not isinstance(model_patcher.model_options, dict):
+        return None
+    mo = dict(model_patcher.model_options)
+    topts = dict(mo.get("transformer_options") or {})
+    pr = dict(topts.get("patches_replace") or {})
+    dit = dict(pr.get("dit") or {})
+    pr["dit"] = dit
+    topts["patches_replace"] = pr
+    mo["transformer_options"] = topts
+    model_patcher.model_options = mo
+    return dit
+
+
+def remove_dit_feature_guard_patches(model_patcher: Any) -> None:
+    """Unwrap any previously attached _MinimaxFeatureGuardBlockPatch while preserving third-party patches."""
+    dit = _get_or_clone_dit_blocks_replace(model_patcher)
+    if dit is None:
+        return
+    for b_idx in FEATURE_GUARD_BLOCK_INDICES:
+        key = ("double_block", b_idx)
+        cur = dit.get(key)
+        while cur is not None and getattr(cur, "_is_minimax_h3_feature_guard", False):
+            cur = getattr(cur, "previous", None)
+        if cur is None:
+            dit.pop(key, None)
+        else:
+            dit[key] = cur
+    topts = model_patcher.model_options.get("transformer_options")
+    if isinstance(topts, dict):
+        topts["minimax_h3_feature_guard_active"] = False
+
+
+def attach_dit_feature_guard_patches(
+    model_patcher: Any,
+    prefix_steps: int,
+    strength: float,
+    skip_first: bool = False,
+) -> None:
+    """Attach (or clear when strength <= 0) DiT mid-late double_block feature guard patches on cloned patcher."""
+    remove_dit_feature_guard_patches(model_patcher)
+    s = max(0.0, min(1.0, float(strength or 0.0)))
+    if s <= 0.0 or model_patcher is None:
+        return
+    dit = _get_or_clone_dit_blocks_replace(model_patcher)
+    if dit is None:
+        return
+    for b_idx in FEATURE_GUARD_BLOCK_INDICES:
+        key = ("double_block", b_idx)
+        prev = dit.get(key)
+        patch = _MinimaxFeatureGuardBlockPatch(
+            block_index=b_idx,
+            prefix_steps=prefix_steps,
+            strength=s,
+            skip_first=skip_first,
+            previous=prev,
+        )
+        if hasattr(model_patcher, "set_model_patch_replace"):
+            model_patcher.set_model_patch_replace(patch, "dit", "double_block", b_idx)
+        else:
+            dit[key] = patch
+    topts = model_patcher.model_options.setdefault("transformer_options", {})
+    topts["minimax_h3_feature_guard_active"] = True
+
+
 def attach_anchor_sink_wrapper(
     model_patcher: Any,
     clean_video_prefix: Optional[torch.Tensor],
     prefix_steps: int,
     effective_origin_frame: int = 0,
     tail_noise_aug: float = 0.0,
+    root_spectral_baseline: Optional[Dict[str, torch.Tensor]] = None,
+    spectral_clamp_strength: float = 0.0,
+    dit_feature_guard: float = 0.0,
+    ref_lighting_balance: float = 1.0,
 ) -> Any:
-    """Clone model_patcher and register the Global-RoPE / tail-noise-aug wrapper."""
-    if model_patcher is None or (effective_origin_frame <= 0 and tail_noise_aug <= 0.0):
-        return model_patcher
-
-    wrapper = make_anchor_sink_diffusion_wrapper(
-        clean_video_prefix=clean_video_prefix,
-        prefix_steps=prefix_steps,
-        effective_origin_frame=effective_origin_frame,
-        tail_noise_aug=tail_noise_aug,
-        skip_first=False,
+    """Clone model_patcher and register Global-RoPE, tail-noise-aug, spectral clamp, DiT guard & ref_img lighting balance."""
+    clamp_s = max(0.0, min(1.0, float(spectral_clamp_strength or 0.0)))
+    guard_s = max(0.0, min(1.0, float(dit_feature_guard or 0.0)))
+    ref_bal = max(1.0, min(2.5, float(ref_lighting_balance or 1.0)))
+    need_dm_wrapper = (
+        effective_origin_frame > 0
+        or tail_noise_aug > 0.0
+        or (clamp_s > 0.0 and root_spectral_baseline is not None)
     )
+    need_ref_lighting = ref_bal > 1.0 + 1e-4
+    if model_patcher is None or (not need_dm_wrapper and guard_s <= 0.0 and not need_ref_lighting):
+        return model_patcher
 
     cloned = model_patcher.clone() if hasattr(model_patcher, "clone") else model_patcher
     try:
@@ -888,14 +1508,47 @@ def attach_anchor_sink_wrapper(
         cloned.model_options = dict(cloned.model_options)
         topts = dict(cloned.model_options.get("transformer_options") or {})
         topts["minimax_h3_keystone_active"] = False
+        topts["minimax_h3_ref_lighting_active"] = False
         cloned.model_options["transformer_options"] = topts
 
-    if hasattr(cloned, "add_wrapper_with_key"):
-        cloned.add_wrapper_with_key(dm_key, "minimax_h3_anchor_sink", wrapper)
-    elif hasattr(cloned, "add_wrapper"):
-        cloned.add_wrapper(dm_key, wrapper)
-    else:
-        raise RuntimeError("ModelPatcher does not support ComfyUI DIFFUSION_MODEL wrappers")
+    if need_dm_wrapper:
+        wrapper = make_anchor_sink_diffusion_wrapper(
+            clean_video_prefix=clean_video_prefix,
+            prefix_steps=prefix_steps,
+            effective_origin_frame=effective_origin_frame,
+            tail_noise_aug=tail_noise_aug,
+            skip_first=False,
+            root_spectral_baseline=root_spectral_baseline,
+            spectral_clamp_strength=clamp_s,
+        )
+        if hasattr(cloned, "add_wrapper_with_key"):
+            cloned.add_wrapper_with_key(dm_key, "minimax_h3_anchor_sink", wrapper)
+        elif hasattr(cloned, "add_wrapper"):
+            cloned.add_wrapper(dm_key, wrapper)
+        elif effective_origin_frame > 0 or tail_noise_aug > 0.0:
+            raise RuntimeError("ModelPatcher does not support ComfyUI DIFFUSION_MODEL wrappers")
+        else:
+            logger.debug("[Anchor Sink] Skipping in-loop spectral clamp on non-ModelPatcher model object.")
+
+    if need_ref_lighting:
+        patched = _attach_lighting_block_attention_patches(
+            cloned,
+            prefix_steps=prefix_steps,
+            balance=ref_bal,
+            mode="ref_img",
+        )
+        if patched > 0 and hasattr(cloned, "model_options") and isinstance(cloned.model_options, dict):
+            cloned.model_options = dict(cloned.model_options)
+            topts = dict(cloned.model_options.get("transformer_options") or {})
+            topts["minimax_h3_ref_lighting_active"] = True
+            cloned.model_options["transformer_options"] = topts
+
+    attach_dit_feature_guard_patches(
+        cloned,
+        prefix_steps=prefix_steps,
+        strength=guard_s,
+        skip_first=False,
+    )
     return cloned
 
 
@@ -909,13 +1562,18 @@ def attach_fixed_shot_keystone_wrapper(
     keystone_balance: float = DEFAULT_KEYSTONE_BALANCE,
     tail_capstone_latent: Optional[torch.Tensor] = None,
     late_lock_ratio: float = DEFAULT_LATE_LOCK_RATIO,
+    root_spectral_baseline: Optional[Dict[str, torch.Tensor]] = None,
+    spectral_clamp_strength: float = 0.0,
+    dit_feature_guard: float = 0.0,
+    ref_lighting_balance: float = 1.0,
 ) -> Any:
     """Clone model_patcher and attach the full Fixed-Shot Keystone anti-drift bundle:
 
-    1. DIFFUSION_MODEL wrapper applying skip-first tapered tail noise across slots 1..prefix_steps-1
-       plus Late Lock Tail Capstone at the clip tail during late refinement steps.
-    2. Lighting-block attention rebalancing (blocks 31-33, 36-44, 47) toward clean slot 0.
-    3. OUTER_SAMPLE post-processor running 5-step phase Join Match & restoring real slot 0.
+    1. DIFFUSION_MODEL wrapper applying skip-first tapered tail noise across slots 1..prefix_steps-1,
+       Late Lock Tail Capstone during late refinement steps, and optional in-loop x0 spectral clamping.
+    2. Lighting-block attention rebalancing (blocks 31-33, 36-44, 47) toward clean slot 0 (and ref_img if enabled).
+    3. Optional DiT double_block Context HF Damping + Feature AdaIN locking.
+    4. OUTER_SAMPLE post-processor running 5-step phase Join Match & restoring real slot 0.
     """
     if model_patcher is None:
         return model_patcher
@@ -933,7 +1591,15 @@ def attach_fixed_shot_keystone_wrapper(
         cloned.remove_wrappers_with_key(dm_key, "minimax_h3_anchor_sink")
         cloned.remove_wrappers_with_key(outer_key, "minimax_h3_keystone_outer")
 
-    if (tail_noise_aug > 0.0 and prefix_steps > 1) or tail_capstone_latent is not None:
+    clamp_s = max(0.0, min(1.0, float(spectral_clamp_strength or 0.0)))
+    guard_s = max(0.0, min(1.0, float(dit_feature_guard or 0.0)))
+    ref_bal = max(1.0, min(2.5, float(ref_lighting_balance or 1.0)))
+
+    if (
+        (tail_noise_aug > 0.0 and prefix_steps > 1)
+        or tail_capstone_latent is not None
+        or (clamp_s > 0.0 and root_spectral_baseline is not None)
+    ):
         dm_wrapper = make_anchor_sink_diffusion_wrapper(
             clean_video_prefix=clean_video_prefix,
             prefix_steps=prefix_steps,
@@ -942,6 +1608,8 @@ def attach_fixed_shot_keystone_wrapper(
             skip_first=True,
             tail_capstone_latent=tail_capstone_latent,
             late_lock_ratio=float(late_lock_ratio),
+            root_spectral_baseline=root_spectral_baseline,
+            spectral_clamp_strength=clamp_s,
         )
         if hasattr(cloned, "add_wrapper_with_key"):
             cloned.add_wrapper_with_key(dm_key, "minimax_h3_anchor_sink", dm_wrapper)
@@ -959,32 +1627,25 @@ def attach_fixed_shot_keystone_wrapper(
         cloned.add_wrapper(outer_key, outer_wrapper)
 
     # Patch H3 lighting/skin blocks if this is a MiniMaxH3Model patcher
-    if hasattr(cloned, "get_model_object") and hasattr(cloned, "add_object_patch"):
-        try:
-            diff_model = cloned.get_model_object("diffusion_model")
-            blocks = getattr(diff_model, "blocks", None)
-            if blocks and hasattr(blocks[0], "attn") and hasattr(blocks[0].attn, "qkv_proj"):
-                patched_blocks = 0
-                obj_patches = getattr(cloned, "object_patches", {}) or {}
-                for b_idx in LIGHTING_BLOCK_INDICES:
-                    if b_idx >= len(blocks):
-                        continue
-                    attn = blocks[b_idx].attn
-                    key_name = f"diffusion_model.blocks.{b_idx}.attn.forward"
-                    prev = obj_patches.get(key_name)
-                    while prev is not None and getattr(getattr(prev, "__func__", prev), "_minimax_h3_lighting_attn", False):
-                        prev = getattr(getattr(prev, "__func__", prev), "_minimax_prev_forward", None)
-                    if prev is None:
-                        prev = types.MethodType(type(attn).forward, attn)
-                    fwd = _make_lighting_attn_forward(prev, prefix_steps=prefix_steps, balance=keystone_balance)
-                    cloned.add_object_patch(key_name, types.MethodType(fwd, attn))
-                    patched_blocks += 1
-                if patched_blocks > 0:
-                    cloned.model_options = dict(getattr(cloned, "model_options", {}) or {})
-                    topts = dict(cloned.model_options.get("transformer_options") or {})
-                    topts["minimax_h3_keystone_active"] = True
-                    cloned.model_options["transformer_options"] = topts
-        except Exception as exc:
-            logger.warning("[Fixed Shot Keystone] Skipping lighting-block attention patch: %s", exc)
+    patched_blocks = _attach_lighting_block_attention_patches(
+        cloned,
+        prefix_steps=prefix_steps,
+        balance=keystone_balance,
+        mode="slot0",
+        include_ref_img=(ref_bal > 1.0 + 1e-4),
+    )
+    if patched_blocks > 0:
+        cloned.model_options = dict(getattr(cloned, "model_options", {}) or {})
+        topts = dict(cloned.model_options.get("transformer_options") or {})
+        topts["minimax_h3_keystone_active"] = True
+        topts["minimax_h3_ref_lighting_active"] = False
+        cloned.model_options["transformer_options"] = topts
+
+    attach_dit_feature_guard_patches(
+        cloned,
+        prefix_steps=prefix_steps,
+        strength=guard_s,
+        skip_first=True,
+    )
 
     return cloned

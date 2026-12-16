@@ -1,7 +1,7 @@
 # ComfyUI-MiniMaxH3-PrefixStream
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.0.4-blue.svg)]()
+[![Version](https://img.shields.io/badge/version-2.0.5-blue.svg)]()
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-green.svg)]()
 [![Model](https://img.shields.io/badge/model-MiniMax--H3-orange.svg)]()
 
@@ -29,9 +29,14 @@ In traditional clip-by-clip video continuation, **most visible degradation (soft
 
 ---
 
-## What's New in v2.0.4
+## What's New in v2.0.5
 
-- **Anti-Degradation Anchor Sink Suite (Fixed Shot Keystone + Global RoPE + Tail Noise Aug)**:
+- **Native CFG=1 Anti-Degradation Trio (Enabled Out-of-the-Box for Both Fixed & Moving Cameras)**:
+  - **In-Loop One-Sided $\hat{x}_0$ Spectral Clamping (`spectral_clamp_strength`, default `0.55`)**: Zero extra NFE; compares generated $\hat{x}_0$ against Segment-1's phase-separated 5-step baseline, applies C1 soft-knee pullback only to flat-region (skin/background) high-frequency overshoot during mid denoising steps, and skips the final step so DiT regenerates crisp detail;
+  - **DiT Feature Guard (`dit_feature_guard`, default `0.55`)**: Applies tapered spatial high-frequency damping on inherited prefix hidden tokens across mid-late `double_block` layers (blocks 26–47, plus one-sided contrast capping on locked-camera `slot 0`), adding zero extra SDPA and avoiding cross-framing color cast;
+  - **`q_gen`-Only `ref_img` Lighting-Block Attention Tilt (`ref_lighting_balance`, default `x1.5`)**: Rebalances attention in H3 lighting/skin blocks (31–47) strictly on newly generated video queries (`q_gen`) from drifted prefix tokens back to crisp `ref_img` (or `Origin 1f` `cond` fallback), keeping `text`/`audio` queries bit-exact untouched and supporting full camera movement;
+  - Built into all three Studio presets (`Fixed Shot / Moving RoPE / Standard`) and node defaults so new and existing workflows inherit it on update (can be turned off anytime with `0.0 / 0.0 / 1.0`).
+- **Root Anchor Sink Suite (v2.0.4)**:
   - **Fixed Shot Keystone (Strongest Anti-Degradation for Locked/Low-Motion Shots)**: Temporarily swaps prefix Slot 0 to Segment-1 Frame-0 during sampling (cleanly restored afterward), attaches a **Late Lock Tail Capstone** in the second half of denoising (trimmed after sampling), applies H3 lighting/skin-tone attention bias, and runs a 5-step phase Join Match after denoising—directly curbing skin texture decay, blotches, and warm color drift across multi-clip chains;
   - **Origin 1f (Global RoPE)**: Built for dynamic camera motion or scene-wide pans, anchoring the Segment-1 keyframe across H3's native 15s (362-frame) RoPE window to reduce gradual subject/background drift;
   - **Tail Conditioning Light Noise (`tail_noise_aug`)**: Injects tapered flow-matching noise along the prefix slots (`0.08` in the Fixed Shot preset, skipping Slot 0) to diffuse accumulated tail artifacts while keeping motion transitions sticky.

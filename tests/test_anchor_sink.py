@@ -14,9 +14,11 @@ if _repo_dir not in sys.path:
     sys.path.insert(0, _repo_dir)
 
 import nodes
-from engine.continuation_state import SINK_ANCHORS_KEY, decode_state, encode_state
+from engine.continuation_state import ROOT_SPECTRAL_BASELINE_KEY, SINK_ANCHORS_KEY, decode_state, encode_state
 from pipeline.anchor_sink import (
     ANCHOR_SINK_MODES,
+    CONTEXT_HF_DAMP_BLOCK_INDICES,
+    FEATURE_GUARD_BLOCK_INDICES,
     FRAME_RESCALE,
     LIGHTING_BLOCK_INDICES,
     MAX_NATIVE_ROPE_FRAMES,
@@ -24,8 +26,11 @@ from pipeline.anchor_sink import (
     _balanced_attention_group,
     _is_late_lock_step,
     attach_anchor_sink_wrapper,
+    attach_dit_feature_guard_patches,
     attach_fixed_shot_keystone_wrapper,
     build_shifted_layout,
+    clamp_x0_spectral_envelope_in_loop,
+    extract_root_spectral_baseline,
     extract_sink_anchors,
     inject_sink_anchor_keyframes,
     is_fixed_shot_keystone_mode,
@@ -33,6 +38,7 @@ from pipeline.anchor_sink import (
     make_anchor_sink_diffusion_wrapper,
     make_keystone_outer_sample_wrapper,
     parse_anchor_sink_count,
+    remove_dit_feature_guard_patches,
     select_active_sink_anchors,
     tail_noise_aug_schedule,
 )
@@ -622,6 +628,300 @@ class TestAnchorSink(unittest.TestCase):
         self.assertTrue(torch.equal(captured["dm"][:, :, 12:13], torch.zeros(1, 1, 1, 8, 8)))
         self.assertEqual(out[0].shape[2], 12)
         self.assertEqual(float(out[0][0, 0, -1, 0, 0]), 11.0)
+
+    def test_in_loop_spectral_clamp_one_sided_phase_final_step_skip_and_persistence(self):
+        torch.manual_seed(17)
+        root_v = torch.randn(1, 24, 22, 8, 8) * 0.4
+        baseline = extract_root_spectral_baseline(root_v, source_start_step=0)
+        self.assertIsNotNone(baseline)
+        for key in ("hf_rms_p0", "hf_rms_p14", "ch_std_p0", "ch_std_p14"):
+            self.assertEqual(tuple(baseline[key].shape), (1, 24, 1, 1, 1))
+
+        # Persistence roundtrip through encode_state / decode_state
+        tensors, meta = encode_state({
+            "minimax_video_start_step": 0,
+            "minimax_audio_start_tick": 0,
+            "minimax_global_origin_frame": 85,
+            ROOT_SPECTRAL_BASELINE_KEY: baseline,
+        })
+        restored = decode_state(tensors, meta)
+        self.assertIn(ROOT_SPECTRAL_BASELINE_KEY, restored)
+        for key in ("hf_rms_p0", "hf_rms_p14", "ch_std_p0", "ch_std_p14"):
+            self.assertTrue(torch.allclose(restored[ROOT_SPECTRAL_BASELINE_KEY][key], baseline[key]))
+
+        # Construct x_t and velocity such that x0 = x_t - sigma * v has severe HF burn on generated tail
+        sigmas_8 = torch.tensor([1.0, 0.988, 0.973, 0.952, 0.923, 0.878, 0.800, 0.632, 0.0], dtype=torch.float32)
+        sigma_mid = 0.632  # step 7 is last step; test step 6 (sigma=0.800) as mid-step
+        sigma_active = float(sigmas_8[6])
+        prefix_steps = 7
+        x0_clean = torch.randn(1, 24, 17, 8, 8) * 0.25
+        # Inject strong spatial HF checkerboard overshoot only in generated tail
+        grid_y, grid_x = torch.meshgrid(torch.arange(8), torch.arange(8), indexing="ij")
+        checker = (((grid_y + grid_x) % 2).float() * 2.0 - 1.0).view(1, 1, 1, 8, 8)
+        x0_burned = x0_clean.clone()
+        x0_burned[:, :, prefix_steps:] = x0_burned[:, :, prefix_steps:] + 1.5 * checker
+
+        eps = torch.randn_like(x0_burned)
+        x_t = sigma_active * eps + (1.0 - sigma_active) * x0_burned
+        vel_burned = (x_t - x0_burned) / sigma_active
+
+        vel_fixed = clamp_x0_spectral_envelope_in_loop(
+            video_x=x_t,
+            video_vel=vel_burned,
+            sigma_v=sigma_active,
+            prefix_steps=prefix_steps,
+            root_baseline=baseline,
+            transformer_options={"sample_sigmas": sigmas_8},
+            strength=0.65,
+        )
+        # Prefix velocity stays bit-exact; generated x0 HF energy strictly decreases
+        self.assertTrue(torch.equal(vel_fixed[:, :, :prefix_steps], vel_burned[:, :, :prefix_steps]))
+        x0_after = x_t[:, :, prefix_steps:] - sigma_active * vel_fixed[:, :, prefix_steps:]
+        hf_before = (x0_burned[:, :, prefix_steps:] - x0_burned[:, :, prefix_steps:].mean(dim=(-2, -1), keepdim=True)).pow(2).mean()
+        hf_after = (x0_after - x0_after.mean(dim=(-2, -1), keepdim=True)).pow(2).mean()
+        self.assertLess(float(hf_after), float(hf_before))
+
+        # One-sided: low-HF flat x0 (below root ceiling) must stay untouched
+        x0_quiet = torch.zeros_like(x0_clean) + 0.05
+        x_t_q = sigma_active * eps + (1.0 - sigma_active) * x0_quiet
+        vel_q = (x_t_q - x0_quiet) / sigma_active
+        vel_q_out = clamp_x0_spectral_envelope_in_loop(
+            video_x=x_t_q,
+            video_vel=vel_q,
+            sigma_v=sigma_active,
+            prefix_steps=prefix_steps,
+            root_baseline=baseline,
+            transformer_options={"sample_sigmas": sigmas_8},
+            strength=0.80,
+        )
+        self.assertTrue(torch.allclose(vel_q_out, vel_q, atol=1e-5))
+
+        # Final denoising step (sigma_next == 0.0) must be strictly skipped
+        vel_final = clamp_x0_spectral_envelope_in_loop(
+            video_x=x_t,
+            video_vel=vel_burned,
+            sigma_v=sigma_mid,
+            prefix_steps=prefix_steps,
+            root_baseline=baseline,
+            transformer_options={"sample_sigmas": sigmas_8},
+            strength=0.80,
+        )
+        self.assertTrue(torch.equal(vel_final, vel_burned))
+
+    def test_dit_feature_guard_context_hf_damp_adain_and_patch_dedup(self):
+        torch.manual_seed(23)
+        patcher = _DummyModelPatcher()
+        # Simulate an existing third-party double_block patch (e.g. Fun ControlNet) on block 32
+        third_party_calls = []
+
+        def third_party_patch(args, extra_args):
+            third_party_calls.append(args["img"].shape)
+            return extra_args["original_block"](args)
+
+        patcher.model_options["transformer_options"]["patches_replace"] = {
+            "dit": {("double_block", 32): third_party_patch}
+        }
+
+        # Re-attaching must dedup our patch while preserving third-party patch
+        attach_dit_feature_guard_patches(patcher, prefix_steps=5, strength=0.6, skip_first=False)
+        attach_dit_feature_guard_patches(patcher, prefix_steps=5, strength=0.6, skip_first=False)
+        dit_map = patcher.model_options["transformer_options"]["patches_replace"]["dit"]
+        for b_idx in FEATURE_GUARD_BLOCK_INDICES:
+            self.assertIn(("double_block", b_idx), dit_map)
+        self.assertIs(dit_map[("double_block", 32)].previous, third_party_patch)
+        self.assertTrue(patcher.model_options["transformer_options"]["minimax_h3_feature_guard_active"])
+
+        # Synthetic packed sequence: text(4), ref_img(16), video(10 frames * 16 tokens = 160) -> seq=180, D=32
+        lat_h, lat_w = 8, 8  # hp=4, wp=4 -> 16 tokens/frame
+        latent_t = 10
+        frame_tokens = 16
+        layout = types.SimpleNamespace(
+            signature=(4, latent_t, lat_h, lat_w, 40),
+            segments=[(0, 4, "text"), (4, 20, "ref_img"), (20, 180, "video")],
+        )
+        h = torch.randn(180, 32) * 0.5
+        # Make clean ref_img centered near 0.0 (std ~0.3) and drifted generated frames shifted by +3.0
+        h[4:20] = torch.randn(16, 32) * 0.3
+        # Add checkerboard spatial HF onto prefix steps 0..4 (tokens 20..100)
+        gy, gx = torch.meshgrid(torch.arange(4), torch.arange(4), indexing="ij")
+        chk = (((gy + gx) % 2).float() * 2.0 - 1.0).reshape(16, 1)
+        h[20:100] = chk.repeat(5, 32) * 2.0
+        # Shift generated frames 5..9 (tokens 100..180)
+        h[100:180] = torch.randn(80, 32) * 0.8 + 3.0
+
+        text_before = h[0:4].clone()
+        ref_before = h[4:20].clone()
+        gen_before = h[100:180].clone()
+        prefix_hf_before = float(h[20:100].pow(2).mean())
+
+        block32_patch = dit_map[("double_block", 32)]
+        out = block32_patch(
+            {"img": h, "layout": layout, "transformer_options": {"minimax_h3_feature_guard_active": True}},
+            {"original_block": lambda a: {"img": a["img"]}},
+        )
+        h_out = out["img"]
+        # Third-party patch still ran; text & ref_img untouched; prefix HF damped;
+        # cross-framing ref_img must NOT pull global mean/std onto generated frames!
+        self.assertEqual(len(third_party_calls), 1)
+        self.assertTrue(torch.equal(h_out[0:4], text_before))
+        self.assertTrue(torch.equal(h_out[4:20], ref_before))
+        self.assertLess(float(h_out[20:100].pow(2).mean()), prefix_hf_before)
+        self.assertTrue(torch.equal(h_out[100:180], gen_before))
+
+        # Fixed Shot Keystone (skip_first=True): same-framing slot 0 stays sharp, slots 1..4 HF-damped,
+        # and generated frames get one-sided contrast cap (never amplified) + gentle mean pull toward slot 0.
+        attach_dit_feature_guard_patches(patcher, prefix_steps=5, strength=0.6, skip_first=True)
+        h_ks = torch.randn(180, 32) * 0.3
+        h_ks[20:36] = torch.randn(16, 32) * 0.25  # clean slot 0 (lower std)
+        h_ks[36:100] = chk.repeat(4, 32) * 2.0    # slots 1..4 with HF spots
+        h_ks[100:180] = torch.randn(80, 32) * 1.2 + 3.0  # over-contrasted & shifted gen frames
+        slot0_before = h_ks[20:36].clone()
+        slots14_hf_before = float(h_ks[36:100].pow(2).mean())
+        gen_std_before = float(h_ks[100:180].std())
+        gen_mean_before = float(h_ks[100:180].mean().abs())
+        ks_patch = patcher.model_options["transformer_options"]["patches_replace"]["dit"][("double_block", 32)]
+        h_ks_out = ks_patch(
+            {"img": h_ks, "layout": layout, "transformer_options": {"minimax_h3_feature_guard_active": True}},
+            {"original_block": lambda a: {"img": a["img"]}},
+        )["img"]
+        self.assertTrue(torch.equal(h_ks_out[20:36], slot0_before))
+        self.assertLess(float(h_ks_out[36:100].pow(2).mean()), slots14_hf_before)
+        self.assertLess(float(h_ks_out[100:180].std()), gen_std_before)
+        self.assertLess(float(h_ks_out[100:180].mean().abs()), gen_mean_before)
+
+        # Removing patches restores third-party patch cleanly
+        remove_dit_feature_guard_patches(patcher)
+        dit_after = patcher.model_options["transformer_options"]["patches_replace"]["dit"]
+        self.assertIs(dit_after[("double_block", 32)], third_party_patch)
+        self.assertNotIn(("double_block", CONTEXT_HF_DAMP_BLOCK_INDICES[0]), dit_after)
+        self.assertFalse(patcher.model_options["transformer_options"]["minimax_h3_feature_guard_active"])
+
+    def test_applier_wires_spectral_clamp_and_feature_guard_in_off_and_keystone_modes(self):
+        cfg_node = nodes.MiniMaxPrefixCacheConfigNode()
+        (cfg_off,) = cfg_node.create_config(
+            cache_mode="Native Masked AV (Recommended)",
+            continuation_frames="22",
+            anchor_sink_mode="Off (Default)",
+            tail_noise_aug=0.0,
+            spectral_clamp_strength=0.55,
+            dit_feature_guard=0.50,
+        )
+        self.assertAlmostEqual(cfg_off.spectral_clamp_strength, 0.55)
+        self.assertAlmostEqual(cfg_off.dit_feature_guard, 0.50)
+
+        applier = nodes.MiniMaxPrefixCacheApplierNode()
+        base_model = _DummyModelPatcher(diffusion_model=_DummyDiffusionModel(num_blocks=50))
+        v1 = torch.randn(1, 24, 22, 8, 8)
+        a1 = torch.randn(1, 32, 2, 120)
+        seg1 = nodes.pack_av_latent(v1, a1)
+        seg1["minimax_video_start_step"] = 0
+        seg1["minimax_audio_start_tick"] = 0
+        target = nodes.pack_av_latent(torch.zeros_like(v1), torch.zeros_like(a1))
+
+        with mock.patch.object(nodes, "_require_native_masked_av_support", return_value=None):
+            m_off, _, _, masked_off = applier.apply_cache(
+                model=base_model,
+                conditioning=[[torch.zeros(1, 4, 16), {}]],
+                cache_config=cfg_off,
+                context_latent=seg1,
+                target_latent=target,
+            )
+        # Even in anchor_sink_mode=Off, both spectral clamp wrapper and DiT feature guard patches attach!
+        self.assertIn(ROOT_SPECTRAL_BASELINE_KEY, masked_off)
+        self.assertTrue(any("minimax_h3_anchor_sink" in d for d in m_off.wrappers.values()))
+        self.assertTrue(m_off.model_options["transformer_options"].get("minimax_h3_feature_guard_active"))
+        self.assertIn(
+            ("double_block", LIGHTING_BLOCK_INDICES[0]),
+            m_off.model_options["transformer_options"]["patches_replace"]["dit"],
+        )
+
+    def test_ref_img_lighting_balance_q_gen_only_and_applier_integration(self):
+        # 1. q_range strictly isolates rebalancing to generated queries [q0:q1], leaving text/audio/prefix bit-exact
+        torch.manual_seed(31)
+        qb = torch.randn(1, 2, 20, 8)
+        kb = torch.randn(1, 2, 20, 8)
+        vb = torch.randn(1, 2, 20, 8)
+        # Layout: text(0:2), ref_img(2:5), audio(5:8), prefix_video(8:13), gen_video(13:20)
+        ki = torch.tensor([2, 3, 4], dtype=torch.long)
+        ci = torch.tensor([8, 9, 10, 11, 12], dtype=torch.long)
+        q_range = (13, 20)
+
+        o_base = torch.nn.functional.scaled_dot_product_attention(qb, kb, vb)
+        o_ref = _balanced_attention_group(qb, kb, vb, ki, ci, balance=1.8, q_range=q_range)
+        # Non-gen queries (text, ref_img, audio, prefix) stay bit-exact untouched!
+        self.assertTrue(torch.allclose(o_ref[:, :, :13], o_base[:, :, :13], atol=1e-5))
+        # Gen video queries strictly move toward ref_img value output
+        oK_gen = torch.nn.functional.scaled_dot_product_attention(qb[:, :, 13:20], kb[:, :, ki], vb[:, :, ki])
+        self.assertLess(
+            float((o_ref[:, :, 13:20] - oK_gen).pow(2).mean()),
+            float((o_base[:, :, 13:20] - oK_gen).pow(2).mean()),
+        )
+
+        # 2. Applier wires ref_lighting_balance in moving-camera (Off / Origin 1f) mode
+        cfg_node = nodes.MiniMaxPrefixCacheConfigNode()
+        (cfg,) = cfg_node.create_config(
+            cache_mode="Native Masked AV (Recommended)",
+            continuation_frames="22",
+            anchor_sink_mode="Off (Default)",
+            ref_lighting_balance=1.7,
+        )
+        self.assertAlmostEqual(cfg.ref_lighting_balance, 1.7)
+
+        diff_model = _DummyDiffusionModel(num_blocks=50)
+        base_model = _DummyModelPatcher(diffusion_model=diff_model)
+        v1 = torch.randn(1, 24, 22, 8, 8)
+        a1 = torch.randn(1, 32, 2, 120)
+        seg1 = nodes.pack_av_latent(v1, a1)
+        seg1["minimax_video_start_step"] = 0
+        seg1["minimax_audio_start_tick"] = 0
+        target = nodes.pack_av_latent(torch.zeros_like(v1), torch.zeros_like(a1))
+
+        applier = nodes.MiniMaxPrefixCacheApplierNode()
+        with mock.patch.object(nodes, "_require_native_masked_av_support", return_value=None):
+            m_ref, _, _, _ = applier.apply_cache(
+                model=base_model,
+                conditioning=[[torch.zeros(1, 4, 16), {}]],
+                cache_config=cfg,
+                context_latent=seg1,
+                target_latent=target,
+            )
+
+        topts_out = m_ref.model_options["transformer_options"]
+        self.assertTrue(topts_out.get("minimax_h3_ref_lighting_active"))
+        self.assertFalse(topts_out.get("minimax_h3_keystone_active"))
+        for b_idx in LIGHTING_BLOCK_INDICES:
+            self.assertIn(f"diffusion_model.blocks.{b_idx}.attn.forward", m_ref.object_patches)
+
+        # Run patched forward on layout WITH ref_img -> produces exact shape
+        patched_fwd = m_ref.object_patches[f"diffusion_model.blocks.{LIGHTING_BLOCK_INDICES[0]}.attn.forward"]
+        # text(4) + ref_img(16) + audio(10) + video(12 frames * 16 tokens = 192) = 222 tokens
+        layout_with_ref = types.SimpleNamespace(
+            signature=(4, 12, 8, 8, 5),
+            segments=[(0, 4, "text"), (4, 20, "ref_img"), (20, 30, "audio"), (30, 222, "video")],
+        )
+        res_with_ref = patched_fwd(
+            torch.randn(222, 16),
+            transformer_options={
+                "minimax_h3_ref_lighting_active": True,
+                "minimax_h3_layout": layout_with_ref,
+                "minimax_head_chunks": 2,
+            },
+        )
+        self.assertEqual(res_with_ref.shape, (222, 16))
+
+        # Run patched forward on layout WITHOUT ref_img or cond -> cleanly falls back to prev_fn (zeros)
+        layout_no_ref = types.SimpleNamespace(
+            signature=(4, 12, 8, 8, 5),
+            segments=[(0, 4, "text"), (4, 14, "audio"), (14, 206, "video")],
+        )
+        res_no_ref = patched_fwd(
+            torch.randn(206, 16),
+            transformer_options={
+                "minimax_h3_ref_lighting_active": True,
+                "minimax_h3_layout": layout_no_ref,
+            },
+        )
+        self.assertTrue(torch.equal(res_no_ref, torch.zeros(206, 16)))
 
 
 if __name__ == "__main__":

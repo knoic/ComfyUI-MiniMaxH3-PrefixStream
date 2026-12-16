@@ -13,11 +13,11 @@ if (typeof document !== "undefined" && !document.getElementById(styleId)) {
 const CONFIG_I18N = {
     zh: {
         presetFixed: "🎯 固定机位",
-        presetFixedTitle: "推荐固定机位长接力：开启首尾双锚定 + 阶梯加噪 0.08 + 光影校平",
+        presetFixedTitle: "推荐固定机位长接力：首尾双锚定 + 阶梯加噪 0.08 + 环内限幅 0.55 + 质感护盾 0.55 + 参考光影 x1.5",
         presetRoPE: "🧭 运镜锚点",
-        presetRoPETitle: "推荐运镜/转场长接力：开启全局 RoPE 首帧锚点 + 阶梯加噪 0.08",
+        presetRoPETitle: "推荐运镜/转场长接力：全局 RoPE 首帧锚点 + 阶梯加噪 0.08 + 环内限幅 0.55 + 质感护盾 0.55 + 参考光影 x1.5",
         presetStd: "⚡ 原生标准",
-        presetStdTitle: "恢复标准原生 AV 遮罩续写，不开启锚点或加噪",
+        presetStdTitle: "原生 AV 遮罩续写（无首段锚点）+ 环内限幅 0.55 + 质感护盾 0.55 + 参考光影 x1.5",
         secAnchor: "首段防劣化策略",
         anchorOff: "⚪ 关闭 (常规续写)",
         anchorOffSub: "仅接上一段尾巴",
@@ -34,6 +34,12 @@ const CONFIG_I18N = {
         overlapRec: "推荐",
         secTailAug: "尾巴条件轻加噪",
         secTailAugTitle: "仅对 DiT 前缀视图施加前重(1.8x)后轻(0.2x)阶梯加噪，输出接缝无损",
+        secSpectralClamp: "环内频谱防斑限幅 (x0)",
+        secSpectralClampTitle: "去噪中段按 5-step 相位单向回拉平坦区高频过冲，零额外 NFE，末步跳过防发糊",
+        secFeatureGuard: "DiT 隐层质感护盾",
+        secFeatureGuardTitle: "blocks 26-47 前缀高频阻尼 + 光影层特征 AdaIN 锚定，零额外 SDPA，固定/运镜通用",
+        secRefLight: "参考图光影层倾斜 (ref_img)",
+        secRefLightTitle: "自由运镜防劣化：在 blocks 31-47 仅对新生成视频帧 Query 将注意力从脏前缀迁回 ref_img（或 Origin 1f），不动文本与音频",
         advTitle: "⚙ 高级音画控制",
         advEngine: "续写引擎",
         advEngineNative: "原生 AV 遮罩 ★",
@@ -52,6 +58,9 @@ const CONFIG_I18N = {
         sumOff: "标准",
         sumFrames: "{n}帧",
         sumAug: "噪{v}",
+        sumClamp: "限{v}",
+        sumGuard: "护{v}",
+        sumRefLight: "光x{v}",
         advSummaryEngineNative: "Native AV",
         advSummaryEngineSafe: "Safe",
         advSummaryAudioAuto: "音频自动",
@@ -62,11 +71,11 @@ const CONFIG_I18N = {
     },
     en: {
         presetFixed: "🎯 Fixed Shot",
-        presetFixedTitle: "Best for locked-camera chains: Keystone + Late Lock + tapered aug 0.08",
+        presetFixedTitle: "Locked-camera chain: Keystone + Late Lock + aug 0.08 + spectral clamp 0.55 + feature guard 0.55 + ref tilt x1.5",
         presetRoPE: "🧭 Moving RoPE",
-        presetRoPETitle: "Best for camera motion: Global RoPE 1f origin anchor + tapered aug 0.08",
+        presetRoPETitle: "Moving camera chain: Global RoPE 1f + aug 0.08 + spectral clamp 0.55 + feature guard 0.55 + ref tilt x1.5",
         presetStd: "⚡ Standard",
-        presetStdTitle: "Standard Native Masked AV continuation with anchors & tail aug off",
+        presetStdTitle: "Standard Native Masked AV (no root anchor) + spectral clamp 0.55 + feature guard 0.55 + ref tilt x1.5",
         secAnchor: "Root Anchor & Anti-Drift",
         anchorOff: "⚪ Off (Standard)",
         anchorOffSub: "Tail context only",
@@ -83,6 +92,12 @@ const CONFIG_I18N = {
         overlapRec: "Rec",
         secTailAug: "Tail Condition Noise Aug",
         secTailAugTitle: "Tapered 1.8x -> 0.2x conditional noise across prefix; outer seam remains bit-exact",
+        secSpectralClamp: "In-Loop Spectral Clamp (x0)",
+        secSpectralClampTitle: "One-sided phase-aligned HF overshoot clamp on flat regions during mid steps (zero NFE)",
+        secFeatureGuard: "DiT Feature Guard",
+        secFeatureGuardTitle: "Mid-late double_block Context HF Damping + Lighting-Block Feature AdaIN (zero extra SDPA)",
+        secRefLight: "Ref Lighting Tilt (ref_img)",
+        secRefLightTitle: "Moving-camera anti-drift: shifts q_gen attention in blocks 31-47 from prefix to clean ref_img (or Origin 1f), untouched text/audio",
         advTitle: "⚙ Advanced A/V Controls",
         advEngine: "Engine Mode",
         advEngineNative: "Native Masked AV ★",
@@ -101,6 +116,9 @@ const CONFIG_I18N = {
         sumOff: "Std",
         sumFrames: "{n}f",
         sumAug: "Aug {v}",
+        sumClamp: "Cmp {v}",
+        sumGuard: "Grd {v}",
+        sumRefLight: "Ref x{v}",
         advSummaryEngineNative: "Native AV",
         advSummaryEngineSafe: "Safe",
         advSummaryAudioAuto: "Audio Auto",
@@ -168,6 +186,9 @@ const RAW_CARRY_MODES = {
 const PRIMARY_OVERLAPS = ["5", "22", "39", "56", "73"];
 const EXTRA_OVERLAPS = ["90", "107", "124", "141", "158", "175", "192"];
 const TAIL_AUG_CHIPS = [0.0, 0.05, 0.08, 0.12];
+const SPECTRAL_CLAMP_CHIPS = [0.0, 0.35, 0.55, 0.75];
+const FEATURE_GUARD_CHIPS = [0.0, 0.35, 0.55, 0.80];
+const REF_LIGHT_CHIPS = [1.0, 1.5, 1.7, 2.0];
 
 function hideNativeConfigWidget(widget) {
     if (!widget) return;
@@ -218,6 +239,9 @@ function setupCacheConfigWidget(node) {
         "audio_continuation_mode",
         "anchor_sink_mode",
         "tail_noise_aug",
+        "spectral_clamp_strength",
+        "dit_feature_guard",
+        "ref_lighting_balance",
     ];
     managedNames.forEach(name => hideNativeConfigWidget(getWidget(name)));
 
@@ -259,6 +283,9 @@ function setupCacheConfigWidget(node) {
             setWidgetVal("cache_mode", RAW_CACHE_MODES.native);
             setWidgetVal("audio_continuation_mode", RAW_AUDIO_MODES.auto);
             setWidgetVal("audio_tail_carryover", RAW_CARRY_MODES.match);
+            setWidgetVal("spectral_clamp_strength", 0.55);
+            setWidgetVal("dit_feature_guard", 0.55);
+            setWidgetVal("ref_lighting_balance", 1.5);
             if (p.key === "fixed") {
                 setWidgetVal("anchor_sink_mode", RAW_ANCHOR_MODES.keystone);
                 setWidgetVal("tail_noise_aug", 0.08);
@@ -427,6 +454,66 @@ function setupCacheConfigWidget(node) {
     augSec.appendChild(augRow);
     container.appendChild(augSec);
 
+    const createQuickSliderSection = (widgetName, minVal, maxVal, stepVal, chips, datasetAttr) => {
+        const sec = document.createElement("div");
+        sec.className = "minimax-cfg-section";
+        const sHead = document.createElement("div");
+        sHead.className = "minimax-cfg-sec-head";
+        const label = document.createElement("span");
+        label.className = "minimax-cfg-sec-label";
+        const badge = document.createElement("span");
+        badge.className = "minimax-cfg-val-badge";
+        sHead.appendChild(label);
+        sHead.appendChild(badge);
+        sec.appendChild(sHead);
+
+        const row = document.createElement("div");
+        row.className = "minimax-cfg-slider-row";
+        const slider = document.createElement("input");
+        slider.type = "range";
+        slider.className = "minimax-cfg-slider";
+        slider.min = String(minVal);
+        slider.max = String(maxVal);
+        slider.step = String(stepVal);
+        stopCanvasPointer(slider);
+        slider.oninput = (e) => {
+            e?.stopPropagation?.();
+            const v = Math.round(Number(slider.value) * 100) / 100;
+            setWidgetVal(widgetName, v);
+            syncUIFromWidgets();
+        };
+        row.appendChild(slider);
+
+        const chipsWrap = document.createElement("div");
+        chipsWrap.className = "minimax-cfg-mini-pills";
+        const chipBtns = chips.map(v => {
+            const btn = document.createElement("button");
+            btn.className = "minimax-cfg-mini-pill";
+            btn.textContent = v === 0 ? "0" : v.toFixed(2);
+            if (btn.dataset && datasetAttr) btn.dataset[datasetAttr] = String(v);
+            stopCanvasPointer(btn);
+            btn.onclick = (e) => {
+                e?.stopPropagation?.();
+                setWidgetVal(widgetName, v);
+                syncUIFromWidgets();
+            };
+            chipsWrap.appendChild(btn);
+            return { btn, val: v };
+        });
+        row.appendChild(chipsWrap);
+        sec.appendChild(row);
+        container.appendChild(sec);
+        return { sec, label, badge, slider, chipBtns };
+    };
+
+    // 4b. In-Loop Spectral Clamp (x0), DiT Feature Guard & Ref Lighting Tilt
+    const clampCtrl = createQuickSliderSection("spectral_clamp_strength", 0, 1, 0.05, SPECTRAL_CLAMP_CHIPS, "spectralClamp");
+    const guardCtrl = createQuickSliderSection("dit_feature_guard", 0, 1, 0.05, FEATURE_GUARD_CHIPS, "featureGuard");
+    const refLightCtrl = createQuickSliderSection("ref_lighting_balance", 1.0, 2.5, 0.1, REF_LIGHT_CHIPS, "refLight");
+    refLightCtrl.chipBtns.forEach(({ btn, val }) => {
+        btn.textContent = val === 1.0 ? "1.0" : `x${val.toFixed(1)}`;
+    });
+
     // 5. Collapsible Advanced A/V Drawer
     const advTrigger = document.createElement("button");
     advTrigger.className = "minimax-cfg-adv-trigger";
@@ -533,6 +620,9 @@ function setupCacheConfigWidget(node) {
         const feather = Number(getWidget("audio_feather_ticks")?.value ?? 0);
         const denoise = Number(getWidget("video_context_denoise")?.value ?? 0);
         const tailAug = Number(getWidget("tail_noise_aug")?.value ?? 0);
+        const spectralClamp = Number(getWidget("spectral_clamp_strength")?.value ?? 0.55);
+        const featureGuard = Number(getWidget("dit_feature_guard")?.value ?? 0.55);
+        const refLight = Number(getWidget("ref_lighting_balance")?.value ?? 1.5);
 
         const isKeystone = isKeystoneVal(anchorMode);
         const isRope = isRopeVal(anchorMode);
@@ -540,16 +630,24 @@ function setupCacheConfigWidget(node) {
 
         // Header summary pill
         const anchorShort = isKeystone ? tc("sumKeystone") : (isRope ? tc("sumRoPE") : tc("sumOff"));
-        summaryBadge.textContent = `${anchorShort} · ${tc("sumFrames", { n: overlapStr })} · ${tc("sumAug", { v: tailAug.toFixed(2) })}`;
+        const summaryParts = [anchorShort, tc("sumFrames", { n: overlapStr }), tc("sumAug", { v: tailAug.toFixed(2) })];
+        if (spectralClamp > 0.005) summaryParts.push(tc("sumClamp", { v: spectralClamp.toFixed(2) }));
+        if (featureGuard > 0.005) summaryParts.push(tc("sumGuard", { v: featureGuard.toFixed(2) }));
+        if (refLight > 1.01) summaryParts.push(tc("sumRefLight", { v: refLight.toFixed(1) }));
+        summaryBadge.textContent = summaryParts.join(" · ");
 
         // Quick preset highlights
+        const hasAntiDriftBundle =
+            Math.abs(spectralClamp - 0.55) < 0.005 &&
+            Math.abs(featureGuard - 0.55) < 0.005 &&
+            Math.abs(refLight - 1.5) < 0.03;
         presetBtns.forEach(({ btn, def }) => {
             btn.textContent = tc(def.labelKey);
             btn.title = tc(def.titleKey);
             let active = false;
-            if (def.key === "fixed") active = isNative && isKeystone && Math.abs(tailAug - 0.08) < 0.005;
-            else if (def.key === "rope") active = isNative && isRope && Math.abs(tailAug - 0.08) < 0.005;
-            else active = isNative && !isKeystone && !isRope && tailAug < 0.005;
+            if (def.key === "fixed") active = isNative && isKeystone && Math.abs(tailAug - 0.08) < 0.005 && hasAntiDriftBundle;
+            else if (def.key === "rope") active = isNative && isRope && Math.abs(tailAug - 0.08) < 0.005 && hasAntiDriftBundle;
+            else active = isNative && !isKeystone && !isRope && tailAug < 0.005 && hasAntiDriftBundle;
             btn.className = "minimax-cfg-preset-btn" + (active ? " active" : "");
         });
 
@@ -588,6 +686,33 @@ function setupCacheConfigWidget(node) {
             btn.className = "minimax-cfg-mini-pill" + (Math.abs(tailAug - val) < 0.005 ? " active" : "");
         });
 
+        // In-Loop Spectral Clamp (x0)
+        clampCtrl.label.textContent = tc("secSpectralClamp");
+        clampCtrl.sec.title = tc("secSpectralClampTitle");
+        clampCtrl.badge.textContent = spectralClamp.toFixed(2);
+        clampCtrl.slider.value = String(spectralClamp);
+        clampCtrl.chipBtns.forEach(({ btn, val }) => {
+            btn.className = "minimax-cfg-mini-pill" + (Math.abs(spectralClamp - val) < 0.005 ? " active" : "");
+        });
+
+        // DiT Feature Guard
+        guardCtrl.label.textContent = tc("secFeatureGuard");
+        guardCtrl.sec.title = tc("secFeatureGuardTitle");
+        guardCtrl.badge.textContent = featureGuard.toFixed(2);
+        guardCtrl.slider.value = String(featureGuard);
+        guardCtrl.chipBtns.forEach(({ btn, val }) => {
+            btn.className = "minimax-cfg-mini-pill" + (Math.abs(featureGuard - val) < 0.005 ? " active" : "");
+        });
+
+        // Ref Lighting Tilt (ref_img)
+        refLightCtrl.label.textContent = tc("secRefLight");
+        refLightCtrl.sec.title = tc("secRefLightTitle");
+        refLightCtrl.badge.textContent = refLight <= 1.01 ? "1.0" : `x${refLight.toFixed(1)}`;
+        refLightCtrl.slider.value = String(refLight);
+        refLightCtrl.chipBtns.forEach(({ btn, val }) => {
+            btn.className = "minimax-cfg-mini-pill" + (Math.abs(refLight - val) < 0.03 ? " active" : "");
+        });
+
         // Advanced summary & drawer
         advTitleSpan.textContent = `${tc("advTitle")} ${advancedOpen ? "▴" : "▾"}`;
         const engShort = isNative ? tc("advSummaryEngineNative") : tc("advSummaryEngineSafe");
@@ -620,7 +745,7 @@ function setupCacheConfigWidget(node) {
     function estimatedDomHeight() {
         const extraRows = moreOverlapsOpen ? Math.ceil(EXTRA_OVERLAPS.length / 6) * 32 : 0;
         const advHeight = advancedOpen ? 268 : 0;
-        return 358 + extraRows + advHeight;
+        return 522 + extraRows + advHeight;
     }
 
     function measureDomHeight() {
