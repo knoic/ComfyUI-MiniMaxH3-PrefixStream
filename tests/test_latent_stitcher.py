@@ -113,6 +113,8 @@ class TestLatentStitcher(unittest.TestCase):
     def test_clip_bin_lineage_auto_stitch_and_stale_start_fallback(self):
         temp_dir = tempfile.mkdtemp(prefix="minimax_latent_chain_")
         old_fp = sys.modules.get("folder_paths")
+        old_env = os.environ.get("MINIMAX_CLIP_BIN_DIR")
+        os.environ["MINIMAX_CLIP_BIN_DIR"] = temp_dir
         try:
             dummy_fp = types.ModuleType("folder_paths")
             dummy_fp.get_output_directory = lambda: temp_dir
@@ -153,6 +155,10 @@ class TestLatentStitcher(unittest.TestCase):
             self.assertEqual(images.shape[0], 124)
             self.assertIsNotNone(audio)
         finally:
+            if old_env is None:
+                os.environ.pop("MINIMAX_CLIP_BIN_DIR", None)
+            else:
+                os.environ["MINIMAX_CLIP_BIN_DIR"] = old_env
             if old_fp is None:
                 sys.modules.pop("folder_paths", None)
             else:
@@ -205,6 +211,8 @@ class TestLatentStitcher(unittest.TestCase):
     def test_lineage_decode_node_single_clip_with_leading_and_trailing_halo(self):
         temp_dir = tempfile.mkdtemp(prefix="minimax_halo_export_")
         old_fp = sys.modules.get("folder_paths")
+        old_env = os.environ.get("MINIMAX_CLIP_BIN_DIR")
+        os.environ["MINIMAX_CLIP_BIN_DIR"] = temp_dir
         try:
             dummy_fp = types.ModuleType("folder_paths")
             dummy_fp.get_output_directory = lambda: temp_dir
@@ -292,6 +300,10 @@ class TestLatentStitcher(unittest.TestCase):
             self.assertIn("lead_crop=56f", rep_5f)
             self.assertIsNotNone(aud_5f)
         finally:
+            if old_env is None:
+                os.environ.pop("MINIMAX_CLIP_BIN_DIR", None)
+            else:
+                os.environ["MINIMAX_CLIP_BIN_DIR"] = old_env
             if old_fp is None:
                 sys.modules.pop("folder_paths", None)
             else:
@@ -386,6 +398,8 @@ class TestLatentStitcher(unittest.TestCase):
         # minimax_prefix_frames (high L1 shot cuts), followed by Shot 4 with minimax_prefix_frames=39.
         temp_dir = tempfile.mkdtemp(prefix="minimax_mixed_legacy_")
         old_fp = sys.modules.get("folder_paths")
+        old_env = os.environ.get("MINIMAX_CLIP_BIN_DIR")
+        os.environ["MINIMAX_CLIP_BIN_DIR"] = temp_dir
         try:
             dummy_fp = types.ModuleType("folder_paths")
             dummy_fp.get_output_directory = lambda: temp_dir
@@ -424,6 +438,10 @@ class TestLatentStitcher(unittest.TestCase):
             self.assertEqual(images.shape[0], 855)
             self.assertIsNotNone(audio)
         finally:
+            if old_env is None:
+                os.environ.pop("MINIMAX_CLIP_BIN_DIR", None)
+            else:
+                os.environ["MINIMAX_CLIP_BIN_DIR"] = old_env
             if old_fp is None:
                 sys.modules.pop("folder_paths", None)
             else:
@@ -462,7 +480,7 @@ class TestLatentStitcher(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as temp_dir, patch.dict(sys.modules, {
             "folder_paths": types.SimpleNamespace(get_output_directory=lambda: temp_dir),
-        }):
+        }), patch.dict(os.environ, {"MINIMAX_CLIP_BIN_DIR": temp_dir}):
             project = "Bridge"
 
             def save(tag, value, steps, parent=None, cut=None, bridge_links=None):
@@ -593,6 +611,8 @@ class TestLatentStitcher(unittest.TestCase):
     def test_mid_clip_branched_lineage_decode_and_trailing_halo_guard(self):
         temp_dir = tempfile.mkdtemp(prefix="minimax_mid_branch_")
         old_fp = sys.modules.get("folder_paths")
+        old_env = os.environ.get("MINIMAX_CLIP_BIN_DIR")
+        os.environ["MINIMAX_CLIP_BIN_DIR"] = temp_dir
         try:
             dummy_fp = types.ModuleType("folder_paths")
             dummy_fp.get_output_directory = lambda: temp_dir
@@ -755,6 +775,10 @@ class TestLatentStitcher(unittest.TestCase):
             self.assertEqual(sub_report["scene_cut_count"], 0)
             self.assertEqual(sub_imgs.shape[0], 226)
         finally:
+            if old_env is None:
+                os.environ.pop("MINIMAX_CLIP_BIN_DIR", None)
+            else:
+                os.environ["MINIMAX_CLIP_BIN_DIR"] = old_env
             if old_fp is None:
                 sys.modules.pop("folder_paths", None)
             else:

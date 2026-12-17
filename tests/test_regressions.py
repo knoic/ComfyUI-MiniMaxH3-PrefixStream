@@ -110,8 +110,11 @@ class StorageRegressions(unittest.TestCase):
         folder_paths.get_output_directory = lambda: self.temp.name
         self.modules = patch.dict(sys.modules, {"folder_paths": folder_paths})
         self.modules.start()
+        self.env = patch.dict(os.environ, {"MINIMAX_CLIP_BIN_DIR": self.temp.name})
+        self.env.start()
 
     def tearDown(self):
+        self.env.stop()
         self.modules.stop()
         self.temp.cleanup()
 

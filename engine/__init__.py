@@ -26,6 +26,11 @@ from .clip_bin_manager import (
     tensor_to_pil,
     create_placeholder_card,
 )
+from .clip_bin_storage import (
+    get_bin_root,
+    get_configured_bin_root,
+    get_default_bin_dir,
+)
 from .timeline_session_manager import (
     TimelineSession,
     get_or_create_timeline_session,
@@ -44,6 +49,9 @@ __all__ = [
     "latent_steps_to_pixel_frames",
     "ClipMeta",
     "get_base_bin_dir",
+    "get_bin_root",
+    "get_configured_bin_root",
+    "get_default_bin_dir",
     "get_project_dir",
     "list_projects",
     "load_project_index",

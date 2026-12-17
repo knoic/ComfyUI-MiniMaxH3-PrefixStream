@@ -31,6 +31,8 @@ def setup_temp_folder_paths():
     dummy_folder_paths = types.ModuleType("folder_paths")
     dummy_folder_paths.get_output_directory = lambda: temp_dir
     sys.modules["folder_paths"] = dummy_folder_paths
+    # Isolate from any real clip_bin_config.json the user may have configured.
+    os.environ["MINIMAX_CLIP_BIN_DIR"] = temp_dir
     return temp_dir
 
 
@@ -390,7 +392,8 @@ class TestClipBin(unittest.TestCase):
             assert clip_item["has_video"] is True
             assert clip_item["video_file"] == "video.mp4"
             assert "video.mp4" in clip_item["video_url"]
-            assert "/view?filename=video.mp4" in clip_item["video_url"]
+            assert clip_item["video_url"].startswith("/minimax/clip_bin/asset?")
+            assert "file=video.mp4" in clip_item["video_url"]
 
             print("test_clip_bin_saver_video_file_name_from_vhs passed!")
         finally:

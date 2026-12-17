@@ -1,7 +1,7 @@
 # ComfyUI-MiniMaxH3-PrefixStream
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.2.0-blue.svg)]()
+[![Version](https://img.shields.io/badge/version-2.3.0-blue.svg)]()
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-green.svg)]()
 [![Model](https://img.shields.io/badge/model-MiniMax--H3-orange.svg)]()
 
@@ -10,6 +10,14 @@ English | [简体中文](README.md)
 A ComfyUI long-video continuation and media-pool studio for **MiniMax H3**. It combines low-intrusion **Native Masked AV** continuation with a **2D Canvas Storyboard Tree** and **combined multi-window continuous AV VAE decoding** to solve most long-form continuation degradation at the root.
 
 ![MiniMax H3 2D Canvas Storyboard Tree](assets/readme/storyboard-tree-en.jpg)
+
+---
+
+## v2.3.0 · Configurable Media Library Directory
+
+- The library root can be configured in [`clip_bin_config.json`](clip_bin_config.json) next to the custom node: leave it empty for the default `Output/minimax_h3_bins`; absolute/relative paths are supported, Windows single backslashes are parsed leniently, and Linux uses POSIX paths;
+- The directory is changed only through the local config file — no web/HTTP setter is exposed — and asset reads, clip deletion, and timeline video access are tightened accordingly;
+- Fixed overflowing long project names, oversized project popovers, and the missing style on the "+ New" button.
 
 ---
 
@@ -89,6 +97,24 @@ Clip Bin Tree Picker (2D Storyboard: project / branch / export range)
 
 > Legacy nodes (`MiniMax Trim Prefix`, `MiniMax Long Video Stitcher`, `MiniMax Disk Video Stream`, and standalone `Save/Load AV Latent`) remain available for backward compatibility.
 
+### Custom Media Library Directory (config file)
+
+Media library data (projects, latents, keyframes, videos and timeline state) defaults to `Output/minimax_h3_bins`. To move it, edit [`clip_bin_config.json`](clip_bin_config.json) in the custom node root:
+
+```json
+{
+  "clip_bin_dir": "D:\\MiniMaxMedia"
+}
+```
+
+- Leave `clip_bin_dir` empty to use the default directory. Absolute paths and paths relative to the ComfyUI root are accepted; missing directories are created automatically.
+- For Windows paths, forward slashes (`D:/MiniMaxMedia`) are recommended; single backslashes (`D:\MiniMaxMedia`) are also parsed leniently when the config is read.
+- On Linux use a POSIX path (e.g. `/data/MiniMaxMedia`). An absolute path written for the other OS is ignored and the default directory is used instead.
+- To share one config between Windows and Linux, use a relative path (e.g. `media_library`, resolved against the ComfyUI root on both platforms).
+- The file is re-read on access: refresh the page or restart ComfyUI after editing (prefer doing this while no job is running).
+- The `MINIMAX_CLIP_BIN_DIR` environment variable also works and takes precedence over the config file.
+- Directory changes are intentionally file-only — there is no web/HTTP endpoint for changing the library root.
+
 ---
 
 ## Example Workflows
@@ -112,7 +138,7 @@ pip install -r requirements.txt
 Restart ComfyUI to load the nodes. Run local verification tests:
 
 ```bash
-python -m unittest tests/test_anchor_sink.py tests/test_h3_grid.py tests/test_latent_stitcher.py tests/test_nodes_and_pipeline.py tests/test_clip_bin.py tests/test_clip_bin_api.py tests/test_regressions.py -v
+python -m unittest tests/test_anchor_sink.py tests/test_h3_grid.py tests/test_latent_stitcher.py tests/test_nodes_and_pipeline.py tests/test_clip_bin.py tests/test_clip_bin_api.py tests/test_clip_bin_storage.py tests/test_regressions.py -v
 node tests/test_clip_bin_frontend.cjs
 ```
 

@@ -890,5 +890,13 @@ class Element {
     await drainTimers();
     context.api.fetchApi = origFetchSort;
 
-    console.log('PASS: gallery/modal/tree metadata escaping, node subscription cleanup, export-only isolation, saver context sync, and zh/en locale switching');
+    // Test 13: Project pill list wraps inside the rail and "+ New" uses the styled class
+    const pickerCssSrc = fs.readFileSync(path.join(__dirname, '../web/clip_bin_picker.css'), 'utf8');
+    for (const selector of ['.minimax-project-pills', '.minimax-project-pill-name', '.minimax-project-add-btn']) {
+        assert.ok(pickerCssSrc.includes(selector), `${selector} is styled`);
+    }
+    assert.ok(/\.minimax-project-pills\s*\{[^}]*flex-wrap:\s*wrap/s.test(pickerCssSrc), 'project pills wrap inside the popover');
+    assert.ok(elements.some(e => e.className === 'minimax-project-add-btn'), 'add-project button uses the styled class');
+
+    console.log('PASS: gallery/modal/tree metadata escaping, node subscription cleanup, export-only isolation, saver context sync, project pill layout, and zh/en locale switching');
 })().catch(error => { console.error(error); process.exitCode = 1; });

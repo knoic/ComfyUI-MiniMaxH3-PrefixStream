@@ -115,6 +115,19 @@
     border-radius: 10px;
     display: flex;
     flex-direction: column;
+    gap: 6px;
+    max-height: 300px;
+    overflow-y: auto;
+    box-sizing: border-box;
+}
+
+.minimax-proj-popover::-webkit-scrollbar {
+    width: 4px;
+}
+
+.minimax-proj-popover::-webkit-scrollbar-thumb {
+    background: #383e4d;
+    border-radius: 999px;
 }
 
 .minimax-project-bar {
@@ -122,6 +135,20 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 6px;
+    flex: 1 1 auto;
+    width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+}
+
+.minimax-project-pills {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
 }
 
 .minimax-project-pill,
@@ -129,6 +156,8 @@
     display: inline-flex;
     align-items: center;
     gap: 5px;
+    max-width: 100%;
+    min-width: 0;
     padding: 6px 10px;
     border-radius: 7px;
     background: #22252e;
@@ -137,7 +166,15 @@
     font-size: 13px;
     font-weight: 600;
     cursor: pointer;
+    box-sizing: border-box;
     transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.minimax-project-pill-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .minimax-project-pill:hover,
@@ -156,6 +193,8 @@
 .minimax-project-pill-count {
     font-size: 12px;
     color: #cbd5e1;
+    flex-shrink: 0;
+    white-space: nowrap;
 }
 
 .minimax-project-add-btn {
@@ -165,9 +204,12 @@
 
 .minimax-project-inline-new {
     display: flex;
+    flex: 0 0 100%;
     width: 100%;
+    min-width: 0;
     gap: 6px;
     margin-top: 4px;
+    box-sizing: border-box;
 }
 
 .minimax-project-input {

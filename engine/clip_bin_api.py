@@ -6,7 +6,7 @@ import logging
 import asyncio
 from .video_path_security import validate_video_path
 from urllib.parse import urlencode
-from typing import Dict, Any, List
+from typing import Dict, Any, List, Optional
 
 logger = logging.getLogger("minimax_clip_bin_api")
 
@@ -37,9 +37,86 @@ from .timeline_session_manager import (
     export_master_to_video_file,
 )
 
+_CLIP_ASSET_EXTENSIONS = tuple(VIDEO_EXTENSIONS) + (".png", ".jpg", ".jpeg", ".webp", ".gif")
+_CLIP_IMAGE_ASSETS = ("preview.png", "first_frame.png", "tail_frame.png")
+
+
+def _safe_asset_basename(name: Any) -> bool:
+    if not isinstance(name, str) or not name or name in (".", ".."):
+        return False
+    return os.path.basename(name) == name and "/" not in name and "\\" not in name
+
+
+def _clip_asset_names(clip_entry: Dict[str, Any]) -> List[str]:
+    """Files this plugin itself stores for a clip (never arbitrary media)."""
+    names = list(_CLIP_IMAGE_ASSETS)
+    names.extend("video" + ext for ext in VIDEO_EXTENSIONS)
+    video_file = clip_entry.get("video_file") if isinstance(clip_entry, dict) else None
+    if isinstance(video_file, str):
+        candidate = video_file.strip()
+        if _safe_asset_basename(candidate) and candidate.lower().endswith(VIDEO_EXTENSIONS):
+            names.append(candidate)
+    return names
+
+
+def _find_clip_entry_for_asset(project_name: str, clip_id: str) -> Optional[Dict[str, Any]]:
+    """Read-only lookup of an indexed clip entry; never creates directories.
+
+    An existing project index is authoritative, so folders that are not clips
+    cannot be served.  For index-less legacy clip folders a valid meta.json is
+    required as proof that the folder is a clip.
+    """
+    p_name = (project_name or "Default_Project").strip()
+    try:
+        project_dir = get_project_dir(p_name, ensure=False)
+    except (ValueError, OSError):
+        return None
+    index_path = os.path.join(project_dir, ".bin_index.json")
+    try:
+        with open(index_path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except FileNotFoundError:
+        data = None
+    except Exception:
+        return None
+    if isinstance(data, dict) and isinstance(data.get("clips"), list):
+        for entry in data["clips"]:
+            if isinstance(entry, dict) and entry.get("clip_id") == clip_id:
+                return entry
+        return None
+    try:
+        clip_dir = get_clip_dir(p_name, clip_id, ensure=False)
+    except ValueError:
+        return None
+    meta_path = os.path.join(clip_dir, "meta.json")
+    if not os.path.isfile(meta_path):
+        return None
+    try:
+        with open(meta_path, "r", encoding="utf-8") as fh:
+            meta = json.load(fh)
+    except Exception:
+        return None
+    if isinstance(meta, dict) and meta.get("clip_id") in (None, "", clip_id):
+        return meta
+    return None
+
+
+def _clip_asset_url(project_name: str, clip_id: str, filename: str) -> str:
+    """Same-origin URL for a clip asset under the active library root.
+
+    This works whether the library lives inside ComfyUI's output directory or
+    on an entirely different drive, where /view would not be able to serve it.
+    """
+    return "/minimax/clip_bin/asset?" + urlencode({
+        "project": project_name,
+        "clip": clip_id,
+        "file": filename,
+    })
+
+
 @project_locked
 def _get_single_project_clips_locked(project_name: str) -> Dict[str, Any]:
-    """Retrieves full clip metadata and relative thumbnail paths for one project under its lock."""
+    """Retrieves full clip metadata and asset URLs for one project under its lock."""
     p_name = (project_name or "Default_Project").strip()
     idx = load_project_index(p_name)
     clips = idx.get("clips", [])
@@ -56,11 +133,14 @@ def _get_single_project_clips_locked(project_name: str) -> Dict[str, Any]:
         except ValueError:
             continue
 
-        # Determine relative subfolder for ComfyUI /view API
+        # Relative subfolder (only meaningful when the clip lives under the
+        # ComfyUI output directory; asset URLs below do not depend on it).
         try:
             subfolder = os.path.relpath(clip_dir, base_dir)
+            if subfolder == "." or subfolder.startswith("..") or os.path.isabs(subfolder):
+                subfolder = ""
         except Exception:
-            subfolder = os.path.join("minimax_h3_bins", p_name, clip_id)
+            subfolder = ""
 
         # Check existing preview files
         tail_path = os.path.join(clip_dir, "tail_frame.png")
@@ -108,15 +188,15 @@ def _get_single_project_clips_locked(project_name: str) -> Dict[str, Any]:
                             pass
 
         has_video = bool(video_file and os.path.isfile(os.path.join(clip_dir, video_file)))
-        video_url = "/view?" + urlencode({"filename": video_file, "subfolder": subfolder, "type": "output"}) if has_video else ""
+        video_url = _clip_asset_url(p_name, clip_id, video_file) if has_video else ""
 
         enriched = dict(c)
         enriched["merge_parent_clip_ids"] = merge_parents.get(clip_id, [])
         enriched["thumbnail_file"] = preview_file
         enriched["subfolder"] = subfolder
-        enriched["thumbnail_url"] = "/view?" + urlencode({"filename": preview_file, "subfolder": subfolder, "type": "output"}) if preview_file else ""
-        enriched["tail_frame_url"] = "/view?" + urlencode({"filename": "tail_frame.png", "subfolder": subfolder, "type": "output"}) if os.path.isfile(tail_path) else ""
-        enriched["first_frame_url"] = "/view?" + urlencode({"filename": "first_frame.png", "subfolder": subfolder, "type": "output"}) if os.path.isfile(first_path) else ""
+        enriched["thumbnail_url"] = _clip_asset_url(p_name, clip_id, preview_file) if preview_file else ""
+        enriched["tail_frame_url"] = _clip_asset_url(p_name, clip_id, "tail_frame.png") if os.path.isfile(tail_path) else ""
+        enriched["first_frame_url"] = _clip_asset_url(p_name, clip_id, "first_frame.png") if os.path.isfile(first_path) else ""
         enriched["has_video"] = has_video
         enriched["video_file"] = video_file if has_video else ""
         enriched["video_url"] = video_url
@@ -228,6 +308,49 @@ def register_clip_bin_routes() -> None:
         project = request.rel_url.query.get("project", "Default_Project")
         data = await asyncio.to_thread(get_project_clips_api, project)
         return web.json_response(data)
+
+    @routes.get("/minimax/clip_bin/asset")
+    async def handle_clip_asset(request):
+        """Serve a preview frame or clip video from the active library root.
+
+        Unlike ComfyUI's /view endpoint this works for library roots outside
+        the output directory.  Only direct image/video files inside a clip
+        directory (no traversal, no links escaping it) are served.
+        """
+        project = request.rel_url.query.get("project", "Default_Project")
+        clip_id = request.rel_url.query.get("clip", "")
+        filename = request.rel_url.query.get("file", "")
+        if not clip_id or not filename:
+            return web.Response(status=400, text="Missing project, clip or file")
+        if (
+            filename in (".", "..")
+            or os.path.basename(filename) != filename
+            or "/" in filename
+            or "\\" in filename
+        ):
+            return web.Response(status=400, text="Invalid file name")
+        if not filename.lower().endswith(_CLIP_ASSET_EXTENSIONS):
+            return web.Response(status=403, text="Unsupported asset type")
+        try:
+            clip_entry = await asyncio.to_thread(_find_clip_entry_for_asset, project, clip_id)
+        except (ValueError, OSError):
+            clip_entry = None
+        if clip_entry is None:
+            return web.Response(status=404, text="Clip not found")
+        allowed_names = {os.path.normcase(name) for name in _clip_asset_names(clip_entry)}
+        if os.path.normcase(filename) not in allowed_names:
+            return web.Response(status=403, text="Unsupported asset type")
+        try:
+            clip_dir = await asyncio.to_thread(get_clip_dir, project, clip_id, False)
+            clip_root = os.path.normcase(os.path.realpath(clip_dir))
+            file_path = os.path.realpath(os.path.join(clip_dir, filename))
+            if os.path.commonpath([clip_root, os.path.normcase(file_path)]) != clip_root:
+                return web.Response(status=403, text="Access forbidden")
+        except (ValueError, OSError):
+            return web.Response(status=403, text="Access forbidden")
+        if not os.path.isfile(file_path):
+            return web.Response(status=404, text="Asset not found")
+        return web.FileResponse(file_path)
 
     @routes.post("/minimax/clip_bin/rate")
     async def handle_rate_clip(request):

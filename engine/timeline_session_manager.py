@@ -36,12 +36,14 @@ from .clip_bin_manager import (
     atomic_write_json,
     pil_to_tensor,
 )
+from .clip_bin_storage import get_bin_root
 
 logger = logging.getLogger("minimax_timeline")
 
 # In-memory LRU session cache for fast interactive ComfyUI execution
 _SESSION_CACHE: Dict[str, "TimelineSession"] = {}
 _SESSION_CACHE_LOCK = threading.RLock()
+_SESSION_CACHE_ROOT: Optional[str] = None
 _VIDEO_PROBE_CACHE: Dict[str, Dict[str, Any]] = {}
 
 
@@ -1336,8 +1338,16 @@ class TimelineSession:
 
 @project_locked
 def get_or_create_timeline_session(project_name: str) -> TimelineSession:
+    global _SESSION_CACHE_ROOT
     p_name = (project_name or "Video_Edit_Project").strip()
     with _SESSION_CACHE_LOCK:
+        # The library directory is read from clip_bin_config.json, so it can
+        # change while the server is running.  Cached sessions belong to the
+        # root they were loaded from; drop them when that root changes.
+        root = get_bin_root(ensure=False)
+        if _SESSION_CACHE_ROOT != root:
+            _SESSION_CACHE.clear()
+            _SESSION_CACHE_ROOT = root
         if p_name not in _SESSION_CACHE:
             _SESSION_CACHE[p_name] = TimelineSession(p_name)
         return _SESSION_CACHE[p_name]

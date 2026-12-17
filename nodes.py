@@ -1434,18 +1434,34 @@ class MiniMaxClipBinSaverNode:
 
         preview_tensor = pil_to_tensor(preview_pil)
 
+        ui_images = []
         try:
             import folder_paths
             base_dir = folder_paths.get_output_directory()
-            subfolder = os.path.relpath(clip_dir, base_dir)
+            image_type = "output"
+            try:
+                subfolder = os.path.relpath(clip_dir, base_dir)
+            except ValueError:
+                subfolder = ""
+            if not subfolder or subfolder == "." or subfolder.startswith("..") or os.path.isabs(subfolder):
+                # The media library lives outside ComfyUI's output directory.
+                # Mirror only the small preview PNG into the temp directory so
+                # the node's standard UI preview keeps working via /view.
+                import shutil as _shutil
+                temp_dir = folder_paths.get_temp_directory()
+                preview_sub = os.path.join("minimax_h3_previews", meta_obj.clip_id)
+                preview_dst_dir = os.path.join(temp_dir, preview_sub)
+                os.makedirs(preview_dst_dir, exist_ok=True)
+                _shutil.copy2(os.path.join(clip_dir, "preview.png"), os.path.join(preview_dst_dir, "preview.png"))
+                subfolder = preview_sub
+                image_type = "temp"
+            ui_images = [{
+                "filename": "preview.png",
+                "subfolder": subfolder,
+                "type": image_type
+            }]
         except Exception:
-            subfolder = ""
-
-        ui_images = [{
-            "filename": "preview.png",
-            "subfolder": subfolder,
-            "type": "output"
-        }]
+            ui_images = []
 
         logger.info("[Clip Bin Saver] Stored clip '%s' in '%s' (%s frames | ⭐%s | tag: %s | video: '%s')",
                     meta_obj.clip_id, project_name, meta_obj.frames, meta_obj.rating, actual_shot, resolved_video_name)

@@ -373,6 +373,8 @@ class TestAnchorSink(unittest.TestCase):
         # 3. Legacy Clip Bin backfill: Shot 1 & Shot 2 saved without sink anchors -> Picker backfills from root!
         temp_dir = tempfile.mkdtemp(prefix="minimax_legacy_sink_")
         old_fp = sys.modules.get("folder_paths")
+        old_env = os.environ.get("MINIMAX_CLIP_BIN_DIR")
+        os.environ["MINIMAX_CLIP_BIN_DIR"] = temp_dir
         try:
             dummy_fp = types.ModuleType("folder_paths")
             dummy_fp.get_output_directory = lambda: temp_dir
@@ -400,6 +402,10 @@ class TestAnchorSink(unittest.TestCase):
             self.assertEqual(len(picked_lat[SINK_ANCHORS_KEY]), 4)
             self.assertTrue(torch.equal(picked_lat[SINK_ANCHORS_KEY][0]["latent"], v1[:, :, :1]))
         finally:
+            if old_env is None:
+                os.environ.pop("MINIMAX_CLIP_BIN_DIR", None)
+            else:
+                os.environ["MINIMAX_CLIP_BIN_DIR"] = old_env
             if old_fp is None:
                 sys.modules.pop("folder_paths", None)
             else:

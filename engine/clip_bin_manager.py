@@ -26,6 +26,7 @@ from typing import Dict, Any, List, Optional, Tuple
 import torch
 from .video_path_security import VIDEO_EXTENSIONS
 from .continuation_state import encode_state, decode_state
+from .clip_bin_storage import get_bin_root
 try:
     import numpy as np
 except ImportError:
@@ -76,13 +77,13 @@ def atomic_write_json(path, data):
             os.remove(tmp)
 
 
-def get_clip_dir(project_name: str, clip_id: str) -> str:
+def get_clip_dir(project_name: str, clip_id: str, ensure: bool = True) -> str:
     """Only direct, non-linked asset directories are accepted."""
     if not isinstance(clip_id, str) or not clip_id or clip_id in (".", ".."):
         raise ValueError("Invalid clip_id")
     if any(not (c.isalnum() or c in "_-") for c in clip_id):
         raise ValueError("clip_id must be a directory identifier, not a path")
-    project = os.path.realpath(get_project_dir(project_name))
+    project = os.path.realpath(get_project_dir(project_name, ensure=ensure))
     path = os.path.join(project, clip_id)
     if os.path.normcase(os.path.realpath(path)) != os.path.normcase(path):
         raise ValueError("Linked clip directories are not supported")
@@ -124,19 +125,16 @@ class ClipMeta:
 
 
 def get_base_bin_dir() -> str:
-    """Returns the base storage directory for all MiniMax Clip Bins."""
-    try:
-        import folder_paths
-        base_dir = folder_paths.get_output_directory()
-    except Exception:
-        base_dir = "output"
-    bin_dir = os.path.join(base_dir, "minimax_h3_bins")
-    os.makedirs(bin_dir, exist_ok=True)
-    return bin_dir
+    """Returns the storage directory for all MiniMax Clip Bins.
+
+    Defaults to ``<ComfyUI output>/minimax_h3_bins``; override it by editing
+    ``clip_bin_config.json`` in this custom node (or via MINIMAX_CLIP_BIN_DIR).
+    """
+    return get_bin_root(ensure=True)
 
 
-def get_project_dir(project_name: str) -> str:
-    """Returns and ensures the path for a given project bin."""
+def get_project_dir(project_name: str, ensure: bool = True) -> str:
+    """Returns the path for a given project bin, creating it unless disabled."""
     safe_name = "".join(c for c in (project_name or "Default_Project") if c.isalnum() or c in ("_", "-", " ")).strip()
     if not safe_name:
         safe_name = "Default_Project"
@@ -144,22 +142,26 @@ def get_project_dir(project_name: str) -> str:
     p_dir = os.path.join(base, safe_name)
     if os.path.normcase(os.path.realpath(p_dir)) != os.path.normcase(p_dir):
         raise ValueError("Linked project directories are not supported")
-    os.makedirs(p_dir, exist_ok=True)
+    if ensure:
+        os.makedirs(p_dir, exist_ok=True)
     return p_dir
 
 
 def list_projects() -> List[str]:
     """Lists all available project bin names."""
-    base_dir = get_base_bin_dir()
-    if not os.path.exists(base_dir):
+    try:
+        base_dir = get_base_bin_dir()
+        if not os.path.exists(base_dir):
+            return ["Default_Project"]
+        projects = []
+        for item in sorted(os.listdir(base_dir)):
+            item_path = os.path.join(base_dir, item)
+            if os.path.isdir(item_path) and not item.startswith("."):
+                projects.append(item)
+    except OSError:
         return ["Default_Project"]
-    projects = []
-    for item in sorted(os.listdir(base_dir)):
-        item_path = os.path.join(base_dir, item)
-        if os.path.isdir(item_path) and not item.startswith("."):
-            projects.append(item)
     if not projects:
-        projects = ["Default_Project"]
+        return ["Default_Project"]
     return projects
 
 
@@ -830,7 +832,7 @@ def get_clips_for_selection(project_name: str, min_rating: int = 1) -> List[Tupl
 
 @project_locked
 def delete_clip_asset(project_name: str, clip_id: str) -> bool:
-    """Safely deletes a clip asset directory and removes it from the project index."""
+    """Safely deletes an indexed clip asset directory, never arbitrary folders."""
     p_name = (project_name or "Default_Project").strip()
     c_id = (clip_id or "").strip()
     if not c_id:
@@ -838,9 +840,18 @@ def delete_clip_asset(project_name: str, clip_id: str) -> bool:
 
     project_dir = get_project_dir(p_name)
     clip_dir = get_clip_dir(p_name, c_id)
+    idx = load_project_index(p_name)
+    indexed = {c.get("clip_id") for c in idx.get("clips", []) if isinstance(c, dict)}
     deleted = False
 
     if os.path.isdir(clip_dir):
+        meta_path = os.path.join(clip_dir, "meta.json")
+        # Deleting recursively is only allowed for a genuine, indexed clip.
+        # This blocks turning the delete API into a directory-removal primitive
+        # if a library root is ever pointed at unrelated folders.
+        if c_id not in indexed or not os.path.isfile(meta_path):
+            logger.warning("[Clip Bin] Refusing to delete unindexed directory '%s'", clip_dir)
+            return False
         try:
             shutil.rmtree(clip_dir)
             deleted = True
@@ -850,7 +861,6 @@ def delete_clip_asset(project_name: str, clip_id: str) -> bool:
             return False
 
     # Update index
-    idx = load_project_index(p_name)
     existing = idx.get("clips", [])
     new_clips = [c for c in existing if c.get("clip_id") != c_id]
     if len(new_clips) != len(existing) or deleted:

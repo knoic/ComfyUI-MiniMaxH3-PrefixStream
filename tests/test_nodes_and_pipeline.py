@@ -6,6 +6,7 @@ import shutil
 import tempfile
 import unittest
 import inspect
+from unittest.mock import patch
 import torch
 
 _repo_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -198,14 +199,17 @@ class TestNodesAndPipeline(unittest.TestCase):
         self.assertEqual(tree_types["optional"]["view_mode"][1]["default"], "Tree (关系树)")
 
         # 3. Test backward-compatibility: call without view_mode (as old workflow would)
-        res1 = picker_node.pick_clip(project_name="Test_Empty_Proj_1", mode="Auto (首段全新 / 后续自动接力)")
-        self.assertIn("result", res1)
-        self.assertEqual(res1["result"][4], "[INITIAL_GENERATION]")
+        with tempfile.TemporaryDirectory(prefix="minimax_picker_test_") as temp_dir, patch.dict(
+            os.environ, {"MINIMAX_CLIP_BIN_DIR": temp_dir}
+        ):
+            res1 = picker_node.pick_clip(project_name="Test_Empty_Proj_1", mode="Auto (首段全新 / 后续自动接力)")
+            self.assertIn("result", res1)
+            self.assertEqual(res1["result"][4], "[INITIAL_GENERATION]")
 
-        # 4. Call tree picker with view_mode explicitly passed
-        res2 = tree_node.pick_clip(project_name="Test_Empty_Proj_2", mode="Auto (首段全新 / 后续自动接力)", view_mode="Tree (关系树)")
-        self.assertIn("result", res2)
-        self.assertEqual(res2["result"][4], "[INITIAL_GENERATION]")
+            # 4. Call tree picker with view_mode explicitly passed
+            res2 = tree_node.pick_clip(project_name="Test_Empty_Proj_2", mode="Auto (首段全新 / 后续自动接力)", view_mode="Tree (关系树)")
+            self.assertIn("result", res2)
+            self.assertEqual(res2["result"][4], "[INITIAL_GENERATION]")
 
     def test_workflow_graph_integrity(self):
         import json

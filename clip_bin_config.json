@@ -1,0 +1,4 @@
+{
+  "_comment": "MiniMax H3 媒体库目录。clip_bin_dir 留空 = 默认目录（ComfyUI/output/minimax_h3_bins）；支持绝对路径或相对 ComfyUI 根目录的路径；Windows 路径推荐正斜杠（如 D:/MiniMaxMedia），单反斜杠也会自动兼容解析；Linux 使用 POSIX 路径（如 /data/MiniMaxMedia）；跨系统共用可填相对路径；与当前系统不匹配的绝对路径会被忽略并回退默认目录；修改后刷新页面即可生效（重启 ComfyUI 亦可）；环境变量 MINIMAX_CLIP_BIN_DIR 优先级更高。\n\nMiniMax H3 media library directory. Leave clip_bin_dir empty to use the default (ComfyUI/output/minimax_h3_bins). Absolute paths or paths relative to the ComfyUI root are accepted. Windows paths: forward slashes (D:/MiniMaxMedia) are recommended; single backslashes are parsed leniently too. On Linux use a POSIX path (/data/MiniMaxMedia). Use a relative path to share one config across operating systems. Absolute paths written for another OS are ignored and fall back to the default directory. Refresh the page after editing (or restart ComfyUI). The MINIMAX_CLIP_BIN_DIR environment variable takes precedence.",
+  "clip_bin_dir": ""
+}

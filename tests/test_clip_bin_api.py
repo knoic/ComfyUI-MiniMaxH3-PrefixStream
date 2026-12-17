@@ -3,7 +3,9 @@
 import os
 import sys
 import shutil
+import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -21,6 +23,11 @@ from engine.clip_bin_api import (
 
 class TestClipBinAPI(unittest.TestCase):
     def setUp(self):
+        self._bin_root = tempfile.mkdtemp(prefix="minimax_clip_bin_api_")
+        self.addCleanup(shutil.rmtree, self._bin_root, True)
+        env_patch = patch.dict(os.environ, {"MINIMAX_CLIP_BIN_DIR": self._bin_root})
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
         self.project_name = "Test_API_Project"
         self.p_dir = get_project_dir(self.project_name)
         if os.path.exists(self.p_dir):
@@ -72,7 +79,7 @@ class TestClipBinAPI(unittest.TestCase):
         self.assertEqual(clips[0]["rating"], 5)
         self.assertEqual(clips[0]["shot_tag"], "Shot 2B_拔刀")
         self.assertEqual(clips[0]["parent_clip_id"], meta1.clip_id)
-        self.assertTrue(clips[0]["thumbnail_url"].startswith("/view?filename="))
+        self.assertTrue(clips[0]["thumbnail_url"].startswith("/minimax/clip_bin/asset?"))
 
         # Test rating update API
         success = update_clip_rating_api(self.project_name, meta1.clip_id, 5)

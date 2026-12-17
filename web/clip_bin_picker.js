@@ -746,7 +746,7 @@ function createVisualProjectBar({ getCurrent, onSelect }) {
             setTimeout(() => input.focus?.(), 0);
         } else {
             const addBtn = document.createElement("button");
-            addBtn.className = "minimax-project-add-pill";
+            addBtn.className = "minimax-project-add-btn";
             addBtn.textContent = t("newProjectBtn");
             addBtn.title = t("newProjectTitle");
             addBtn.onclick = (e) => {

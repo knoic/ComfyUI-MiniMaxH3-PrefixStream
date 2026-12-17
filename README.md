@@ -1,7 +1,7 @@
 # ComfyUI-MiniMaxH3-PrefixStream
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.2.0-blue.svg)]()
+[![Version](https://img.shields.io/badge/version-2.3.0-blue.svg)]()
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-green.svg)]()
 [![Model](https://img.shields.io/badge/model-MiniMax--H3-orange.svg)]()
 
@@ -10,6 +10,14 @@
 面向 **MiniMax H3** 的长视频续写与媒体库工作台套件：用原生分流遮罩（Native Masked AV）低侵入接力生成，配合 **2D Canvas 故事板树谱** 与 **多窗口组合 Latent 连续解码**，从根源上解决分段续写的画质与音质劣化问题。
 
 ![MiniMax H3 2D Canvas 故事板树谱](assets/readme/storyboard-tree-zh.jpg)
+
+---
+
+## v2.3.0 · 可配置媒体库目录
+
+- 媒体库根目录可通过插件目录下的 [`clip_bin_config.json`](clip_bin_config.json) 配置：留空沿用默认 `Output/minimax_h3_bins`，支持绝对/相对路径，Windows 单反斜杠自动兼容，Linux 使用 POSIX 路径；
+- 目录切换只通过本地配置文件完成，不暴露网页/HTTP 修改入口，并收紧资源读取、镜头删除与时间线视频校验；
+- 修复项目选择器长项目名溢出、面板超高与「+ 新建」按钮样式缺失。
 
 ---
 
@@ -89,6 +97,24 @@ Clip Bin Tree Picker (2D 故事板：选项目 / 选分支 / 设导出起点)
 
 > 兼容旧工作流的 `MiniMax Trim Prefix`、`MiniMax Long Video Stitcher`、`MiniMax Disk Video Stream` 与独立 `Save/Load AV Latent` 节点均保持保留。
 
+### 自定义媒体库目录（配置文件）
+
+媒体库数据（项目、Latent、关键帧、视频与时间线状态）默认保存在 `Output/minimax_h3_bins`。需要更换位置时，编辑自定义节点根目录下的 [`clip_bin_config.json`](clip_bin_config.json)：
+
+```json
+{
+  "clip_bin_dir": "D:\\MiniMaxMedia"
+}
+```
+
+- `clip_bin_dir` 留空即使用默认目录；支持绝对路径或相对 ComfyUI 根目录的路径，目录不存在会自动创建；
+- Windows 路径推荐用正斜杠（如 `D:/MiniMaxMedia`），单个反斜杠（`D:\MiniMaxMedia`）也会在读取时自动兼容解析；
+- Linux 下填写 POSIX 路径（如 `/data/MiniMaxMedia`）；与当前系统不匹配的 Windows/Linux 绝对路径会被忽略并回退默认目录；
+- 需要在 Windows / Linux 间共用同一份配置时，可填相对路径（如 `media_library`，相对 ComfyUI 根目录解析）；
+- 配置文件会在读取时重新加载，修改后刷新页面/重启 ComfyUI 即可生效（建议在无任务运行时修改）；
+- 也可用环境变量 `MINIMAX_CLIP_BIN_DIR`（优先级高于配置文件）；
+- 目录切换只通过本地配置文件完成，不提供网页/HTTP 修改入口。
+
 ---
 
 ## 示例工作流
@@ -112,7 +138,7 @@ pip install -r requirements.txt
 重启 ComfyUI 后即可使用。本地运行单元测试：
 
 ```bash
-python -m unittest tests/test_anchor_sink.py tests/test_h3_grid.py tests/test_latent_stitcher.py tests/test_nodes_and_pipeline.py tests/test_clip_bin.py tests/test_clip_bin_api.py tests/test_regressions.py -v
+python -m unittest tests/test_anchor_sink.py tests/test_h3_grid.py tests/test_latent_stitcher.py tests/test_nodes_and_pipeline.py tests/test_clip_bin.py tests/test_clip_bin_api.py tests/test_clip_bin_storage.py tests/test_regressions.py -v
 node tests/test_clip_bin_frontend.cjs
 ```
 
