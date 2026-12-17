@@ -45,7 +45,7 @@ try:
     )
     from .pipeline.long_video_director import LongVideoSession
     from .pipeline.disk_stream import MiniMaxDiskVideoStreamNode
-    from .pipeline.native_masked_av import apply_native_masked_av, latent_boundaries
+    from .pipeline.native_masked_av import apply_native_masked_av, apply_native_masked_bridge, latent_boundaries
     from .pipeline.anchor_sink import (
         ANCHOR_SINK_MODES,
         DEEP_SINK_GAP_FRAMES,
@@ -65,6 +65,7 @@ try:
     )
     from .pipeline.latent_stitcher import (
         stitch_latent_chain,
+        load_bridge_context,
         load_clip_bin_lineage_latents,
         decode_clip_bin_lineage_range,
         decode_single_clip_with_context,
@@ -126,7 +127,7 @@ except (ImportError, ValueError):
     )
     from pipeline.long_video_director import LongVideoSession
     from pipeline.disk_stream import MiniMaxDiskVideoStreamNode
-    from pipeline.native_masked_av import apply_native_masked_av, latent_boundaries
+    from pipeline.native_masked_av import apply_native_masked_av, apply_native_masked_bridge, latent_boundaries
     from pipeline.anchor_sink import (
         ANCHOR_SINK_MODES,
         DEEP_SINK_GAP_FRAMES,
@@ -146,6 +147,7 @@ except (ImportError, ValueError):
     )
     from pipeline.latent_stitcher import (
         stitch_latent_chain,
+        load_bridge_context,
         load_clip_bin_lineage_latents,
         decode_clip_bin_lineage_range,
         decode_single_clip_with_context,
@@ -385,8 +387,8 @@ def _has_audio_reference(conditioning: Any) -> bool:
     return False
 
 
-def _drop_head_keyframes(conditioning: Any, protected_frames: int):
-    """Remove native keyframes that collide with the hard-protected masked head."""
+def _keep_window_keyframes(conditioning: Any, protected_frames: int, end_frame: Optional[int] = None):
+    """Keep native keyframes within the editable frame interval."""
     if not conditioning:
         return conditioning
     out = []
@@ -399,7 +401,8 @@ def _drop_head_keyframes(conditioning: Any, protected_frames: int):
         prior = updated.get("minimax_keyframes") or []
         updated["minimax_keyframes"] = [
             dict(kf) for kf in prior
-            if float(kf.get("resolved_frame_index", 0)) >= float(protected_frames)
+            if float(kf.get("resolved_frame_index", 0)) >= protected_frames
+            and (end_frame is None or float(kf.get("resolved_frame_index", 0)) < end_frame)
         ]
         out.append([embedding, updated])
     return out
@@ -527,6 +530,7 @@ class MiniMaxPrefixCacheApplierNode:
             target_latent = dict(target_latent)
             target_latent.pop(ANCHOR_KEY, None)
             target_latent.pop("minimax_prefix_frames", None)
+            target_latent.pop("minimax_bridge", None)
             target_latent["minimax_video_start_step"] = 0
             target_latent["minimax_audio_start_tick"] = 0
             target_latent["minimax_global_origin_frame"] = 0
@@ -553,6 +557,36 @@ class MiniMaxPrefixCacheApplierNode:
                 out_latent = dict(out_latent)
                 out_latent["minimax_prefix_frames"] = int(sess.last_rolling_frames)
             return (patched_model, out_cond, sess, out_latent)
+
+        bridge = (ctx_target or {}).get("minimax_bridge_context")
+        if bridge:
+            if not cfg.is_native_masked_av_mode():
+                raise ValueError("Two-sided regeneration requires Native Masked AV mode.")
+            _require_native_masked_av_support()
+            target_v, target_a = _unpack_latent(target_latent)
+            left_v, left_a = bridge["left_video"], bridge["left_audio"]
+            lead_steps, lead_ticks = left_v.shape[2], left_a.shape[-1]
+            out_v, out_a, vm, am = apply_native_masked_bridge(
+                target_v, target_a, left_v, left_a, bridge["right_video"], bridge["right_audio"],
+                bridge["keep_steps"] - lead_steps, bridge["keep_ticks"] - lead_ticks,
+            )
+            # Guides outside the generated interval would compete with the frozen context.
+            out_cond = _keep_window_keyframes(conditioning, bridge["prefix_frames"], bridge["keep_frames"])
+            masked = pack_av_latent(out_v, out_a, target_latent)
+            masked["noise_mask"] = _pack_nested_streams(vm, am)
+            masked["minimax_prefix_frames"] = bridge["prefix_frames"]
+            masked["minimax_global_origin_frame"] = (
+                int(ctx_target.get("minimax_global_origin_frame", 0))
+                + bridge["left_end_frames"] - bridge["prefix_frames"]
+            )
+            for key in (SINK_ANCHORS_KEY, ROOT_SPECTRAL_BASELINE_KEY):
+                if key in ctx_target:
+                    masked[key] = ctx_target[key]
+            masked["minimax_bridge"] = {key: value for key, value in bridge.items() if not torch.is_tensor(value)}
+            sess.last_rolling_steps = lead_steps
+            sess.last_rolling_frames = bridge["prefix_frames"]
+            sess.is_current_clip_trimmed = False
+            return model, out_cond, sess, masked
 
         if cfg.is_native_masked_av_mode():
             if ctx_target is None:
@@ -612,7 +646,7 @@ class MiniMaxPrefixCacheApplierNode:
                 if any(text in str(exc) for text in geometry_errors):
                     return safe_native_result(exc)
                 raise
-            out_cond = _drop_head_keyframes(conditioning, int(plan["actual_context_frames"]))
+            out_cond = _keep_window_keyframes(conditioning, int(plan["actual_context_frames"]))
             if effective_audio_mode == "Native Audio Guide":
                 # Use the same native condition consumed by MiniMaxH3AddGuide.
                 # Freeze only video: audio rows keep their stream timestep.
@@ -1330,6 +1364,22 @@ class MiniMaxClipBinSaverNode:
         if video is None:
             raise ValueError("MiniMaxClipBinSaver: latent contains no video samples.")
 
+        bridge = latent.get("minimax_bridge")
+        if isinstance(clip_context, dict) and clip_context.get("bridge_requested") and not bridge:
+            raise ValueError("Pass the two-sided masked latent through the sampler to Clip Bin Saver.")
+        if bridge:
+            if ((parent_clip_id and parent_clip_id != bridge["left_clip_id"])
+                    or (clip_context and ctx_proj and project_name != bridge["project"])):
+                raise ValueError("The saver project and parent must match the two-sided regeneration source.")
+            if (audio_lat is None or video.shape[2] <= bridge["keep_steps"]
+                    or audio_lat.shape[-1] <= bridge["keep_ticks"]):
+                raise ValueError("The sampled latent is missing the protected right-side context.")
+            project_name = bridge["project"]
+            parent_clip_id = bridge["left_clip_id"]
+            parent_end_steps, parent_end_frames = bridge["left_end_steps"], bridge["left_end_frames"]
+            video = video[:, :, :bridge["keep_steps"]].contiguous()
+            audio_lat = audio_lat[..., :bridge["keep_ticks"]].contiguous()
+
         images = _standardize_image_tensor(images)
         audio = _standardize_audio_dict(audio)
 
@@ -1379,6 +1429,7 @@ class MiniMaxClipBinSaverNode:
             parent_end_steps=parent_end_steps,
             parent_end_frames=parent_end_frames,
             link_type=link_type,
+            bridge_links=bridge,
         )
 
         preview_tensor = pil_to_tensor(preview_pil)
@@ -1496,6 +1547,14 @@ class MiniMaxClipBinPickerNode:
                     "default": "Deck (卡片流)",
                     "tooltip": "【界面展现模式】卡片横向滚动流 或 分支血缘拓扑树（亦可在节点界面顶部一键切换）"
                 }),
+                "export_replacement": ("STRING", {
+                    "default": "",
+                    "tooltip": "【导出路线】媒体库选择的双端重生成版本与汇合片段。",
+                }),
+                "bridge_selection": ("STRING", {
+                    "default": "",
+                    "tooltip": "双端重生成设置，由媒体库的片段详情填写。",
+                }),
             }
         }
 
@@ -1515,6 +1574,8 @@ class MiniMaxClipBinPickerNode:
         export_start_clip_id: str = "",
         branch_cut_frames: int = 0,
         scene_cut_after_id: str = "",
+        export_replacement: str = "",
+        bridge_selection: str = "",
         **kwargs,
     ) -> str:
         p_name = (project_name or "Default_Project").strip()
@@ -1527,6 +1588,8 @@ class MiniMaxClipBinPickerNode:
             str(export_start_clip_id or ""),
             str(int(branch_cut_frames or 0)),
             str(scene_cut_after_id or ""),
+            str(export_replacement or ""),
+            str(bridge_selection or ""),
         ]
         try:
             proj_dir = get_project_dir(p_name)
@@ -1558,11 +1621,15 @@ class MiniMaxClipBinPickerNode:
         branch_cut_frames: int = 0,
         view_mode: str = "Deck (卡片流)",
         scene_cut_after_id: str = "",
+        export_replacement: str = "",
+        bridge_selection: str = "",
         **kwargs
     ) -> Dict[str, Any]:
         p_name = (project_name or "Default_Project").strip()
         custom_p = (custom_clip_path or "").strip().strip('"').strip("'")
 
+        if bridge_selection and (custom_p or branch_cut_frames or scene_cut_after_id or mode.startswith("Force Initial")):
+            raise ValueError("Two-sided regeneration needs the original predecessor selected with no custom cut.")
         if custom_p and os.path.isdir(custom_p):
             target_clip_dir = custom_p
             p_name = os.path.basename(os.path.dirname(custom_p)) or p_name
@@ -1580,6 +1647,8 @@ class MiniMaxClipBinPickerNode:
             )
 
             if is_initial_mode:
+                if bridge_selection:
+                    raise ValueError("Two-sided regeneration needs an archived predecessor.")
                 cut_req = (scene_cut_after_id or "").strip()
                 resolved_cut_parent = ""
                 if cut_req and clips:
@@ -1774,17 +1843,32 @@ class MiniMaxClipBinPickerNode:
                     target_clip_id, frames, meta_dict.get("rating", 3), meta_dict.get("shot_tag", ""))
 
         import json as _json
-        lineage_payload = _json.dumps({
+        lineage = {
             "project": p_name,
             "start_clip_id": (export_start_clip_id or "").strip(),
             "end_clip_id": target_clip_id,
-        }, ensure_ascii=False)
+        }
+        if export_replacement:
+            route = _json.loads(export_replacement)
+            merge_id = route.get("merge_clip_id")
+            if merge_id and route.get("project", p_name) == p_name:
+                lineage.update(merge_clip_id=merge_id, replacement_clip_id=route["replacement_clip_id"])
+        lineage_payload = _json.dumps(lineage, ensure_ascii=False)
         clip_context = {
             "project_name": p_name,
             "clip_id": target_clip_id,
             "prev_latent": out_latent,
             "lineage": lineage_payload,
         }
+        if bridge_selection:
+            request = _json.loads(bridge_selection)
+            if request["project"] != p_name or request["left_clip_id"] != target_clip_id:
+                raise ValueError("Two-sided regeneration source changed. Reopen the original clip to set it again.")
+            bridge = load_bridge_context(
+                p_name, out_latent, request["original_clip_id"], request["rejoin_clip_id"], target_clip_id,
+            )
+            out_latent["minimax_bridge_context"] = bridge
+            clip_context["bridge_requested"] = True
         if parent_end_steps is not None:
             clip_context["parent_end_steps"] = parent_end_steps
             clip_context["parent_end_frames"] = parent_end_frames
@@ -2282,12 +2366,15 @@ class MiniMaxClipBinLineageDecodeNode:
         project_name = ""
         start_clip_id = ""
         end_clip_id = raw
+        replacement_clip_id = merge_clip_id = ""
         if raw.startswith("{"):
             try:
                 parsed = _json.loads(raw)
                 project_name = str(parsed.get("project", "") or "").strip()
                 start_clip_id = str(parsed.get("start_clip_id", "") or "").strip()
                 end_clip_id = str(parsed.get("end_clip_id", "") or "").strip()
+                replacement_clip_id = str(parsed.get("replacement_clip_id") or "").strip()
+                merge_clip_id = str(parsed.get("merge_clip_id") or "").strip()
             except Exception as exc:
                 raise ValueError(f"Invalid lineage JSON: {exc}") from exc
 
@@ -2300,6 +2387,8 @@ class MiniMaxClipBinLineageDecodeNode:
             video_vae=video_vae,
             audio_vae=audio_vae,
             start_clip_id=start_clip_id,
+            replacement_clip_id=replacement_clip_id,
+            merge_clip_id=merge_clip_id,
             use_context_halo=bool(use_context_halo),
             audio_chunk_core_ticks=int(audio_chunk_core_ticks),
             audio_chunk_halo_ticks=int(audio_chunk_halo_ticks),

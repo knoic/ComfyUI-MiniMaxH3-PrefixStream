@@ -1,7 +1,7 @@
 # ComfyUI-MiniMaxH3-PrefixStream
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.1.0-blue.svg)]()
+[![Version](https://img.shields.io/badge/version-2.2.0-blue.svg)]()
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-green.svg)]()
 [![Model](https://img.shields.io/badge/model-MiniMax--H3-orange.svg)]()
 
@@ -10,6 +10,18 @@ English | [简体中文](README.md)
 A ComfyUI long-video continuation and media-pool studio for **MiniMax H3**. It combines low-intrusion **Native Masked AV** continuation with a **2D Canvas Storyboard Tree** and **combined multi-window continuous AV VAE decoding** to solve most long-form continuation degradation at the root.
 
 ![MiniMax H3 2D Canvas Storyboard Tree](assets/readme/storyboard-tree-en.jpg)
+
+---
+
+## v2.2.0 · Two-Sided Regeneration
+
+Retake a clip in the middle of a sequence and keep the original. Both versions rejoin the same downstream clip.
+
+![Shot 9 retake shortcut with dashed links to the tail of Shot 8 and the head of Shot 10](assets/readme/two-sided-retake.png)
+
+1. In the Storyboard Tree, hover over **Shot 9** and click **Retake**. If several next clips are available, choose the one to rejoin in the sidebar and confirm.
+2. The dashed lines show the audio and video context locked during sampling: the **tail of Shot 8** and the **head of Shot 10**. Use **Native Masked AV**, edit the prompt for Shot 9, and queue generation.
+3. Once the take is saved, click the **Original** or **Retake** card. The blue route runs through that version, rejoins at the same Shot 10, and continues to the endpoint. Click **Export Only** when the route is ready.
 
 ---
 

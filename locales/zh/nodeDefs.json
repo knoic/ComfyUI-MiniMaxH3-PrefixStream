@@ -166,7 +166,9 @@
       "export_start_clip_id": { "name": "导出起点 ID", "tooltip": "可选：自定义故事线导出的起始镜头 ID；留空从根镜头导出到当前节点。" },
       "branch_cut_frames": { "name": "截断接续帧数", "tooltip": "0 表示从片尾接续；大于 0 时按 H3 网格相位从该帧截断并分叉新支线。" },
       "view_mode": { "name": "视图模式", "tooltip": "在关系树拓扑图与卡片流之间切换。" },
-      "scene_cut_after_id": { "name": "切镜衔接镜头 ID", "tooltip": "可选：切镜新场景时记录紧接在哪段镜头之后，实现零潜空间继承、多场景有序全片导出。" }
+      "scene_cut_after_id": { "name": "切镜衔接镜头 ID", "tooltip": "可选：切镜新场景时记录紧接在哪段镜头之后，实现零潜空间继承、多场景有序全片导出。" },
+      "export_replacement": { "name": "导出路线", "tooltip": "选择双端重生成版本和汇合片段。" },
+      "bridge_selection": { "name": "双端重生成", "tooltip": "由媒体库片段详情设置。" }
     },
     "outputs": {
       "0": { "name": "Latent", "tooltip": "选中镜头（或经分叉截断后）的完整 AV Latent。" },
@@ -190,7 +192,9 @@
       "export_start_clip_id": { "name": "导出起点 ID", "tooltip": "可选：自定义故事线导出的起始镜头 ID；留空从根镜头导出到当前节点。" },
       "branch_cut_frames": { "name": "截断接续帧数", "tooltip": "0 表示从片尾接续；大于 0 时按 H3 网格相位从该帧截断并分叉新支线。" },
       "view_mode": { "name": "视图模式", "tooltip": "在卡片流与关系树之间切换。" },
-      "scene_cut_after_id": { "name": "切镜衔接镜头 ID", "tooltip": "可选：切镜新场景时记录紧接在哪段镜头之后，实现零潜空间继承、多场景有序全片导出。" }
+      "scene_cut_after_id": { "name": "切镜衔接镜头 ID", "tooltip": "可选：切镜新场景时记录紧接在哪段镜头之后，实现零潜空间继承、多场景有序全片导出。" },
+      "export_replacement": { "name": "导出路线", "tooltip": "选择双端重生成版本和汇合片段。" },
+      "bridge_selection": { "name": "双端重生成", "tooltip": "由媒体库片段详情设置。" }
     },
     "outputs": {
       "0": { "name": "Latent", "tooltip": "选中镜头（或经分叉截断后）的完整 AV Latent。" },
@@ -214,7 +218,9 @@
       "export_start_clip_id": { "name": "导出起点 ID", "tooltip": "可选：自定义故事线导出的起始镜头 ID；留空从根镜头导出到当前节点。" },
       "branch_cut_frames": { "name": "截断接续帧数", "tooltip": "0 表示从片尾接续；大于 0 时按 H3 网格相位从该帧截断并分叉新支线。" },
       "view_mode": { "name": "视图模式", "tooltip": "在卡片流与关系树之间切换。" },
-      "scene_cut_after_id": { "name": "切镜衔接镜头 ID", "tooltip": "可选：切镜新场景时记录紧接在哪段镜头之后，实现零潜空间继承、多场景有序全片导出。" }
+      "scene_cut_after_id": { "name": "切镜衔接镜头 ID", "tooltip": "可选：切镜新场景时记录紧接在哪段镜头之后，实现零潜空间继承、多场景有序全片导出。" },
+      "export_replacement": { "name": "导出路线", "tooltip": "选择双端重生成版本和汇合片段。" },
+      "bridge_selection": { "name": "双端重生成", "tooltip": "由媒体库片段详情设置。" }
     },
     "outputs": {
       "0": { "name": "Latent", "tooltip": "选中镜头（或经分叉截断后）的完整 AV Latent。" },

@@ -161,3 +161,28 @@ def apply_native_masked_av(
         "video_context_denoise": context_denoise,
     })
     return out_video, out_audio, video_mask, audio_mask, plan
+
+
+def apply_native_masked_bridge(target_video, target_audio, left_video, left_audio, right_video, right_audio,
+                               body_steps, body_ticks):
+    """Build one sampling window with frozen AV on both sides of the new body."""
+    if target_video is None or target_audio is None:
+        raise ValueError("Two-sided regeneration requires a target with both H3 latent streams.")
+    if (target_video.shape[0] != 1 or target_audio.shape[0] != 1
+            or any(z.shape[:2] + z.shape[3:] != target_video.shape[:2] + target_video.shape[3:]
+                   for z in (left_video, right_video))
+            or any(z.shape[:-1] != target_audio.shape[:-1] for z in (left_audio, right_audio))):
+        raise ValueError("Two-sided regeneration requires batch size 1 and matching archived AV geometry.")
+
+    # The archived cut points set the length. The target supplies the sampling format and device.
+    video = torch.cat((left_video.to(target_video),
+                       target_video.new_zeros((*target_video.shape[:2], body_steps, *target_video.shape[3:])),
+                       right_video.to(target_video)), dim=2)
+    audio = torch.cat((left_audio.to(target_audio), target_audio.new_zeros((*target_audio.shape[:-1], body_ticks)),
+                       right_audio.to(target_audio)), dim=-1)
+    video_mask = video.new_zeros((1, 1, *video.shape[2:]), dtype=torch.float32)
+    audio_mask = audio.new_zeros((1, 1, *audio.shape[2:]), dtype=torch.float32)
+    lead_steps, lead_ticks = left_video.shape[2], left_audio.shape[-1]
+    video_mask[:, :, lead_steps:lead_steps + body_steps] = 1
+    audio_mask[..., lead_ticks:lead_ticks + body_ticks] = 1
+    return video, audio, video_mask, audio_mask

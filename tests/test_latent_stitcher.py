@@ -1,11 +1,13 @@
 """Unit tests for P0 multi-window latent concatenation and continuous chunked AV VAE decode."""
 
+import json
 import os
 import shutil
 import sys
 import tempfile
 import types
 import unittest
+from unittest.mock import patch
 import torch
 import torch.nn.functional as F
 
@@ -14,8 +16,9 @@ if _repo_dir not in sys.path:
     sys.path.insert(0, _repo_dir)
 
 import nodes
-from engine.clip_bin_manager import save_clip_asset
-from engine.h3_grid import latent_steps_to_pixel_frames
+from engine.clip_bin_manager import load_clip_asset, rebuild_project_index, save_clip_asset
+from engine.clip_bin_api import get_project_clips_api
+from engine.h3_grid import FRAME_PER_TOKEN, latent_steps_to_pixel_frames
 from pipeline.latent_stitcher import (
     decode_audio_chunked,
     decode_video_continuous,
@@ -443,6 +446,118 @@ class TestLatentStitcher(unittest.TestCase):
         seam = a_all[0, 0, 0, 203:207]
         self.assertTrue(torch.all((seam > 0.0) & (seam < 1.0)))
         self.assertTrue(torch.all(seam[1:] > seam[:-1]))
+
+    def test_two_sided_second_clip_regeneration_and_shared_export(self):
+        class TokenVideoVAE(_DummyVideoVAE):
+            def decode(self, v):
+                self.calls.append(tuple(v.shape))
+                spans = torch.tensor([FRAME_PER_TOKEN[k % 5] for k in range(v.shape[2])])
+                frames = v[0, 0, :, 0, 0].repeat_interleave(spans)
+                return frames.view(1, -1, 1, 1, 1).expand(-1, -1, 2, 2, 3).contiguous()
+
+        class CapturingAudioVAE(_ConvAudioVAE):
+            def decode(self, a):
+                self.latent = a.clone()
+                return super().decode(a)
+
+        with tempfile.TemporaryDirectory() as temp_dir, patch.dict(sys.modules, {
+            "folder_paths": types.SimpleNamespace(get_output_directory=lambda: temp_dir),
+        }):
+            project = "Bridge"
+
+            def save(tag, value, steps, parent=None, cut=None):
+                frames = latent_steps_to_pixel_frames(steps)
+                v = torch.full((1, 24, steps, 2, 2), value)
+                a = torch.full((1, 32, 2, round(frames * 40 / 24)), value)
+                if parent:
+                    # Archived heads deliberately disagree with previous clips.
+                    v[:, :, :7] = 0.8
+                    a[..., :37] = 0.8
+                meta, _, _ = save_clip_asset(
+                    v, a, None, project_name=project, shot_tag=tag, parent_clip_id=parent, save_video=False,
+                    continuation_state={"minimax_prefix_frames": 22} if parent else None,
+                    parent_end_steps=cut, parent_end_frames=latent_steps_to_pixel_frames(cut) if cut else None,
+                )
+                return meta.clip_id
+
+            root = save("Original 1", 0.01, 22)
+            old_second = save("Original 2", 0.02, 17, root, cut=17)
+            shared = save("Original 3", 0.03, 17, old_second, cut=12)
+            endpoint = shared
+            for idx in range(4, 13):
+                endpoint = save(f"Original {idx}", idx / 100.0, 17, endpoint)
+
+            picker = nodes.MiniMaxClipBinTreePickerNode()
+            settings = {"project": project, "left_clip_id": root, "original_clip_id": old_second, "rejoin_clip_id": shared}
+            source, _, _, _, _, _, context = picker.pick_clip(
+                project_name=project, clip_selection=root, bridge_selection=json.dumps(settings),
+            )["result"]
+            target = nodes.pack_av_latent(torch.zeros(1, 24, 2, 2, 2), torch.zeros(1, 32, 2, 8))
+            with patch.object(nodes, "_require_native_masked_av_support"):
+                _, _, _, masked = nodes.MiniMaxPrefixCacheApplierNode().apply_cache(
+                    object(), [], context_latent=source, target_latent=target,
+                )
+            v, a = nodes._unpack_latent(masked)
+            vm, am = nodes._unpack_latent({"samples": masked["noise_mask"]})
+            self.assertEqual(v.shape[2], 18)
+            self.assertEqual(a.shape[-1], 100)
+            self.assertEqual(vm[0, 0, :, 0, 0].tolist(), [0] * 7 + [1] * 5 + [0] * 6)
+            self.assertEqual(am[0, 0, 0].tolist(), [0] * 37 + [1] * 28 + [0] * 35)
+            self.assertTrue(torch.all(v[:, :, :7] == 0.01))
+            self.assertTrue(torch.all(a[..., :37] == 0.01))
+            self.assertTrue(torch.all(v[:, :, 12:] == 0.03))
+            self.assertTrue(torch.all(a[..., 65:] == 0.03))
+
+            # Simulate the sampler writing only where the two masks permit it.
+            sampled = nodes.pack_av_latent(torch.where(vm == 1, 0.9, v), torch.where(am == 1, 0.9, a), masked)
+            preview, preview_audio, preview_frames = nodes.MiniMaxContextAVVAEDecodeNode().decode_with_context(
+                TokenVideoVAE(), sampled, audio_vae=CapturingAudioVAE(800), clip_context=context,
+            )
+            self.assertEqual(preview_frames, 17)
+            self.assertTrue(torch.all(preview == 0.9))
+            self.assertEqual(preview_audio["waveform"].shape[-1], round(17 * 32000 / 24))
+            new_second = nodes.MiniMaxClipBinSaverNode().save_clip(
+                sampled, clip_context=context, shot_tag="New 2", save_video=False,
+            )["result"][0]
+            saved_v, saved_a, _, _, saved_meta = load_clip_asset(project, new_second)
+            self.assertEqual((saved_v.shape[2], saved_a.shape[-1], saved_meta["frames"]), (12, 65, 17))
+            self.assertEqual(saved_meta["parent_end_steps"], 17)
+            self.assertEqual(load_clip_asset(project, shared)[-1]["parent_clip_id"], old_second)
+            # Rebuild the index to prove the merge is persisted in the new take's metadata.
+            rebuild_project_index(project)
+            clips = {c["clip_id"]: c for c in get_project_clips_api(project)["clips"]}
+            self.assertEqual(clips[shared]["merge_parent_clip_ids"], [new_second])
+
+            decoder = nodes.MiniMaxClipBinLineageDecodeNode()
+            original_payload = picker.pick_clip(project_name=project, clip_selection=endpoint)["result"][5]
+            original, _, original_frames, _ = decoder.export_lineage(TokenVideoVAE(), original_payload)
+            route = {"merge_clip_id": shared, "replacement_clip_id": new_second}
+            payload = picker.pick_clip(project_name=project, clip_selection=endpoint,
+                                       export_replacement=json.dumps(route))["result"][5]
+            video_vae = TokenVideoVAE()
+            audio_vae = CapturingAudioVAE(800)
+            edited, _, frames, report = decoder.export_lineage(
+                video_vae, payload, audio_vae=audio_vae, audio_chunk_core_ticks=9999,
+            )
+            root_end, shared_start = 56, 73
+            self.assertEqual(frames, original_frames)
+            self.assertEqual(len(video_vae.calls), 1)
+            self.assertTrue(torch.equal(edited[:root_end], original[:root_end]))
+            self.assertTrue(torch.all(edited[root_end:shared_start] == 0.9))
+            self.assertTrue(torch.equal(edited[shared_start:], original[shared_start:]))
+            self.assertTrue(torch.all(audio_vae.latent[..., 93:121] == 0.9))
+            self.assertTrue(torch.all(audio_vae.latent[..., 121:126] == 0.03))
+            self.assertIn("12 clip(s)", report)
+            self.assertNotIn("cut)", report)
+            self.assertNotIn(new_second, [c["clip_id"] for c in load_clip_bin_lineage_latents(project, endpoint)])
+
+            from_shared = json.loads(payload)
+            from_shared["start_clip_id"] = shared
+            suffix, _, _, _ = decoder.export_lineage(TokenVideoVAE(), json.dumps(from_shared), use_context_halo=False)
+            self.assertTrue(torch.equal(suffix, edited[shared_start:]))
+            invalid = {**json.loads(payload), "replacement_clip_id": root}
+            with self.assertRaisesRegex(ValueError, "merge route is no longer available"):
+                decoder.export_lineage(TokenVideoVAE(), json.dumps(invalid))
 
     def test_mid_clip_branched_lineage_decode_and_trailing_halo_guard(self):
         temp_dir = tempfile.mkdtemp(prefix="minimax_mid_branch_")

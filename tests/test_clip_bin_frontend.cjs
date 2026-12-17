@@ -25,6 +25,7 @@ class Element {
     dispatch(type, evt = {}) {
         for (const fn of (this._listeners?.[type] || [])) fn(evt);
     }
+    setAttribute(name, value) { this[name] = value; }
     querySelector() { return new Element('placeholder'); }
     querySelectorAll() { return []; }
     remove() {}
@@ -39,6 +40,7 @@ class Element {
     const clip2 = { clip_id: hostile, shot_tag: hostile, prompt: hostile, parent_clip_id: 'shot1_id',
         created_at: hostile, frames: hostile, duration_seconds: hostile, fps: hostile,
         rating: 3, has_video: true, video_url: '/view?filename=video.mp4' };
+    let clips = [clip1, clip2];
     const timers = [];
     const listeners = new Map();
     let currentLocale = 'zh';
@@ -50,7 +52,7 @@ class Element {
             registerExtension() {},
             extensionManager: { setting: { get: (k) => (k === 'Comfy.Locale' ? currentLocale : null) } },
         },
-        api: { fetchApi: async () => ({ ok: true, json: async () => ({ clips: [clip1, clip2] }) }),
+        api: { fetchApi: async () => ({ ok: true, json: async () => ({ clips }) }),
             addEventListener: (key, fn) => listeners.set(key, fn),
             removeEventListener: key => listeners.delete(key) },
         setTimeout: fn => { timers.push(fn); return timers.length; }, clearTimeout() {},
@@ -196,6 +198,194 @@ class Element {
     assert.equal(mockGraph._nodes.find(n => n.id === 20).mode, 2, 'LineageDecode restored to muted');
     assert.equal(mockGraph._nodes.find(n => n.id === 21).mode, 2, 'VHS Export restored to muted');
     assert.equal(mockGraph._nodes.find(n => n.id === 51).mode, 0, 'Sampler restored to active');
+
+    // Arm two-sided sampling from the original middle clip, then simulate the saver completing it.
+    const middle = { ...clip2, clip_id: 'middle', shot_tag: 'Shot 2', has_video: false };
+    const shared = { ...clip1, clip_id: 'shared', shot_tag: 'Shot 3', parent_clip_id: middle.clip_id };
+    const endpoint = { ...clip1, clip_id: 'end', parent_clip_id: shared.clip_id };
+    const replacement = { ...clip1, clip_id: 'replacement', parent_clip_id: clip1.clip_id,
+        bridge_original_clip_id: middle.clip_id, bridge_rejoin_clip_id: shared.clip_id };
+    const cut = { ...clip1, clip_id: 'cut', parent_clip_id: middle.clip_id, link_type: 'scene_cut' };
+    clips = [clip1, middle, shared, endpoint, cut];
+    const clipSelection = { name: 'clip_selection', value: endpoint.clip_id };
+    const exportStart = { name: 'export_start_clip_id', value: '' };
+    const exportReplacement = { name: 'export_replacement', value: '' };
+    const bridgeSelection = { name: 'bridge_selection', value: '' };
+    const viewMode = { name: 'view_mode', value: 'Deck (卡片流)' };
+    const bridgePicker = Object.assign(pickerInGraph, {
+        type: 'MiniMaxClipBinPicker', size: [540, 380], addDOMWidget() {}, setSize() {},
+        widgets: [clipSelection, exportStart, exportReplacement, bridgeSelection, viewMode],
+    });
+    const beforeBridgeCount = elements.length;
+    context.setupClipBinPickerWidget(bridgePicker);
+    await drainTimers();
+    const bridgeEls = () => elements.slice(beforeBridgeCount);
+    const bridgeButtons = bridgeEls().filter(e => e.className?.includes('minimax-clip-bridge-btn'));
+    assert.equal(bridgeButtons.length, 2, 'only clips with two valid context clips offer a retake');
+    const bridgeButton = bridgeButtons.find(e => e.parentNode.children.some(child => child.innerText === 'Shot 2'));
+    assert.ok(bridgeButton, 'the original middle clip offers regeneration on its card');
+    const promptCount = queuedSnapshots.length;
+    bridgeButton.onclick({ stopPropagation() {} });
+    await drainTimers();
+    assert.equal(queuedSnapshots.length, promptCount, 'arming the action leaves time to edit the prompt');
+    assert.equal(clipSelection.value, clip1.clip_id);
+    const expectedBridge = {
+        project: 'Default_Project', left_clip_id: clip1.clip_id, original_clip_id: middle.clip_id,
+        rejoin_clip_id: shared.clip_id, export_end_clip_id: endpoint.clip_id,
+    };
+    assert.deepEqual(JSON.parse(bridgeSelection.value), expectedBridge);
+    assert.ok(htmlWrites.some(value => value.includes('锁定 Shot 1 片尾') && value.includes('锁定 Shot 3 片头')));
+    assert.ok(!bridgeEls().some(e => e.className === 'minimax-modal-meta'), 'the shortcut works without opening details');
+
+    const bridgeCanvas = bridgeEls().find(e => e.className === 'minimax-tree-canvas');
+    const drawnText = new Map();
+    const curves = [];
+    let camera, zoom, dash, start;
+    bridgeCanvas.getContext = () => new Proxy({
+        clearRect() { drawnText.clear(); curves.length = 0; },
+        translate(x, y) { camera = { x, y }; },
+        scale(x) { zoom = x; },
+        setLineDash(value) { dash = value; },
+        moveTo(x, y) { start = [x, y]; },
+        bezierCurveTo(...args) { curves.push({ start, end: args.slice(-2), dash: Array.from(dash || []) }); },
+        measureText(text) { return { width: text.length * 7 }; },
+        fillText(text, x, y) { drawnText.set(text, { x, y }); },
+        createLinearGradient() { return { addColorStop() {} }; },
+    }, { get: (target, key) => target[key] ?? (() => {}) });
+    function pointer(kind, point) {
+        bridgeCanvas.dispatch(kind, { button: 0, clientX: camera.x + point.x * zoom, clientY: camera.y + point.y * zoom });
+    }
+    function clickTree(point) {
+        pointer('mousedown', point);
+        pointer('mouseup', point);
+    }
+    function assertPendingBridge() {
+        const scene = bridgePicker._minimaxTreeScene;
+        const original = scene.placed.find(p => p.item.id === middle.clip_id);
+        const next = scene.placed.find(p => p.item.id === shared.clip_id);
+        assert.equal(scene.ghostNode.col, original.col);
+        assert.ok(scene.ghostNode.row > original.row);
+        assert.equal(scene.ghostEdge.from.item.id, clip1.clip_id);
+        assert.equal(scene.ghostRejoinEdge.from, scene.ghostNode);
+        assert.equal(scene.ghostRejoinEdge.toId, shared.clip_id);
+        assert.ok(curves.some(c => c.dash.join(',') === '7,5' && c.start[0] === scene.ghostEdge.from.x + 224 &&
+            c.end[0] === scene.ghostNode.x && c.end[1] === scene.ghostNode.y + 81), 'draws a dashed line into the pending card');
+        assert.ok(curves.some(c => c.dash.join(',') === '7,5' && c.start[0] === scene.ghostNode.x + 224 &&
+            c.end[0] === next.x && c.end[1] === next.y + 81), 'draws a dashed line back to Shot 3');
+        for (const text of ['重生成 Shot 2', '锁定 Shot 1 片尾', '锁定 Shot 3 片头', '调整提示词后排队']) {
+            assert.ok(drawnText.has(text), `pending card shows ${text}`);
+        }
+    }
+    viewMode.callback('Tree (关系树)');
+    await drainTimers();
+    assertPendingBridge();
+
+    const cancel = bridgeEls().find(e => e.innerText === '取消重生成设置');
+    cancel.onclick();
+    const alternative = { ...clip1, clip_id: 'other', shot_tag: 'Shot 3B', parent_clip_id: middle.clip_id };
+    clips = [...clips, alternative];
+    clipSelection.value = endpoint.clip_id;
+    clipSelection.callback(endpoint.clip_id);
+    await drainTimers();
+    assert.equal(bridgePicker._minimaxTreeScene.ghostRejoinEdge, null, 'ordinary continuation keeps only its input edge');
+    bridgeEls().find(e => e.innerText === '⛶ 全览').onclick();
+    await drainTimers();
+    const originalCard = () => bridgePicker._minimaxTreeScene.placed.find(p => p.item.id === middle.clip_id);
+    function toggleOriginalCollapse() {
+        const { x, y } = originalCard();
+        clickTree({ x: x + 224 + 6, y: y + 81 });
+    }
+    toggleOriginalCollapse();
+    await drainTimers();
+    assert.ok(!bridgePicker._minimaxTreeScene.placed.some(p => p.item.id === shared.clip_id), 'the old branch is collapsed');
+    pointer('mousemove', { x: originalCard().x + 20, y: originalCard().y + 50 });
+    await drainTimers();
+    const shortcut = drawnText.get('重生成');
+    assert.ok(shortcut, 'hovering the middle clip draws a shortcut');
+    assert.equal(bridgePicker._minimaxHitTestTree(shortcut.x, shortcut.y).kind, 'bridge');
+    clickTree(shortcut);
+    const choice = bridgeEls().find(e => e.className?.includes('minimax-bridge-choice'));
+    const prepare = bridgeEls().find(e => e.className?.includes('minimax-bridge-prepare'));
+    assert.equal(choice.style.display, '');
+    assert.equal(choice.value, shared.clip_id, 'preselects the next clip on the active route');
+    assert.ok(choice.children.some(e => e.value === alternative.clip_id));
+    assert.ok(!choice.children.some(e => e.value === cut.clip_id), 'scene cuts are excluded from the choices');
+    assert.equal(bridgeSelection.value, '', 'multiple candidates require a choice before arming');
+    prepare.onclick();
+    await drainTimers();
+    assert.deepEqual(JSON.parse(bridgeSelection.value), expectedBridge);
+    assertPendingBridge();
+
+    const focusPath = bridgeEls().find(e => e.innerText === '仅看当前主线');
+    const search = bridgeEls().find(e => e.className?.includes('minimax-rail-search'));
+    focusPath.onclick();
+    search.value = 'no search matches';
+    search.dispatch('input');
+    await drainTimers();
+    assertPendingBridge();
+    focusPath.onclick();
+    await drainTimers();
+    toggleOriginalCollapse();
+    search.value = '';
+    search.dispatch('input');
+    await drainTimers();
+
+    clips = [{ ...shared, merge_parent_clip_ids: [replacement.clip_id] }, endpoint, replacement, middle, clip1];
+    await bridgePicker._minimaxReloadClips();
+    await drainTimers();
+    assert.equal(bridgeSelection.value, '', 'arming clears after a new take is saved');
+    assert.equal(bridgePicker._minimaxTreeScene.ghostRejoinEdge, null);
+    assert.equal(clipSelection.value, endpoint.clip_id, 'export endpoint is restored');
+    assert.equal(JSON.parse(exportReplacement.value).replacement_clip_id, replacement.clip_id);
+    assert.equal(bridgePicker._minimaxTreeScene.placed.filter(e => e.item.id === shared.clip_id).length, 1);
+    function clickVersionCard(clipId) {
+        const entry = bridgePicker._minimaxTreeScene.placed.find(p => p.item.id === clipId);
+        assert.ok(entry, `${clipId} has a visible card`);
+        clickTree({ x: entry.x + 20, y: entry.y + 50 });
+    }
+    function assertFullRoute(version) {
+        const scene = bridgePicker._minimaxTreeScene;
+        assert.equal(clipSelection.value, endpoint.clip_id);
+        assert.deepEqual(Array.from(scene.exportOrderMap.keys()), [clip1.clip_id, version.clip_id, shared.clip_id, endpoint.clip_id]);
+        assert.equal(scene.edges.filter(e => e.inPath).length, 3);
+        assert.ok(scene.edges.some(e => e.inPath && e.from.item.id === version.clip_id && e.toId === shared.clip_id));
+    }
+    assertFullRoute(replacement);
+    assert.ok(drawnText.has('原版') && drawnText.has('新版'), 'both versions are identified on their cards');
+    focusPath.onclick();
+    await drainTimers();
+    clickVersionCard(middle.clip_id);
+    await drainTimers();
+    assert.equal(exportReplacement.value, '', 'clicking the original card switches back to the original route');
+    assertFullRoute(middle);
+    clickVersionCard(replacement.clip_id);
+    await drainTimers();
+    assertFullRoute(replacement);
+    clickVersionCard(shared.clip_id);
+    await drainTimers();
+    assert.equal(clipSelection.value, shared.clip_id, 'a shared card still selects the endpoint');
+    assert.equal(JSON.parse(exportReplacement.value).replacement_clip_id, replacement.clip_id, 'changing the endpoint on the shared suffix preserves the take');
+    focusPath.onclick();
+    clipSelection.value = clip1.clip_id;
+    clipSelection.callback(clip1.clip_id);
+    await drainTimers();
+    clickVersionCard(replacement.clip_id);
+    await drainTimers();
+    assertFullRoute(replacement);
+    assert.equal(queuedSnapshots.length, promptCount, 'switching routes does not queue generation or export');
+    const bridgeExport = elements.slice(beforeBridgeCount).find(e => e.className === 'minimax-export-only-btn');
+    let bridgeExportQueued = false;
+    context.app.queuePrompt = async () => {
+        bridgeExportQueued = true;
+        assert.equal(clipSelection.value, endpoint.clip_id);
+        assert.equal(JSON.parse(exportReplacement.value).merge_clip_id, shared.clip_id);
+        assert.equal(mockGraph._nodes.find(n => n.id === 51).mode, 2, 'merge export skips sampling');
+    };
+    await bridgeExport.onclick();
+    assert.ok(bridgeExportQueued);
+    bridgePicker.onRemoved();
+    await drainTimers();
+    clips = [clip1, clip2];
 
     // Test 4: Saver hides entire project bar when clip_context is linked
     const beforeSaverCount = elements.length;

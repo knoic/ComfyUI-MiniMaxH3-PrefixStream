@@ -1,7 +1,7 @@
 # ComfyUI-MiniMaxH3-PrefixStream
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.1.0-blue.svg)]()
+[![Version](https://img.shields.io/badge/version-2.2.0-blue.svg)]()
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-green.svg)]()
 [![Model](https://img.shields.io/badge/model-MiniMax--H3-orange.svg)]()
 
@@ -10,6 +10,18 @@
 面向 **MiniMax H3** 的长视频续写与媒体库工作台套件：用原生分流遮罩（Native Masked AV）低侵入接力生成，配合 **2D Canvas 故事板树谱** 与 **多窗口组合 Latent 连续解码**，从根源上解决分段续写的画质与音质劣化问题。
 
 ![MiniMax H3 2D Canvas 故事板树谱](assets/readme/storyboard-tree-zh.jpg)
+
+---
+
+## v2.2.0 · 双端重生成
+
+中间某段需要重做时，可以保留原版，让新版接回同一个后续镜头。
+
+![Shot 9 的重生成入口与两条虚线，分别连接 Shot 8 片尾和 Shot 10 片头](assets/readme/two-sided-retake.png)
+
+1. 在关系树里把鼠标移到 **Shot 9** 的小卡片上，点击 **「重生成」**。如果有多个可接回的镜头，在侧栏选好目标并确认。
+2. 两条虚线表示采样时锁定的音视频上下文，即 **Shot 8 的片尾**和 **Shot 10 的片头**。保持 **Native Masked AV** 模式，改好 Shot 9 的提示词后正常排队。
+3. 保存后，直接点 **「原版」** 或 **「新版」** 卡片。蓝线会经过所选版本，从同一个 Shot 10 接到末段。确认路线后点 **「仅导出」**。
 
 ---
 

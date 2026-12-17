@@ -17,7 +17,8 @@ try:
         latent_steps_to_pixel_frames,
         pixel_frames_to_latent_steps,
     )
-    from ..engine.clip_bin_manager import list_projects, load_clip_asset, load_project_index
+    from ..engine.clip_bin_manager import get_merge_parents, list_projects, load_clip_asset, load_project_index
+    from .native_masked_av import latent_boundaries
     from .seam_protector import _standardize_image_tensor, _standardize_audio_dict, fit_audio_length
 except (ImportError, ValueError):
     from engine.h3_grid import (
@@ -25,7 +26,8 @@ except (ImportError, ValueError):
         latent_steps_to_pixel_frames,
         pixel_frames_to_latent_steps,
     )
-    from engine.clip_bin_manager import list_projects, load_clip_asset, load_project_index
+    from engine.clip_bin_manager import get_merge_parents, list_projects, load_clip_asset, load_project_index
+    from pipeline.native_masked_av import latent_boundaries
     from pipeline.seam_protector import _standardize_image_tensor, _standardize_audio_dict, fit_audio_length
 
 logger = logging.getLogger("minimax_prefix_stream")
@@ -262,7 +264,7 @@ def stitch_latent_chain(
                 curr_video=v,
                 prev_total_steps=total_video_steps,
                 curr_start_step=start_step,
-                auto_detect=True,
+                auto_detect=not meta.get("bridge_rejoin"),
             )
             effective_phase = (start_step + overlap_steps) % 5
             expected_phase = total_video_steps % 5
@@ -303,7 +305,7 @@ def stitch_latent_chain(
                         f"entire audio latent ({a.shape[-1]} ticks)"
                     )
                 xfade = min(
-                    max(0, int(audio_latent_crossfade_ticks)),
+                    0 if meta.get("bridge_rejoin") else max(0, int(audio_latent_crossfade_ticks)),
                     audio_overlap_ticks,
                     int(audio_parts[-1].shape[-1]),
                 )
@@ -361,6 +363,99 @@ def stitch_latent_chain(
     return combined_video, combined_audio, summary
 
 
+def _load_lineage_entry(project_name: str, clip_id: str, index_meta: Dict[str, Any]) -> Dict[str, Any]:
+    v, a, _, _, meta = load_clip_asset(project_name, clip_id)
+    entry: Dict[str, Any] = {
+        "samples": (v, a) if a is not None else v,
+        "clip_id": clip_id,
+        "link_type": str(meta.get("link_type") or index_meta.get("link_type") or "continue").strip() or "continue",
+        "minimax_video_start_step": int(meta.get("minimax_video_start_step", 0)),
+        "minimax_audio_start_tick": int(meta.get("minimax_audio_start_tick", 0)),
+    }
+    for key in ("minimax_prefix_frames", "parent_end_steps", "parent_end_frames", "bridge_rejoin_overlap_frames"):
+        if meta.get(key) is not None:
+            entry[key] = int(meta[key])
+    return entry
+
+
+def load_bridge_context(
+    project_name: str, left_latent: Dict[str, Any], original_id: str, rejoin_id: str, left_id: str,
+) -> Dict[str, Any]:
+    """Use the same overlap and parent cut points as the original export route."""
+    by_id = {c["clip_id"]: c for c in load_project_index(project_name).get("clips", [])}
+    original, rejoin = by_id.get(original_id), by_id.get(rejoin_id)
+    if (not original or not rejoin or original.get("parent_clip_id") != left_id
+            or rejoin.get("parent_clip_id") != original_id
+            or original.get("link_type") == "scene_cut" or rejoin.get("link_type") == "scene_cut"):
+        raise ValueError("Two-sided regeneration needs a continuation with an original predecessor and successor.")
+
+    lv, la, left = _extract_av_tensors(left_latent)
+    ov, oa, old = _extract_av_tensors(_load_lineage_entry(project_name, original_id, original))
+    rv, ra, right = _extract_av_tensors(_load_lineage_entry(project_name, rejoin_id, rejoin))
+    if any(z is None for z in (lv, la, ov, oa, rv, ra)):
+        raise ValueError("Two-sided regeneration needs archived video and audio latents on all three clips.")
+
+    lstart = left.get("minimax_video_start_step", 0)
+    ostart = old.get("minimax_video_start_step", 0)
+    rstart = right.get("minimax_video_start_step", 0)
+    lend = old.get("parent_end_steps", lv.shape[2])
+    oend = right.get("parent_end_steps", ov.shape[2])
+    if ostart % 5 or not (0 < lend <= lv.shape[2] and 0 < oend <= ov.shape[2]):
+        raise ValueError("Two-sided regeneration requires valid phase-aligned archive cut points.")
+
+    fallback = int(right.get("minimax_prefix_frames") or 0)
+    prefix_steps, prefix_frames, _ = _resolve_overlap_steps(
+        old, fallback, ov.shape[2], lv[:, :, :lend], ov, lstart + lend, ostart,
+    )
+    right_skip, right_overlap_frames, _ = _resolve_overlap_steps(
+        right, prefix_frames, rv.shape[2], ov[:, :, :oend], rv, ostart + oend, rstart,
+    )
+    if (not 0 < prefix_steps <= lend or oend <= prefix_steps
+            or (lstart + lend - prefix_steps) % 5
+            or (rstart + right_skip - ostart - oend) % 5):
+        raise ValueError("Two-sided regeneration requires compatible overlaps and a nonempty replacement interval.")
+
+    left_bounds = latent_boundaries(lend, lstart)
+    left_end_frames = old.get("parent_end_frames", left_bounds[-1])
+    left_end_tick = (la.shape[-1] if lend == lv.shape[2]
+                     else min(la.shape[-1], round(left_end_frames * AUDIO_HZ / FPS)))
+    prefix_ticks = round(prefix_frames * AUDIO_HZ / FPS)
+    keep_frames = latent_boundaries(oend)[-1]
+    original_end_frames = right.get("parent_end_frames", keep_frames)
+    keep_ticks = (oa.shape[-1] if oend == ov.shape[2]
+                  else min(oa.shape[-1], round(original_end_frames * AUDIO_HZ / FPS)))
+    right_skip_ticks = round(right_overlap_frames * AUDIO_HZ / FPS)
+    right_bounds = latent_boundaries(rv.shape[2] - right_skip, rstart + right_skip)
+    # Choose the largest head within roughly one second that fits both streams.
+    right_steps, right_ticks = 0, 0
+    start_tick = round(keep_frames * AUDIO_HZ / FPS)
+    for steps, frames in enumerate(right_bounds[1:], start=1):
+        ticks = round((keep_frames + frames) * AUDIO_HZ / FPS) - start_tick
+        if frames > 22 or right_skip_ticks + ticks > ra.shape[-1]:
+            break
+        right_steps, right_ticks = steps, ticks
+    if left_end_tick < prefix_ticks or keep_ticks <= prefix_ticks or right_steps == 0 or right_ticks <= 0:
+        raise ValueError("Two-sided regeneration has insufficient archived AV context at a cut point.")
+
+    return {
+        "left_video": lv[:, :, lend - prefix_steps:lend].clone(),
+        "left_audio": la[..., left_end_tick - prefix_ticks:left_end_tick].clone(),
+        "right_video": rv[:, :, right_skip:right_skip + right_steps].clone(),
+        "right_audio": ra[..., right_skip_ticks:right_skip_ticks + right_ticks].clone(),
+        "keep_steps": oend,
+        "keep_ticks": keep_ticks,
+        "keep_frames": keep_frames,
+        "prefix_frames": prefix_frames,
+        "bridge_rejoin_overlap_frames": right_overlap_frames,
+        "left_end_steps": lend,
+        "left_end_frames": left_end_frames,
+        "original_clip_id": original_id,
+        "rejoin_clip_id": rejoin_id,
+        "left_clip_id": left_id,
+        "project": project_name,
+    }
+
+
 def load_clip_bin_lineage_latents(
     project_name: str,
     end_clip_id: str,
@@ -414,26 +509,7 @@ def load_clip_bin_lineage_latents(
         cursor = parent if parent and parent in by_id else None
 
     chain_ids.reverse()
-    loaded: List[Dict[str, Any]] = []
-    for cid in chain_ids:
-        v, a, _, _, meta = load_clip_asset(project_name, cid)
-        meta_idx = by_id.get(cid, {})
-        link_type = str(meta.get("link_type") or meta_idx.get("link_type") or "continue").strip() or "continue"
-        entry: Dict[str, Any] = {
-            "samples": (v, a) if a is not None else v,
-            "clip_id": cid,
-            "link_type": link_type,
-            "minimax_video_start_step": int(meta.get("minimax_video_start_step", 0)),
-            "minimax_audio_start_tick": int(meta.get("minimax_audio_start_tick", 0)),
-        }
-        if meta.get("minimax_prefix_frames") is not None:
-            entry["minimax_prefix_frames"] = int(meta["minimax_prefix_frames"])
-        if meta.get("parent_end_steps") is not None:
-            entry["parent_end_steps"] = int(meta["parent_end_steps"])
-        if meta.get("parent_end_frames") is not None:
-            entry["parent_end_frames"] = int(meta["parent_end_frames"])
-        loaded.append(entry)
-    return loaded
+    return [_load_lineage_entry(project_name, cid, by_id[cid]) for cid in chain_ids]
 
 
 def _decode_contiguous_scene_slice(
@@ -452,7 +528,8 @@ def _decode_contiguous_scene_slice(
 ) -> Tuple[torch.Tensor, Optional[Dict[str, Any]], Dict[str, Any]]:
     """Decode one contiguous same-scene chain `[scene_start_idx:]` with optional leading & trailing Halo."""
     effective_start_idx = scene_start_idx
-    if use_context_halo and effective_start_idx > 0:
+    starts_at_rejoin = scene_chain[scene_start_idx].get("bridge_rejoin", False)
+    if (use_context_halo or starts_at_rejoin) and effective_start_idx > 0:
         effective_start_idx -= 1
     while effective_start_idx > 0 and int(scene_chain[effective_start_idx].get("minimax_video_start_step", 0)) % 5 != 0:
         effective_start_idx -= 1
@@ -691,12 +768,15 @@ def decode_clip_bin_lineage_range(
     audio_chunk_core_ticks: int = DEFAULT_AUDIO_CHUNK_CORE_TICKS,
     audio_chunk_halo_ticks: int = DEFAULT_AUDIO_CHUNK_HALO_TICKS,
     global_audio_normalize: bool = True,
+    replacement_clip_id: str = "",
+    merge_clip_id: str = "",
 ) -> Tuple[torch.Tensor, Optional[Dict[str, Any]], Dict[str, Any]]:
     """Stitches and continuously decodes a full lineage, sub-range, or single clip.
 
     Same-scene clips stitch in latent space and decode continuously; `scene_cut` boundaries
     split into independent scene chains so each scene decodes cleanly without VAE ghosting,
-    then join via clean hard cuts in pixel & waveform space.
+    then join via clean hard cuts in pixel & waveform space. A two-sided take rejoins
+    its original successor in the same continuous latent chain.
     """
     full_chain = load_clip_bin_lineage_latents(project_name, end_clip_id)
     if not full_chain:
@@ -713,6 +793,24 @@ def decode_clip_bin_lineage_range(
                 break
 
     start_id = (start_clip_id or "").strip()
+    if merge_clip_id:
+        chain_ids = [item["clip_id"] for item in full_chain]
+        by_id = {c["clip_id"]: c for c in load_project_index(resolved_project).get("clips", [])}
+        if merge_clip_id not in chain_ids or replacement_clip_id not in get_merge_parents(by_id).get(merge_clip_id, ()):
+            raise ValueError("The selected merge route is no longer available on this branch.")
+        shared_idx = chain_ids.index(merge_clip_id)
+        original_id = by_id[merge_clip_id]["parent_clip_id"]
+        if shared_idx == 0 or chain_ids[shared_idx - 1] != original_id:
+            raise ValueError("The selected merge must rejoin the immediate successor.")
+        replacement = _load_lineage_entry(resolved_project, replacement_clip_id, by_id[replacement_clip_id])
+        full_chain[shared_idx - 1] = replacement
+        full_chain[shared_idx] = {
+            **full_chain[shared_idx], "bridge_rejoin": True,
+            "minimax_prefix_frames": replacement["bridge_rejoin_overlap_frames"],
+        }
+        if start_id == original_id:
+            start_id = replacement_clip_id
+
     start_idx = 0
     if start_id:
         matches = [i for i, item in enumerate(full_chain) if item.get("clip_id") == start_id]
@@ -906,6 +1004,18 @@ def decode_single_clip_with_context(
     if curr_v is None:
         raise ValueError("decode_single_clip_with_context requires a 5D video latent in curr_latent")
 
+    bridge = curr_meta.get("minimax_bridge")
+    if bridge:
+        if (curr_v.shape[2] <= bridge["keep_steps"] or curr_a is None
+                or curr_a.shape[-1] <= bridge["keep_ticks"]):
+            raise ValueError("Two-sided preview requires the full sampled window including right-side context.")
+        tail_crop_frames = latent_steps_to_pixel_frames(curr_v.shape[2]) - bridge["keep_frames"]
+        tail_crop_ticks = curr_a.shape[-1] - bridge["keep_ticks"]
+        curr_latent = dict(curr_latent, parent_end_steps=bridge["left_end_steps"],
+                           parent_end_frames=bridge["left_end_frames"])
+    else:
+        tail_crop_frames = tail_crop_ticks = 0
+
     used_prev_context = False
     lead_crop_frames = 0
     lead_crop_audio_ticks = 0
@@ -944,7 +1054,7 @@ def decode_single_clip_with_context(
             lead_crop_audio_ticks = int(round(prefix_frames * AUDIO_HZ / FPS))
 
     images = decode_video_continuous(video_vae, combined_v)
-    keep_frames = max(0, total_video_frames - lead_crop_frames)
+    keep_frames = max(0, total_video_frames - lead_crop_frames - tail_crop_frames)
     images = images[lead_crop_frames:lead_crop_frames + keep_frames]
 
     audio_out: Optional[Dict[str, Any]] = None
@@ -961,7 +1071,7 @@ def decode_single_clip_with_context(
         if total_audio_ticks > 0:
             spt = wav.shape[-1] / float(total_audio_ticks)
             a_start = int(round(lead_crop_audio_ticks * spt))
-            a_keep = int(round(max(0, total_audio_ticks - lead_crop_audio_ticks) * spt))
+            a_keep = int(round(max(0, total_audio_ticks - lead_crop_audio_ticks - tail_crop_ticks) * spt))
             cropped = wav[..., a_start:a_start + a_keep]
             sr = int(audio_out.get("sample_rate", 32000))
             exact_samples = int(round(int(images.shape[0]) / FPS * sr))

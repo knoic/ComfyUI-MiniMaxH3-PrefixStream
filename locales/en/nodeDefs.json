@@ -166,7 +166,9 @@
       "export_start_clip_id": { "name": "Export Start ID", "tooltip": "Optional start clip_id for sub-range lineage export; leave empty to export from root." },
       "branch_cut_frames": { "name": "Continue From Frame", "tooltip": "0 continues from clip end; >0 truncates the source clip on the H3 phase grid to branch mid-clip." },
       "view_mode": { "name": "View Mode", "tooltip": "Switch between Storyboard Tree and Card Deck view." },
-      "scene_cut_after_id": { "name": "Scene Cut After ID", "tooltip": "Optional clip_id placed immediately before a fresh scene cut so zero latent carries over while preserving full-film timeline order." }
+      "scene_cut_after_id": { "name": "Scene Cut After ID", "tooltip": "Optional clip_id placed immediately before a fresh scene cut so zero latent carries over while preserving full-film timeline order." },
+      "export_replacement": { "name": "Export Route", "tooltip": "Select a two-sided take and its rejoin clip." },
+      "bridge_selection": { "name": "Two-Sided Regeneration", "tooltip": "Set in Clip Bin details." }
     },
     "outputs": {
       "0": { "name": "Latent", "tooltip": "Loaded (and optionally mid-clip truncated) joint AV latent." },
@@ -190,7 +192,9 @@
       "export_start_clip_id": { "name": "Export Start ID", "tooltip": "Optional start clip_id for sub-range lineage export; leave empty to export from root." },
       "branch_cut_frames": { "name": "Continue From Frame", "tooltip": "0 continues from clip end; >0 truncates the source clip on the H3 phase grid to branch mid-clip." },
       "view_mode": { "name": "View Mode", "tooltip": "Switch between Card Deck and Storyboard Tree view." },
-      "scene_cut_after_id": { "name": "Scene Cut After ID", "tooltip": "Optional clip_id placed immediately before a fresh scene cut so zero latent carries over while preserving full-film timeline order." }
+      "scene_cut_after_id": { "name": "Scene Cut After ID", "tooltip": "Optional clip_id placed immediately before a fresh scene cut so zero latent carries over while preserving full-film timeline order." },
+      "export_replacement": { "name": "Export Route", "tooltip": "Select a two-sided take and its rejoin clip." },
+      "bridge_selection": { "name": "Two-Sided Regeneration", "tooltip": "Set in Clip Bin details." }
     },
     "outputs": {
       "0": { "name": "Latent", "tooltip": "Loaded (and optionally mid-clip truncated) joint AV latent." },
@@ -214,7 +218,9 @@
       "export_start_clip_id": { "name": "Export Start ID", "tooltip": "Optional start clip_id for sub-range lineage export; leave empty to export from root." },
       "branch_cut_frames": { "name": "Continue From Frame", "tooltip": "0 continues from clip end; >0 truncates the source clip on the H3 phase grid to branch mid-clip." },
       "view_mode": { "name": "View Mode", "tooltip": "Switch between Card Deck and Storyboard Tree view." },
-      "scene_cut_after_id": { "name": "Scene Cut After ID", "tooltip": "Optional clip_id placed immediately before a fresh scene cut so zero latent carries over while preserving full-film timeline order." }
+      "scene_cut_after_id": { "name": "Scene Cut After ID", "tooltip": "Optional clip_id placed immediately before a fresh scene cut so zero latent carries over while preserving full-film timeline order." },
+      "export_replacement": { "name": "Export Route", "tooltip": "Select a two-sided take and its rejoin clip." },
+      "bridge_selection": { "name": "Two-Sided Regeneration", "tooltip": "Set in Clip Bin details." }
     },
     "outputs": {
       "0": { "name": "Latent", "tooltip": "Loaded (and optionally mid-clip truncated) joint AV latent." },

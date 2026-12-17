@@ -116,6 +116,9 @@ class ClipMeta:
     minimax_audio_start_tick: int = 0
     minimax_global_origin_frame: int = 0
     minimax_prefix_frames: Optional[int] = None
+    bridge_original_clip_id: Optional[str] = None
+    bridge_rejoin_clip_id: Optional[str] = None
+    bridge_rejoin_overlap_frames: Optional[int] = None
     minimax_identity_refs_json: str = "[]"
     minimax_sink_anchors_json: str = "[]"
 
@@ -552,12 +555,23 @@ def save_clip_asset(
     parent_end_steps: Optional[int] = None,
     parent_end_frames: Optional[int] = None,
     link_type: str = "continue",
+    bridge_links: Optional[Dict[str, Any]] = None,
 ) -> Tuple[ClipMeta, str, Image.Image]:
     """Packages and persists a complete MiniMax Clip Bin asset.
     
     Returns:
         (ClipMeta, clip_dir_path, preview_pil_image)
     """
+    if bridge_links:
+        original_id = bridge_links["original_clip_id"]
+        rejoin_id = bridge_links["rejoin_clip_id"]
+        by_id = {c["clip_id"]: c for c in load_project_index(project_name).get("clips", [])}
+        original, rejoin = by_id.get(original_id, {}), by_id.get(rejoin_id, {})
+        if (parent_clip_id not in by_id or original.get("parent_clip_id") != parent_clip_id
+                or rejoin.get("parent_clip_id") != original_id
+                or original.get("link_type") == "scene_cut" or rejoin.get("link_type") == "scene_cut"):
+            raise ValueError("Two-sided regeneration route changed during sampling.")
+
     now_dt = datetime.now()
     timestamp_str = now_dt.strftime("%Y%m%d_%H%M%S_%f")
     time_display = now_dt.strftime("%Y-%m-%d %H:%M:%S")
@@ -587,6 +601,8 @@ def save_clip_asset(
         and (len(images) > 1 or (len(images) == 1 and latent_frame_count <= 1))
     ):
         frame_count = int(images.shape[0])
+    elif bridge_links:
+        frame_count = latent_frame_count - bridge_links["prefix_frames"]
     else:
         frame_count = latent_frame_count
     duration = round(frame_count / float(fps), 2)
@@ -624,6 +640,9 @@ def save_clip_asset(
         minimax_audio_start_tick=int(state_metadata["minimax_audio_start_tick"]),
         minimax_global_origin_frame=int(state_metadata.get("minimax_global_origin_frame", 0)),
         minimax_prefix_frames=prefix_frames_val,
+        bridge_original_clip_id=bridge_links["original_clip_id"] if bridge_links else None,
+        bridge_rejoin_clip_id=bridge_links["rejoin_clip_id"] if bridge_links else None,
+        bridge_rejoin_overlap_frames=bridge_links["bridge_rejoin_overlap_frames"] if bridge_links else None,
         minimax_identity_refs_json=state_metadata["minimax_identity_refs_json"],
         minimax_sink_anchors_json=state_metadata.get("minimax_sink_anchors_json", "[]"),
     )
@@ -901,3 +920,21 @@ def reparent_clip_asset(
     idx["last_updated"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     save_project_index(p_name, idx)
     return True
+
+
+def get_merge_parents(by_id: Dict[str, Any]) -> Dict[str, List[str]]:
+    """Derive merge edges from sampled takes whose generation route is still valid."""
+    parents: Dict[str, List[str]] = {}
+    for candidate_id, candidate in by_id.items():
+        rejoin_id = candidate.get("bridge_rejoin_clip_id")
+        if not rejoin_id or candidate.get("bridge_rejoin_overlap_frames") is None:
+            continue
+        original_id = candidate.get("bridge_original_clip_id")
+        rejoin, original = by_id.get(rejoin_id, {}), by_id.get(original_id, {})
+        fork_id = original.get("parent_clip_id")
+        if (candidate_id not in (original_id, rejoin_id)
+                and fork_id in by_id and candidate.get("parent_clip_id") == fork_id
+                and rejoin.get("parent_clip_id") == original_id
+                and all(c.get("link_type") != "scene_cut" for c in (rejoin, original, candidate))):
+            parents.setdefault(rejoin_id, []).append(candidate_id)
+    return parents

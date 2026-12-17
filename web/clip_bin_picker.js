@@ -168,6 +168,18 @@ const I18N = {
         sceneCutAutoSwitchedToast: "已生成切镜 \"{tag}\"，自动切回连续接力",
         treeEdgeSceneCutBadge: "✂️ 切镜",
         deckSceneCutFrom: "✂️ 切镜自: {id}",
+        bridgeLabel: "双端重生成",
+        bridgeShortcut: "重生成",
+        bridgeChoose: "选择要接回的下一段",
+        bridgePrepare: "使用两端上下文",
+        bridgeTitle: "重生成 {clip}",
+        bridgeLeft: "锁定 {tag} 片尾",
+        bridgeRight: "锁定 {tag} 片头",
+        bridgeHint: "调整提示词后排队",
+        bridgeCancel: "取消重生成设置",
+        bridgeSaved: "新版本已归档并接回原路线",
+        versionOriginal: "原版",
+        versionRetake: "新版",
         modalEditOrderLabel: "剪辑串联 (切镜前后关系):",
         modalOrderStandalone: "🌱 独立开篇 (不接在前镜头后)",
         modalOrderAfterClip: "✂️ 切镜接在 [{tag}] 之后",
@@ -322,6 +334,18 @@ const I18N = {
         sceneCutAutoSwitchedToast: "Scene cut \"{tag}\" saved — auto-resumed continuation",
         treeEdgeSceneCutBadge: "✂️ Cut",
         deckSceneCutFrom: "✂️ Cut from: {id}",
+        bridgeLabel: "Two-Sided Regeneration",
+        bridgeShortcut: "Retake",
+        bridgeChoose: "Choose the next clip to rejoin",
+        bridgePrepare: "Use Both Contexts",
+        bridgeTitle: "Regenerate {clip}",
+        bridgeLeft: "Lock the tail of {tag}",
+        bridgeRight: "Lock the head of {tag}",
+        bridgeHint: "Edit the prompt, then queue",
+        bridgeCancel: "Cancel Regeneration Setup",
+        bridgeSaved: "New take saved and linked to the original route",
+        versionOriginal: "Original",
+        versionRetake: "Retake",
         modalEditOrderLabel: "Timeline Order (Scene Cut):",
         modalOrderStandalone: "🌱 Standalone Root (No Preceding Clip)",
         modalOrderAfterClip: "✂️ Cut after [{tag}]",
@@ -421,7 +445,7 @@ function t(key, vars = null) {
     return str;
 }
 
-async function runLineageExportOnly(sourceNode) {
+async function runLineageExportOnly(sourceNode, widgetOverrides = [], requireLineage = false) {
     const graph = sourceNode?.graph || app?.graph;
     if (!graph || !Array.isArray(graph._nodes)) {
         return { ok: false, reason: "graph_unavailable" };
@@ -432,6 +456,7 @@ async function runLineageExportOnly(sourceNode) {
     // 1. Find downstream MiniMaxClipBinLineageDecode nodes connected to sourceNode
     const lineageDecoders = [];
     for (const out of (sourceNode.outputs || [])) {
+        if (requireLineage && out.name !== "lineage") continue;
         for (const lid of (out.links || [])) {
             const link = linksMap[lid];
             if (!link) continue;
@@ -528,10 +553,13 @@ async function runLineageExportOnly(sourceNode) {
         }
     }
 
+    const savedValues = widgetOverrides.map(([widget]) => [widget, widget.value]);
     try {
+        for (const [widget, value] of widgetOverrides) widget.value = value;
         await app.queuePrompt(0, 1);
         return { ok: true, exportNodeCount: exportNodeIds.size };
     } finally {
+        for (const [widget, value] of savedValues) widget.value = value;
         for (const n of graph._nodes) {
             if (savedModes.has(n.id)) {
                 n.mode = savedModes.get(n.id);
@@ -821,12 +849,14 @@ function setupClipBinPickerWidget(node) {
     const ratingFilterWidget = node.widgets?.find(w => w.name === "filter_rating");
     const customPathWidget = node.widgets?.find(w => w.name === "custom_clip_path");
     const exportStartWidget = node.widgets?.find(w => w.name === "export_start_clip_id");
+    const bridgeWidget = node.widgets?.find(w => w.name === "bridge_selection");
+    const exportReplacementWidget = node.widgets?.find(w => w.name === "export_replacement");
     const branchCutWidget = node.widgets?.find(w => w.name === "branch_cut_frames");
     const sceneCutAfterWidget = node.widgets?.find(w => w.name === "scene_cut_after_id");
     const viewModeWidget = node.widgets?.find(w => w.name === "view_mode");
 
     function hideAllNativeWidgets() {
-        [projectWidget, modeWidget, ratingFilterWidget, selectionWidget, customPathWidget, exportStartWidget, branchCutWidget, sceneCutAfterWidget, viewModeWidget]
+        [projectWidget, modeWidget, ratingFilterWidget, selectionWidget, customPathWidget, exportStartWidget, exportReplacementWidget, bridgeWidget, branchCutWidget, sceneCutAfterWidget, viewModeWidget]
             .forEach(hideNativeWidget);
     }
 
@@ -841,6 +871,7 @@ function setupClipBinPickerWidget(node) {
 
     function setBranchCutFrames(framesVal) {
         const cleanVal = Math.max(0, Math.round(Number(framesVal || 0)));
+        if (cleanVal && bridgeWidget) bridgeWidget.value = "";
         if (branchCutWidget) {
             branchCutWidget.value = cleanVal;
             branchCutWidget.callback?.(cleanVal);
@@ -849,6 +880,7 @@ function setupClipBinPickerWidget(node) {
     }
 
     function selectSourceClip(nextSelection, cutBodyFrames = 0, sceneCutParentId = "") {
+        if (bridgeWidget) bridgeWidget.value = "";
         setSceneCutAfter(sceneCutParentId);
         if (selectionWidget) {
             selectionWidget.value = nextSelection;
@@ -871,6 +903,9 @@ function setupClipBinPickerWidget(node) {
     const collapsedNodes = new Set();
     let cachedProjectCounts = new Map();
     let lastLoadedClips = [];
+    const bridgeSuccessors = new Map();
+    const versionRejoins = new Map();
+    let activeMergeRoute = null;
     const seenClipIds = new Set();
 
     // Container DOM — Desktop Studio Shell (Left Control Rail + Full-Height Canvas)
@@ -1144,6 +1179,32 @@ function setupClipBinPickerWidget(node) {
     exportCard.className = "minimax-studio-export-card";
     studioRail.appendChild(exportCard);
 
+    const bridgeCard = document.createElement("div");
+    bridgeCard.className = "minimax-studio-export-card minimax-bridge-card";
+    bridgeCard.style.display = "none";
+    const bridgeStatus = document.createElement("div");
+    const bridgeChoice = document.createElement("select");
+    bridgeChoice.className = "minimax-modal-reparent-select minimax-bridge-choice";
+    bridgeChoice.setAttribute("aria-label", t("bridgeChoose"));
+    const bridgePrepare = document.createElement("button");
+    bridgePrepare.type = "button";
+    bridgePrepare.className = "minimax-modal-branch-btn minimax-bridge-prepare";
+    bridgePrepare.innerText = t("bridgePrepare");
+    bridgeChoice.onchange = () => { bridgePrepare.disabled = !bridgeChoice.value; };
+    const bridgeCancel = document.createElement("button");
+    bridgeCancel.type = "button";
+    bridgeCancel.className = "minimax-modal-branch-btn";
+    bridgeCancel.innerText = t("bridgeCancel");
+    bridgeCancel.onclick = () => {
+        bridgeWidget.value = "";
+        loadClips();
+    };
+    bridgeCard.appendChild(bridgeStatus);
+    bridgeCard.appendChild(bridgeChoice);
+    bridgeCard.appendChild(bridgePrepare);
+    bridgeCard.appendChild(bridgeCancel);
+    studioRail.appendChild(bridgeCard);
+
     // 5. Collapsible Custom Path Input + Utility Row (Refresh / Rescan / Path)
     const advDrawer = document.createElement("div");
     advDrawer.className = "minimax-rail-adv-box";
@@ -1411,6 +1472,7 @@ function setupClipBinPickerWidget(node) {
     let pulseStartTime = 0;
     let pulseTargetId = null;
     let pendingFocusGhost = false;
+    let keepRouteInView = false;
     const GHOST_PULSE_ID = "__minimax_ghost_next__";
     const PULSE_DURATION_MS = 650;
     let minimapRect = null;
@@ -1611,6 +1673,11 @@ function setupClipBinPickerWidget(node) {
             cursorRight -= pinW;
             btns.push({ type: "pin", label: pinLabel, x: cursorRight, y: btnY, w: pinW, h: btnH, activeStart: isStartNode });
         }
+        if (bridgeSuccessors.has(clip.clip_id)) {
+            const bridgeW = 58;
+            cursorRight -= (isInPath ? 6 : 0) + bridgeW;
+            btns.push({ type: "bridge", label: t("bridgeShortcut"), x: cursorRight, y: btnY, w: bridgeW, h: btnH });
+        }
         return btns;
     }
 
@@ -1671,6 +1738,7 @@ function setupClipBinPickerWidget(node) {
         if (!ghost || !ghost.spec) return;
         const { x, y, spec } = ghost;
         const R = 13;
+        const isBridge = spec.kind === "bridge";
 
         ctx.save();
         // Soft tinted translucent base
@@ -1699,20 +1767,25 @@ function setupClipBinPickerWidget(node) {
         ctx.font = "700 26px system-ui, sans-serif";
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
-        ctx.fillText(spec.icon, x + TREE_CARD_W / 2, y + TREE_POSTER_H * 0.46);
+        ctx.fillText(spec.icon, x + TREE_CARD_W / 2, y + TREE_POSTER_H * (isBridge ? 0.40 : 0.46));
 
         ctx.fillStyle = "#f8fafc";
         ctx.font = "700 14px 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif";
-        ctx.fillText(spec.title, x + TREE_CARD_W / 2, y + TREE_POSTER_H * 0.67);
+        ctx.fillText(spec.title, x + TREE_CARD_W / 2, y + TREE_POSTER_H * (isBridge ? 0.59 : 0.67), TREE_CARD_W - 24);
 
         ctx.fillStyle = "#cbd5e1";
         ctx.font = "500 11.5px 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif";
-        let sub = String(spec.subtitle || "");
-        while (sub.length > 4 && ctx.measureText(sub).width > TREE_CARD_W - 24) {
-            sub = sub.slice(0, -1);
+        if (isBridge) {
+            ctx.fillText(spec.subtitle, x + TREE_CARD_W / 2, y + TREE_POSTER_H * 0.76, TREE_CARD_W - 24);
+            ctx.fillText(spec.rejoinSubtitle, x + TREE_CARD_W / 2, y + TREE_POSTER_H * 0.90, TREE_CARD_W - 24);
+        } else {
+            let sub = String(spec.subtitle || "");
+            while (sub.length > 4 && ctx.measureText(sub).width > TREE_CARD_W - 24) {
+                sub = sub.slice(0, -1);
+            }
+            if (sub !== String(spec.subtitle || "")) sub += "…";
+            ctx.fillText(sub, x + TREE_CARD_W / 2, y + TREE_POSTER_H * 0.83);
         }
-        if (sub !== String(spec.subtitle || "")) sub += "…";
-        ctx.fillText(sub, x + TREE_CARD_W / 2, y + TREE_POSTER_H * 0.83);
 
         // Bottom metadata bar with dashed divider
         ctx.fillStyle = "rgba(15, 23, 42, 0.72)";
@@ -1832,7 +1905,11 @@ function setupClipBinPickerWidget(node) {
             ctx.beginPath();
             ctx.moveTo(x1, y1);
             ctx.bezierCurveTo(mx, y1, mx, y2, x2, y2);
-            if (edge.isSceneCut) {
+            if (edge.isMerge) {
+                if (!edge.inPath) ctx.setLineDash([3, 4]);
+                ctx.strokeStyle = edge.inPath ? "#3b82f6" : "#475569";
+                ctx.lineWidth = edge.inPath ? 3 : 1.8;
+            } else if (edge.isSceneCut) {
                 ctx.setLineDash([6, 5]);
                 ctx.strokeStyle = edge.inPath ? "#f59e0b" : (isHoverPreviewEdge ? "#fbbf24" : "#92400e");
                 ctx.lineWidth = edge.inPath ? 2.8 : 2.0;
@@ -2053,6 +2130,8 @@ function setupClipBinPickerWidget(node) {
                         ctx.fillStyle = "#dc2626";
                     } else if (isBtnHot) {
                         ctx.fillStyle = "#2563eb";
+                    } else if (b.type === "bridge") {
+                        ctx.fillStyle = "#1e3a8a";
                     } else {
                         ctx.fillStyle = "#181a20";
                     }
@@ -2083,6 +2162,13 @@ function setupClipBinPickerWidget(node) {
                 const sx = x + 19 + (s - 1) * 19;
                 ctx.fillStyle = s <= rating ? "#fbbf24" : "#3f4654";
                 ctx.fillText("★", sx, starMidY);
+            }
+
+            if (versionRejoins.has(clip.clip_id)) {
+                ctx.fillStyle = isInPath ? "#bfdbfe" : "#d1d5db";
+                ctx.font = "600 11px 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif";
+                ctx.textAlign = "left";
+                ctx.fillText(t(clip.bridge_rejoin_clip_id ? "versionRetake" : "versionOriginal"), x + 116, starMidY, 46);
             }
 
             // Right Status Indicator (with export step sequence #1, #2...)
@@ -2158,9 +2244,9 @@ function setupClipBinPickerWidget(node) {
             ctx.restore();
         }
 
-        // 3.5 Virtual Next-Shot Ghost Edge + Ghost Card
-        if (treeScene.ghostEdge) {
-            const ge = treeScene.ghostEdge;
+        // 3.5 Pending shot and its context edges
+        for (const ge of [treeScene.ghostEdge, treeScene.ghostRejoinEdge]) {
+            if (!ge) continue;
             const x1 = ge.from.x + TREE_CARD_W;
             const y1 = ge.from.y + TREE_CARD_H / 2;
             const x2 = ge.toX;
@@ -2535,7 +2621,7 @@ function setupClipBinPickerWidget(node) {
         }
         const { w: cssW, h: cssH } = getCanvasCssSize();
         const r = getCameraSnapRange(treeZoom);
-        const anchorRatioX = treeScene.ghostEdge?.from ? 0.62 : 0.50;
+        const anchorRatioX = treeScene.ghostEdge && !treeScene.ghostRejoinEdge ? 0.62 : 0.50;
         let tx = cssW * anchorRatioX - (g.x + TREE_CARD_W / 2) * treeZoom;
         let ty = cssH * 0.46 - (g.y + TREE_CARD_H / 2) * treeZoom;
         tx = Math.max(r.minX, Math.min(r.maxX, tx));
@@ -2887,6 +2973,9 @@ function setupClipBinPickerWidget(node) {
         } else if (hit.kind === "detail") {
             stopCanvasHoverVideo();
             openVideoModal(clip, treeScene.projectName);
+        } else if (hit.kind === "bridge") {
+            stopCanvasHoverVideo();
+            openBridgeShortcut(clip, treeScene.projectName);
         } else if (hit.kind === "delete") {
             stopCanvasHoverVideo();
             const ok = confirm(t("confirmDeleteClip", { tag: clip.shot_tag || clip.clip_id }));
@@ -2924,7 +3013,8 @@ function setupClipBinPickerWidget(node) {
                 console.error("[Clip Bin] Failed to update rating from canvas:", err);
             }
         } else if (hit.kind === "card") {
-            selectSourceClip(clip.clip_id, 0);
+            if (selectVersionRoute(clip, treeScene.projectName)) return;
+            selectStoryboardClip(clip.clip_id);
             updateSelectionDisplay(clip.shot_tag ? `${clip.shot_tag} (${clip.clip_id.slice(-8)})` : clip.clip_id);
             triggerSelectionPulse(clip.clip_id);
             showCanvasToast(t("toastSelected", { tag: clip.shot_tag || clip.clip_id.slice(-6) }));
@@ -3012,7 +3102,7 @@ function setupClipBinPickerWidget(node) {
         const { localX, localY, worldX, worldY } = eventToCanvasCoords(e);
         if (isInsideMinimap(localX, localY)) return;
         const hit = hitTestCanvas(worldX, worldY);
-        if (hit && hit.entry) {
+        if (hit?.kind === "card" || hit?.kind === "detail") {
             stopCanvasHoverVideo();
             openVideoModal(hit.entry.item.clip, treeScene.projectName);
         }
@@ -3129,7 +3219,10 @@ function setupClipBinPickerWidget(node) {
         exportOnlyBtn.disabled = true;
         exportOnlyBtn.innerText = t("exportSubmitting");
         try {
-            const res = await runLineageExportOnly(node);
+            const overrides = [];
+            if (bridgeWidget) overrides.push([bridgeWidget, ""]);
+            if (exportReplacementWidget) overrides.push([exportReplacementWidget, activeMergeRoute ? JSON.stringify(activeMergeRoute) : ""]);
+            const res = await runLineageExportOnly(node, overrides, Boolean(activeMergeRoute));
             if (res.ok) {
                 exportOnlyBtn.innerText = t("exportQueued");
                 setTimeout(() => {
@@ -3228,7 +3321,35 @@ function setupClipBinPickerWidget(node) {
 
     let deckGhostCardEl = null;
 
+    function readBridgeSelection() {
+        try { return JSON.parse(bridgeWidget?.value || "null"); } catch { return null; }
+    }
+
     function computeNextGhostSpec(allClips, currentSelection) {
+        const bridge = readBridgeSelection();
+        if (bridge?.project === (projectWidget?.value || "Default_Project") && bridge.left_clip_id === currentSelection) {
+            const parentClip = lastLoadedClips.find(c => c.clip_id === bridge.left_clip_id);
+            const originalClip = lastLoadedClips.find(c => c.clip_id === bridge.original_clip_id);
+            const rejoinClip = lastLoadedClips.find(c => c.clip_id === bridge.rejoin_clip_id);
+            if (parentClip && originalClip && rejoinClip) {
+                return {
+                    kind: "bridge",
+                    parentClip,
+                    originalClip,
+                    rejoinClip,
+                    accent: "#60a5fa",
+                    bg: "rgba(18, 26, 45, 0.90)",
+                    pillBg: "#1d4ed8",
+                    pillText: "#dbeafe",
+                    icon: "⟳",
+                    badge: t("bridgeLabel"),
+                    title: t("bridgeTitle", { clip: originalClip.shot_tag || originalClip.clip_id.slice(-8) }),
+                    subtitle: t("bridgeLeft", { tag: parentClip.shot_tag || parentClip.clip_id.slice(-8) }),
+                    rejoinSubtitle: t("bridgeRight", { tag: rejoinClip.shot_tag || rejoinClip.clip_id.slice(-8) }),
+                    hint: t("bridgeHint"),
+                };
+            }
+        }
         const list = allClips || [];
         const byId = new Map();
         list.forEach(c => {
@@ -3345,10 +3466,12 @@ function setupClipBinPickerWidget(node) {
         if (spec.parentClip && placed.length > 0) {
             parentEntry = placed.find(p => p.item.id === spec.parentClip.clip_id) || null;
         }
+        const originalEntry = spec.originalClip && placed.find(p => p.item.id === spec.originalClip.clip_id);
+        const rejoinEntry = spec.rejoinClip && placed.find(p => p.item.id === spec.rejoinClip.clip_id);
         if (parentEntry) {
-            col = parentEntry.col + 1;
+            col = originalEntry?.col ?? parentEntry.col + 1;
             const occupiedRows = new Set(placed.filter(p => p.col === col).map(p => p.row));
-            row = parentEntry.row;
+            row = originalEntry ? originalEntry.row + 1 : parentEntry.row;
             while (occupiedRows.has(row)) {
                 row += 1;
             }
@@ -3380,7 +3503,15 @@ function setupClipBinPickerWidget(node) {
             isSceneCut: spec.isSceneCut,
             cutSec: spec.cutSec,
         } : null;
-        return { placed, edges, ghostSpec: spec, ghostNode, ghostEdge };
+        const ghostRejoinEdge = rejoinEntry ? {
+            from: ghostNode,
+            toX: rejoinEntry.x,
+            toY: rejoinEntry.y,
+            toId: rejoinEntry.item.id,
+            kind: spec.kind,
+            accent: spec.accent,
+        } : null;
+        return { placed, edges, ghostSpec: spec, ghostNode, ghostEdge, ghostRejoinEdge };
     }
 
     function applyDeckGhostContent(cardEl, spec) {
@@ -3395,6 +3526,7 @@ function setupClipBinPickerWidget(node) {
             <div class="minimax-clip-body">
                 <div class="minimax-clip-shot-name">${escapeHTML(spec.title)}</div>
                 <div class="minimax-clip-lineage">${escapeHTML(spec.subtitle)}</div>
+                ${spec.rejoinSubtitle ? `<div class="minimax-clip-lineage">${escapeHTML(spec.rejoinSubtitle)}</div>` : ""}
             </div>
         `;
     }
@@ -3410,6 +3542,7 @@ function setupClipBinPickerWidget(node) {
             treeScene.ghostSpec = gState.ghostSpec;
             treeScene.ghostNode = gState.ghostNode;
             treeScene.ghostEdge = gState.ghostEdge;
+            treeScene.ghostRejoinEdge = gState.ghostRejoinEdge;
             requestCanvasDraw();
         }
         if (deckGhostCardEl && currentView === "deck") {
@@ -3518,33 +3651,81 @@ function setupClipBinPickerWidget(node) {
         requestCanvasDraw();
     };
 
-    function syncFooterAndExportState(allClips, currentSelection) {
+    function traceClipPath(byId, endClipId, route = null) {
+        const path = [];
+        const seen = new Set();
+        let cur = byId.get(endClipId);
+        while (cur && !seen.has(cur.clip_id)) {
+            seen.add(cur.clip_id);
+            path.push(cur);
+            const parentId = route?.merge_clip_id === cur.clip_id ? route.replacement_clip_id : cur.parent_clip_id;
+            cur = byId.get(parentId);
+        }
+        return path.reverse();
+    }
+
+    function selectStoryboardClip(clipId) {
+        const route = activeMergeRoute;
+        selectSourceClip(clipId);
+        if (!route) return;
+        const byId = new Map(lastLoadedClips.map(c => [c.clip_id, c]));
+        if (traceClipPath(byId, clipId).some(c => c.clip_id === route.merge_clip_id)) {
+            exportReplacementWidget.value = JSON.stringify(route);
+        }
+    }
+
+    function selectVersionRoute(clip, projectName) {
+        const rejoins = versionRejoins.get(clip.clip_id);
+        if (!rejoins?.length) return false;
+
+        const byId = new Map(lastLoadedClips.map(c => [c.clip_id, c]));
+        const currentPath = traceClipPath(byId, selectionWidget.value);
+        const rejoin = currentPath.find(c => rejoins.includes(c)) || rejoins[0];
+        const endId = findRejoinEndpoint(byId, rejoin.clip_id, selectionWidget.value);
+
+        // The endpoint selects the common suffix. The alternate parent selects the take.
+        selectSourceClip(endId);
+        if (rejoin.parent_clip_id !== clip.clip_id) {
+            exportReplacementWidget.value = JSON.stringify({
+                project: projectName, merge_clip_id: rejoin.clip_id, replacement_clip_id: clip.clip_id,
+            });
+        }
+        for (const step of traceClipPath(byId, endId)) collapsedNodes.delete(step.clip_id);
+        keepRouteInView = currentView === "tree";
+        triggerSelectionPulse(clip.clip_id);
+        loadClips();
+        return true;
+    }
+
+    function findRejoinEndpoint(byId, rejoinId, preferredId) {
+        if (traceClipPath(byId, preferredId).some(c => c.clip_id === rejoinId)) return preferredId;
+        const parentIds = new Set(lastLoadedClips.map(c => c.parent_clip_id));
+        // The media bin lists newest clips first, so the first matching leaf is the newest continuation.
+        const leaf = lastLoadedClips.find(c => !parentIds.has(c.clip_id) &&
+            traceClipPath(byId, c.clip_id).some(step => step.clip_id === rejoinId));
+        return leaf?.clip_id || rejoinId;
+    }
+
+    function readMergeRoute(originalPath, byId, projectName) {
+        let route;
+        try { route = JSON.parse(exportReplacementWidget?.value || "null"); } catch { return null; }
+        if (route?.project !== projectName) return null;
+        const shared = originalPath.find(c => c.clip_id === route.merge_clip_id);
+        if (!shared?.merge_parent_clip_ids?.includes(route.replacement_clip_id) || !byId.has(route.replacement_clip_id)) return null;
+        return { project: projectName, merge_clip_id: shared.clip_id, replacement_clip_id: route.replacement_clip_id };
+    }
+
+    function syncFooterAndExportState(allClips, currentSelection, currentProject) {
         const normalizedSel = String(currentSelection || "").trim().toLowerCase();
         const isForceInit = String(modeWidget?.value || "").startsWith("Force Initial");
         const isInitialSel = isForceInit || normalizedSel === "initial";
 
-        const byId = new Map();
-        (allClips || []).forEach(c => {
-            if (c && c.clip_id) byId.set(c.clip_id, c);
-        });
-
-        const pathClips = [];
-        if (!isInitialSel && allClips && allClips.length > 0) {
-            const isLatestSel = ["latest", "auto", "", "0", "default"].includes(normalizedSel);
-            let cur = byId.get(currentSelection);
-            if (!cur && isLatestSel) {
-                cur = allClips[0];
-            }
-            const seen = new Set();
-            while (cur && !seen.has(cur.clip_id)) {
-                seen.add(cur.clip_id);
-                pathClips.push(cur);
-                cur = cur.parent_clip_id ? byId.get(cur.parent_clip_id) : null;
-            }
-            pathClips.reverse();
-        }
-
-        const activeLeafClip = pathClips.length > 0 ? pathClips[pathClips.length - 1] : null;
+        const byId = new Map(lastLoadedClips.map(c => [c.clip_id, c]));
+        const isLatestSel = ["latest", "auto", "", "0", "default"].includes(normalizedSel);
+        const activeLeafClip = isInitialSel ? null : (byId.get(currentSelection) || (isLatestSel ? allClips[0] : null));
+        const originalPath = traceClipPath(byId, activeLeafClip?.clip_id);
+        activeMergeRoute = readMergeRoute(originalPath, byId, currentProject);
+        const pathClips = activeMergeRoute ? traceClipPath(byId, activeLeafClip.clip_id, activeMergeRoute) : originalPath;
         renderBranchCutCard(activeLeafClip);
 
         const customStartId = String(exportStartWidget?.value || "").trim();
@@ -3673,6 +3854,66 @@ function setupClipBinPickerWidget(node) {
     }
 
     // Function to open full-featured audio/video modal preview
+    function openBridgeShortcut(clip, projectName) {
+        const successors = bridgeSuccessors.get(clip.clip_id);
+        if (!successors?.length) return;
+
+        const byId = new Map(lastLoadedClips.map(c => [c.clip_id, c]));
+        const endpoint = String(selectionWidget?.value || "");
+        const armed = readBridgeSelection();
+        const activeId = armed?.project === projectName && armed.left_clip_id === endpoint
+            ? armed.export_end_clip_id
+            : byId.has(endpoint) ? endpoint : lastLoadedClips[0]?.clip_id;
+        const activePath = traceClipPath(byId, activeId);
+        const defaultNext = successors.find(c => activePath.some(p => p.clip_id === c.clip_id));
+
+        function arm(next) {
+            if (modeWidget && String(modeWidget.value).startsWith("Force Initial")) {
+                modeWidget.value = MODE_OPTIONS[0].value;
+                modeWidget.callback?.(modeWidget.value);
+            }
+            if (customPathWidget) customPathWidget.value = "";
+            advInput.value = "";
+            selectSourceClip(clip.parent_clip_id);
+            bridgeWidget.value = JSON.stringify({
+                project: projectName,
+                left_clip_id: clip.parent_clip_id,
+                original_clip_id: clip.clip_id,
+                rejoin_clip_id: next.clip_id,
+                export_end_clip_id: findRejoinEndpoint(byId, next.clip_id, activeId),
+            });
+            pendingFocusGhost = true;
+            loadClips();
+        }
+
+        if (successors.length === 1) {
+            arm(successors[0]);
+            return;
+        }
+        bridgeChoice.innerHTML = "";
+        const empty = document.createElement("option");
+        empty.value = "";
+        empty.textContent = t("bridgeChoose");
+        bridgeChoice.appendChild(empty);
+        for (const next of successors) {
+            const option = document.createElement("option");
+            option.value = next.clip_id;
+            option.textContent = (next.shot_tag || t("shotFallback")) + " · " + next.clip_id.slice(-8);
+            bridgeChoice.appendChild(option);
+        }
+        bridgeChoice.value = defaultNext?.clip_id || "";
+        bridgePrepare.disabled = !bridgeChoice.value;
+        bridgePrepare.onclick = () => {
+            const next = successors.find(c => c.clip_id === bridgeChoice.value);
+            if (next) arm(next);
+        };
+        bridgeStatus.textContent = t("bridgeTitle", { clip: clip.shot_tag || clip.clip_id.slice(-8) });
+        bridgeChoice.style.display = "";
+        bridgePrepare.style.display = "";
+        bridgeCard.style.display = "";
+        bridgeChoice.focus?.();
+    }
+
     function openVideoModal(clip, projectName) {
         const existing = document.getElementById("minimax-video-modal-overlay");
         if (existing) {
@@ -4013,6 +4254,58 @@ function setupClipBinPickerWidget(node) {
             }
             const clips = data.clips || [];
             lastLoadedClips = clips;
+            const byId = new Map(clips.map(c => [c.clip_id, c]));
+            versionRejoins.clear();
+            if (exportReplacementWidget && selectionWidget) {
+                for (const shared of clips) {
+                    const alternatives = shared.merge_parent_clip_ids?.filter(id => byId.has(id));
+                    if (!alternatives?.length || !byId.has(shared.parent_clip_id)) continue;
+                    for (const id of [shared.parent_clip_id, ...alternatives]) {
+                        if (!versionRejoins.has(id)) versionRejoins.set(id, []);
+                        versionRejoins.get(id).push(shared);
+                    }
+                }
+            }
+            bridgeSuccessors.clear();
+            if (bridgeWidget && selectionWidget) {
+                for (const next of clips) {
+                    const original = byId.get(next.parent_clip_id);
+                    if (next.link_type === "scene_cut" || !original || original.link_type === "scene_cut" || !byId.has(original.parent_clip_id)) continue;
+                    if (!bridgeSuccessors.has(original.clip_id)) bridgeSuccessors.set(original.clip_id, []);
+                    bridgeSuccessors.get(original.clip_id).push(next);
+                }
+            }
+
+            let bridge = readBridgeSelection();
+            if (bridge?.project !== currentProject) bridge = null;
+            if (bridge) {
+                const original = clips.find(c => c.clip_id === bridge.original_clip_id);
+                const next = bridgeSuccessors.get(bridge.original_clip_id)?.find(c => c.clip_id === bridge.rejoin_clip_id);
+                const completed = seenClipIds.size > 0 && clips.find(c =>
+                    !seenClipIds.has(c.clip_id) && c.bridge_original_clip_id === bridge.original_clip_id &&
+                    next?.merge_parent_clip_ids?.includes(c.clip_id)
+                );
+                if (completed || !next || original.parent_clip_id !== bridge.left_clip_id || currentSelection !== bridge.left_clip_id) {
+                    bridgeWidget.value = "";
+                    if (completed) {
+                        currentSelection = findRejoinEndpoint(byId, next.clip_id, bridge.export_end_clip_id);
+                        // First update the selection, then choose the alternate export path.
+                        selectionWidget.value = currentSelection;
+                        updateSelectionDisplay(currentSelection);
+                        if (exportReplacementWidget) exportReplacementWidget.value = JSON.stringify({
+                            project: currentProject, merge_clip_id: next.clip_id, replacement_clip_id: completed.clip_id,
+                        });
+                        showCanvasToast(t("bridgeSaved"));
+                    }
+                    bridge = null;
+                } else {
+                    bridgeStatus.textContent = t("bridgeTitle", { clip: original.shot_tag || original.clip_id.slice(-8) });
+                }
+            }
+            bridgeChoice.style.display = "none";
+            bridgePrepare.style.display = "none";
+            bridgePrepare.onclick = null;
+            bridgeCard.style.display = bridge ? "" : "none";
 
             // Auto-resume Auto Continue right after generating a armed Scene-Cut clip
             const armedCutParent = String(sceneCutAfterWidget?.value || "").trim();
@@ -4043,19 +4336,21 @@ function setupClipBinPickerWidget(node) {
             else if (rfVal.includes("⭐⭐⭐⭐")) minRating = 4;
             else if (rfVal.includes("⭐⭐⭐")) minRating = 3;
 
+            const bridgeIds = bridge ? new Set([bridge.left_clip_id, bridge.original_clip_id, bridge.rejoin_clip_id]) : null;
             const filteredClips = clips.filter(c => {
+                if (bridgeIds?.has(c.clip_id)) return true;
                 if ((c.rating || 3) < minRating) return false;
                 if (!searchQuery) return true;
                 const hay = `${c.shot_tag || ""} ${c.prompt || ""} ${c.clip_id || ""}`.toLowerCase();
                 return hay.includes(searchQuery);
             });
 
-            syncFooterAndExportState(filteredClips, currentSelection);
+            syncFooterAndExportState(filteredClips, currentSelection, currentProject);
 
             if (currentView === "tree") {
                 deck.style.display = "none";
                 treeContainer.style.display = "block";
-                renderTree(filteredClips, currentSelection, currentProject);
+                renderTree(filteredClips, currentSelection, currentProject, bridge);
             } else {
                 deck.style.display = "flex";
                 treeContainer.style.display = "none";
@@ -4298,6 +4593,9 @@ function setupClipBinPickerWidget(node) {
             const shotName = document.createElement("div");
             shotName.className = "minimax-clip-shot-name";
             shotName.innerText = clip.shot_tag || t("shotFallback");
+            if (versionRejoins.has(clip.clip_id)) {
+                shotName.innerText += ` · ${t(clip.bridge_rejoin_clip_id ? "versionRetake" : "versionOriginal")}`;
+            }
             shotName.title = `${clip.shot_tag} (${clip.clip_id})`;
             body.appendChild(shotName);
 
@@ -4306,6 +4604,19 @@ function setupClipBinPickerWidget(node) {
             metrics.className = "minimax-clip-metrics";
             metrics.innerHTML = `<span>${escapeHTML(t("deckFramesUnit", { frames: clip.frames || 124 }))}</span><span>${escapeHTML(clip.duration_seconds || 5.2)}s</span>`;
             body.appendChild(metrics);
+
+            if (bridgeSuccessors.has(clip.clip_id)) {
+                const bridgeBtn = document.createElement("button");
+                bridgeBtn.type = "button";
+                bridgeBtn.className = "minimax-modal-branch-btn minimax-clip-bridge-btn";
+                bridgeBtn.innerText = t("bridgeLabel");
+                bridgeBtn.onclick = (e) => {
+                    e.stopPropagation();
+                    openBridgeShortcut(clip, currentProject);
+                };
+                bridgeBtn.ondblclick = (e) => e.stopPropagation();
+                body.appendChild(bridgeBtn);
+            }
 
             // Lineage / Parent
             if (clip.parent_clip_id) {
@@ -4338,7 +4649,8 @@ function setupClipBinPickerWidget(node) {
 
             // Click to select
             card.onclick = () => {
-                selectSourceClip(clip.clip_id, 0);
+                if (selectVersionRoute(clip, currentProject)) return;
+                selectStoryboardClip(clip.clip_id);
                 updateSelectionDisplay(clip.shot_tag ? `${clip.shot_tag} (${clip.clip_id.slice(-8)})` : clip.clip_id);
                 loadClips();
             };
@@ -4359,7 +4671,9 @@ function setupClipBinPickerWidget(node) {
         }
     }
 
-    function renderTree(filteredClips, currentSelection, currentProject) {
+    function renderTree(filteredClips, currentSelection, currentProject, bridge) {
+        const keepCamera = keepRouteInView;
+        keepRouteInView = false;
         stopCanvasHoverVideo();
 
         if (!filteredClips || filteredClips.length === 0) {
@@ -4369,6 +4683,7 @@ function setupClipBinPickerWidget(node) {
                 latestActiveId: null, customStartId: "", hasValidCustomStart: false,
                 pathIds: new Set(), exportRangeIds: new Set(),
                 ghostSpec: gEmpty.ghostSpec, ghostNode: gEmpty.ghostNode, ghostEdge: gEmpty.ghostEdge,
+                ghostRejoinEdge: gEmpty.ghostRejoinEdge,
                 _ghostLayoutMeta: { placed: [], edges: [], totalRows: 0, clips: [], selection: currentSelection },
             };
             node._minimaxTreeScene = treeScene;
@@ -4434,12 +4749,14 @@ function setupClipBinPickerWidget(node) {
             curr = clipMap.get(filteredClips[0].clip_id);
         }
         const latestActiveId = curr ? curr.id : null;
-        while (curr) {
-            pathIds.add(curr.id);
-            pathNodes.push(curr);
-            curr = curr.parent;
+        const routeById = new Map(lastLoadedClips.map(c => [c.clip_id, c]));
+        const originalPath = traceClipPath(routeById, latestActiveId);
+        for (const clip of traceClipPath(routeById, latestActiveId, activeMergeRoute)) {
+            const item = clipMap.get(clip.clip_id);
+            if (!item) continue;
+            pathIds.add(item.id);
+            pathNodes.push(item);
         }
-        pathNodes.reverse();
 
         const customStartId = String(exportStartWidget?.value || "").trim();
         let rangeNodes = pathNodes;
@@ -4473,8 +4790,15 @@ function setupClipBinPickerWidget(node) {
         roots.sort((a, b) => (rootSortDesc ? compareChronologicalAsc(b, a) : compareChronologicalAsc(a, b)));
         clipMap.forEach(item => item.children.sort(compareChronologicalAsc));
 
+        // The shared node is laid out under its original parent, even when the alternate route is selected.
+        const layoutPathIds = new Set([...pathIds, ...originalPath.map(c => c.clip_id)]);
+        for (const shared of originalPath) {
+            for (const id of shared.merge_parent_clip_ids || []) layoutPathIds.add(id);
+        }
+        const bridgePathIds = new Set(traceClipPath(routeById, bridge?.rejoin_clip_id).map(c => c.clip_id));
+        for (const id of bridgePathIds) layoutPathIds.add(id);
         const visibleRoots = focusPathOnly && pathIds.size > 0
-            ? roots.filter(r => pathIds.has(r.id))
+            ? roots.filter(r => layoutPathIds.has(r.id))
             : roots;
 
         const placed = [];
@@ -4482,9 +4806,9 @@ function setupClipBinPickerWidget(node) {
 
         function getVisibleChildren(item) {
             if (focusPathOnly && pathIds.size > 0) {
-                return item.children.filter(ch => pathIds.has(ch.id));
+                return item.children.filter(ch => layoutPathIds.has(ch.id));
             }
-            if (collapsedNodes.has(item.id)) return [];
+            if (collapsedNodes.has(item.id)) return item.children.filter(ch => bridgePathIds.has(ch.id));
             return item.children;
         }
 
@@ -4529,6 +4853,18 @@ function setupClipBinPickerWidget(node) {
             totalRows = layoutSubtree(rootItem, 0, totalRows);
         });
 
+        const placedById = new Map(placed.map(entry => [entry.item.id, entry]));
+        for (const to of placed) {
+            for (const parentId of to.item.clip.merge_parent_clip_ids || []) {
+                const from = placedById.get(parentId);
+                if (!from) continue;
+                edges.push({
+                    from, toId: to.item.id, toX: to.x, toY: to.y, isMerge: true,
+                    inPath: exportRangeIds.has(parentId) && exportRangeIds.has(to.item.id),
+                });
+            }
+        }
+
         const exportOrderMap = new Map();
         rangeNodes.forEach((rn, idx) => exportOrderMap.set(rn.id, idx + 1));
 
@@ -4548,6 +4884,7 @@ function setupClipBinPickerWidget(node) {
             ghostSpec: gPopulated.ghostSpec,
             ghostNode: gPopulated.ghostNode,
             ghostEdge: gPopulated.ghostEdge,
+            ghostRejoinEdge: gPopulated.ghostRejoinEdge,
             _ghostLayoutMeta: { placed, edges, totalRows, clips: filteredClips, selection: currentSelection },
         };
         node._minimaxTreeScene = treeScene;
@@ -4568,6 +4905,9 @@ function setupClipBinPickerWidget(node) {
             hasInitializedCam = true;
             lastCamProject = currentProject;
             centerCanvasOnActive(false);
+        } else if (keepCamera) {
+            clampCamera();
+            requestCanvasDraw();
         } else {
             ensureActiveTargetVisible();
         }
@@ -4587,6 +4927,8 @@ function setupClipBinPickerWidget(node) {
     if (projectWidget) {
         const origCallback = projectWidget.callback;
         projectWidget.callback = function (v) {
+            if (bridgeWidget) bridgeWidget.value = "";
+            if (exportReplacementWidget) exportReplacementWidget.value = "";
             const r = origCallback ? origCallback.apply(this, arguments) : undefined;
             loadClips();
             return r;
@@ -4618,6 +4960,7 @@ function setupClipBinPickerWidget(node) {
     if (selectionWidget) {
         const origSelCallback = selectionWidget.callback;
         selectionWidget.callback = function (v) {
+            if (exportReplacementWidget) exportReplacementWidget.value = "";
             const r = origSelCallback ? origSelCallback.apply(this, arguments) : undefined;
             updateSelectionDisplay(v);
             loadClips();

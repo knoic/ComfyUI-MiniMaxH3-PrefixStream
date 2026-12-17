@@ -1060,6 +1060,13 @@
     background: #2563eb;
 }
 
+.minimax-clip-bridge-btn {
+    align-self: flex-start;
+    height: 25px;
+    padding: 0 8px;
+    font-size: 11px;
+}
+
 .minimax-modal-select-btn {
     background: linear-gradient(135deg, #10b981 0%, #0284c7 100%);
     color: #ffffff;
@@ -1285,7 +1292,8 @@
     transform: none;
 }
 
-.minimax-clip-card.ghost-next-card.kind-continue {
+.minimax-clip-card.ghost-next-card.kind-continue,
+.minimax-clip-card.ghost-next-card.kind-bridge {
     border-color: rgba(96, 165, 250, 0.72);
     background: rgba(30, 58, 138, 0.14);
 }

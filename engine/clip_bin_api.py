@@ -26,6 +26,7 @@ from .clip_bin_manager import (
     rebuild_project_index,
     delete_clip_asset,
     reparent_clip_asset,
+    get_merge_parents,
     VIDEO_EXTENSIONS,
     resolve_source_video_path,
 )
@@ -46,6 +47,7 @@ def _get_single_project_clips_locked(project_name: str) -> Dict[str, Any]:
     base_dir = folder_paths.get_output_directory() if folder_paths is not None else "output"
     project_dir = get_project_dir(p_name)
 
+    merge_parents = get_merge_parents({c["clip_id"]: c for c in clips if c.get("clip_id")})
     enriched_clips = []
     for c in clips:
         clip_id = c.get("clip_id", "")
@@ -109,6 +111,7 @@ def _get_single_project_clips_locked(project_name: str) -> Dict[str, Any]:
         video_url = "/view?" + urlencode({"filename": video_file, "subfolder": subfolder, "type": "output"}) if has_video else ""
 
         enriched = dict(c)
+        enriched["merge_parent_clip_ids"] = merge_parents.get(clip_id, [])
         enriched["thumbnail_file"] = preview_file
         enriched["subfolder"] = subfolder
         enriched["thumbnail_url"] = "/view?" + urlencode({"filename": preview_file, "subfolder": subfolder, "type": "output"}) if preview_file else ""
