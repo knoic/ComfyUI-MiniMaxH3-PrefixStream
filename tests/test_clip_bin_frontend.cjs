@@ -202,11 +202,14 @@ class Element {
     // Arm two-sided sampling from the original middle clip, then simulate the saver completing it.
     const middle = { ...clip2, clip_id: 'middle', shot_tag: 'Shot 2', has_video: false };
     const shared = { ...clip1, clip_id: 'shared', shot_tag: 'Shot 3', parent_clip_id: middle.clip_id };
-    const endpoint = { ...clip1, clip_id: 'end', parent_clip_id: shared.clip_id };
+    const laterOriginal = { ...clip1, clip_id: 'later-original', shot_tag: 'Shot 4', parent_clip_id: shared.clip_id };
+    const endpoint = { ...clip1, clip_id: 'end', shot_tag: 'Shot 5', parent_clip_id: laterOriginal.clip_id };
+    const laterReplacement = { ...laterOriginal, clip_id: 'later-replacement',
+        bridge_original_clip_id: laterOriginal.clip_id, bridge_rejoin_clip_id: endpoint.clip_id };
     const replacement = { ...clip1, clip_id: 'replacement', parent_clip_id: clip1.clip_id,
         bridge_original_clip_id: middle.clip_id, bridge_rejoin_clip_id: shared.clip_id };
     const cut = { ...clip1, clip_id: 'cut', parent_clip_id: middle.clip_id, link_type: 'scene_cut' };
-    clips = [clip1, middle, shared, endpoint, cut];
+    clips = [clip1, middle, shared, laterOriginal, endpoint, cut];
     const clipSelection = { name: 'clip_selection', value: endpoint.clip_id };
     const exportStart = { name: 'export_start_clip_id', value: '' };
     const exportReplacement = { name: 'export_replacement', value: '' };
@@ -221,7 +224,7 @@ class Element {
     await drainTimers();
     const bridgeEls = () => elements.slice(beforeBridgeCount);
     const bridgeButtons = bridgeEls().filter(e => e.className?.includes('minimax-clip-bridge-btn'));
-    assert.equal(bridgeButtons.length, 2, 'only clips with two valid context clips offer a retake');
+    assert.equal(bridgeButtons.length, 3, 'only clips with two valid context clips offer a retake');
     const bridgeButton = bridgeButtons.find(e => e.parentNode.children.some(child => child.innerText === 'Shot 2'));
     assert.ok(bridgeButton, 'the original middle clip offers regeneration on its card');
     const promptCount = queuedSnapshots.length;
@@ -330,24 +333,30 @@ class Element {
     search.dispatch('input');
     await drainTimers();
 
-    clips = [{ ...shared, merge_parent_clip_ids: [replacement.clip_id] }, endpoint, replacement, middle, clip1];
+    // Simulate a saved workflow with a legacy selection at a different rejoin point.
+    exportReplacement.value = JSON.stringify({ project: 'Default_Project', merge_clip_id: endpoint.clip_id,
+        replacement_clip_id: laterReplacement.clip_id });
+    clips = [{ ...shared, merge_parent_clip_ids: [replacement.clip_id] }, { ...endpoint, merge_parent_clip_ids: [laterReplacement.clip_id] },
+        laterOriginal, laterReplacement, replacement, middle, clip1];
+    bridgeEls().find(e => e.innerText === '⛶ 全览').onclick();
     await bridgePicker._minimaxReloadClips();
     await drainTimers();
     assert.equal(bridgeSelection.value, '', 'arming clears after a new take is saved');
     assert.equal(bridgePicker._minimaxTreeScene.ghostRejoinEdge, null);
     assert.equal(clipSelection.value, endpoint.clip_id, 'export endpoint is restored');
-    assert.equal(JSON.parse(exportReplacement.value).replacement_clip_id, replacement.clip_id);
+    const chosenTakes = () => JSON.parse(exportReplacement.value).replacements;
+    assert.deepEqual(chosenTakes(), { [shared.clip_id]: replacement.clip_id, [endpoint.clip_id]: laterReplacement.clip_id });
     assert.equal(bridgePicker._minimaxTreeScene.placed.filter(e => e.item.id === shared.clip_id).length, 1);
     function clickVersionCard(clipId) {
         const entry = bridgePicker._minimaxTreeScene.placed.find(p => p.item.id === clipId);
         assert.ok(entry, `${clipId} has a visible card`);
         clickTree({ x: entry.x + 20, y: entry.y + 50 });
     }
-    function assertFullRoute(version) {
+    function assertFullRoute(version, later = laterReplacement) {
         const scene = bridgePicker._minimaxTreeScene;
         assert.equal(clipSelection.value, endpoint.clip_id);
-        assert.deepEqual(Array.from(scene.exportOrderMap.keys()), [clip1.clip_id, version.clip_id, shared.clip_id, endpoint.clip_id]);
-        assert.equal(scene.edges.filter(e => e.inPath).length, 3);
+        assert.deepEqual(Array.from(scene.exportOrderMap.keys()), [clip1.clip_id, version.clip_id, shared.clip_id, later.clip_id, endpoint.clip_id]);
+        assert.equal(scene.edges.filter(e => e.inPath).length, 4);
         assert.ok(scene.edges.some(e => e.inPath && e.from.item.id === version.clip_id && e.toId === shared.clip_id));
     }
     assertFullRoute(replacement);
@@ -356,15 +365,22 @@ class Element {
     await drainTimers();
     clickVersionCard(middle.clip_id);
     await drainTimers();
-    assert.equal(exportReplacement.value, '', 'clicking the original card switches back to the original route');
+    assert.deepEqual(chosenTakes(), { [endpoint.clip_id]: laterReplacement.clip_id }, 'clicking the original card clears only its own choice');
     assertFullRoute(middle);
     clickVersionCard(replacement.clip_id);
+    await drainTimers();
+    assertFullRoute(replacement);
+    clickVersionCard(laterOriginal.clip_id);
+    await drainTimers();
+    assertFullRoute(replacement, laterOriginal);
+    clickVersionCard(laterReplacement.clip_id);
     await drainTimers();
     assertFullRoute(replacement);
     clickVersionCard(shared.clip_id);
     await drainTimers();
     assert.equal(clipSelection.value, shared.clip_id, 'a shared card still selects the endpoint');
-    assert.equal(JSON.parse(exportReplacement.value).replacement_clip_id, replacement.clip_id, 'changing the endpoint on the shared suffix preserves the take');
+    assert.equal(chosenTakes()[shared.clip_id], replacement.clip_id);
+    assert.equal(chosenTakes()[endpoint.clip_id], laterReplacement.clip_id, 'selecting an earlier endpoint remembers the later choice');
     focusPath.onclick();
     clipSelection.value = clip1.clip_id;
     clipSelection.callback(clip1.clip_id);
@@ -378,7 +394,7 @@ class Element {
     context.app.queuePrompt = async () => {
         bridgeExportQueued = true;
         assert.equal(clipSelection.value, endpoint.clip_id);
-        assert.equal(JSON.parse(exportReplacement.value).merge_clip_id, shared.clip_id);
+        assert.deepEqual(chosenTakes(), { [shared.clip_id]: replacement.clip_id, [endpoint.clip_id]: laterReplacement.clip_id });
         assert.equal(mockGraph._nodes.find(n => n.id === 51).mode, 2, 'merge export skips sampling');
     };
     await bridgeExport.onclick();

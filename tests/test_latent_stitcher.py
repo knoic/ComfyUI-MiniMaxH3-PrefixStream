@@ -465,7 +465,7 @@ class TestLatentStitcher(unittest.TestCase):
         }):
             project = "Bridge"
 
-            def save(tag, value, steps, parent=None, cut=None):
+            def save(tag, value, steps, parent=None, cut=None, bridge_links=None):
                 frames = latent_steps_to_pixel_frames(steps)
                 v = torch.full((1, 24, steps, 2, 2), value)
                 a = torch.full((1, 32, 2, round(frames * 40 / 24)), value)
@@ -477,15 +477,17 @@ class TestLatentStitcher(unittest.TestCase):
                     v, a, None, project_name=project, shot_tag=tag, parent_clip_id=parent, save_video=False,
                     continuation_state={"minimax_prefix_frames": 22} if parent else None,
                     parent_end_steps=cut, parent_end_frames=latent_steps_to_pixel_frames(cut) if cut else None,
+                    bridge_links=bridge_links,
                 )
                 return meta.clip_id
 
             root = save("Original 1", 0.01, 22)
             old_second = save("Original 2", 0.02, 17, root, cut=17)
             shared = save("Original 3", 0.03, 17, old_second, cut=12)
-            endpoint = shared
+            originals = {3: shared}
             for idx in range(4, 13):
-                endpoint = save(f"Original {idx}", idx / 100.0, 17, endpoint)
+                originals[idx] = save(f"Original {idx}", idx / 100.0, 17, originals[idx - 1])
+            endpoint = originals[12]
 
             picker = nodes.MiniMaxClipBinTreePickerNode()
             settings = {"project": project, "left_clip_id": root, "original_clip_id": old_second, "rejoin_clip_id": shared}
@@ -558,6 +560,35 @@ class TestLatentStitcher(unittest.TestCase):
             invalid = {**json.loads(payload), "replacement_clip_id": root}
             with self.assertRaisesRegex(ValueError, "merge route is no longer available"):
                 decoder.export_lineage(TokenVideoVAE(), json.dumps(invalid))
+
+            new_ninth = save("New 9", 0.7, 17, originals[8], bridge_links={
+                "original_clip_id": originals[9], "rejoin_clip_id": originals[10],
+                "bridge_rejoin_overlap_frames": 22, "prefix_frames": 22,
+            })
+            choices = {shared: new_second, originals[10]: new_ninth}
+            combined_payload = picker.pick_clip(
+                project_name=project, clip_selection=endpoint,
+                export_replacement=json.dumps({"project": project, "replacements": choices}),
+            )["result"][5]
+            self.assertEqual(json.loads(combined_payload)["replacements"], choices)
+            both_vae = TokenVideoVAE()
+            both_audio_vae = CapturingAudioVAE(800)
+            both, _, both_frames, _ = decoder.export_lineage(
+                both_vae, combined_payload, audio_vae=both_audio_vae, audio_chunk_core_ticks=9999,
+            )
+            expected = edited.clone()
+            expected[original == 0.09] = 0.7
+            self.assertTrue(torch.any(original == 0.09))
+            self.assertTrue(torch.equal(both, expected))
+            self.assertEqual(both_frames, original_frames)
+            self.assertEqual(len(both_vae.calls), 1)
+            self.assertTrue(torch.any(both_audio_vae.latent == 0.9))
+            self.assertTrue(torch.any(both_audio_vae.latent == 0.7))
+
+            # A later choice is remembered by the picker but is outside an earlier export endpoint.
+            early_payload = {**json.loads(combined_payload), "end_clip_id": shared}
+            early, _, _, _ = decoder.export_lineage(TokenVideoVAE(), json.dumps(early_payload))
+            self.assertTrue(torch.equal(early, both[:early.shape[0]]))
 
     def test_mid_clip_branched_lineage_decode_and_trailing_halo_guard(self):
         temp_dir = tempfile.mkdtemp(prefix="minimax_mid_branch_")

@@ -1850,9 +1850,11 @@ class MiniMaxClipBinPickerNode:
         }
         if export_replacement:
             route = _json.loads(export_replacement)
-            merge_id = route.get("merge_clip_id")
-            if merge_id and route.get("project", p_name) == p_name:
-                lineage.update(merge_clip_id=merge_id, replacement_clip_id=route["replacement_clip_id"])
+            if route.get("project", p_name) == p_name:
+                if "replacements" in route:
+                    lineage["replacements"] = route["replacements"]
+                elif route.get("merge_clip_id"):
+                    lineage.update(merge_clip_id=route["merge_clip_id"], replacement_clip_id=route["replacement_clip_id"])
         lineage_payload = _json.dumps(lineage, ensure_ascii=False)
         clip_context = {
             "project_name": p_name,
@@ -2367,6 +2369,7 @@ class MiniMaxClipBinLineageDecodeNode:
         start_clip_id = ""
         end_clip_id = raw
         replacement_clip_id = merge_clip_id = ""
+        merge_choices = {}
         if raw.startswith("{"):
             try:
                 parsed = _json.loads(raw)
@@ -2375,6 +2378,11 @@ class MiniMaxClipBinLineageDecodeNode:
                 end_clip_id = str(parsed.get("end_clip_id", "") or "").strip()
                 replacement_clip_id = str(parsed.get("replacement_clip_id") or "").strip()
                 merge_clip_id = str(parsed.get("merge_clip_id") or "").strip()
+                merge_choices = parsed.get("replacements", {})
+                if not isinstance(merge_choices, dict) or any(
+                    not shared or not isinstance(take, str) or not take for shared, take in merge_choices.items()
+                ):
+                    raise ValueError("replacements must map rejoin clip IDs to take clip IDs")
             except Exception as exc:
                 raise ValueError(f"Invalid lineage JSON: {exc}") from exc
 
@@ -2389,6 +2397,7 @@ class MiniMaxClipBinLineageDecodeNode:
             start_clip_id=start_clip_id,
             replacement_clip_id=replacement_clip_id,
             merge_clip_id=merge_clip_id,
+            merge_choices=merge_choices,
             use_context_halo=bool(use_context_halo),
             audio_chunk_core_ticks=int(audio_chunk_core_ticks),
             audio_chunk_halo_ticks=int(audio_chunk_halo_ticks),

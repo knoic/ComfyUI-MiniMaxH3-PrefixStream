@@ -460,6 +460,7 @@ def load_clip_bin_lineage_latents(
     project_name: str,
     end_clip_id: str,
     max_depth: int = 128,
+    merge_choices: Optional[Dict[str, str]] = None,
 ) -> List[Dict[str, Any]]:
     """Walks parent_clip_id from end_clip_id back to root and loads ordered AV latents.
 
@@ -492,6 +493,9 @@ def load_clip_bin_lineage_latents(
 
     project_name = resolved_project
 
+    choices = merge_choices or {}
+    valid_parents = get_merge_parents(by_id) if choices else {}
+
     chain_ids: List[str] = []
     seen = set()
     cursor: Optional[str] = end_clip_id
@@ -505,11 +509,22 @@ def load_clip_bin_lineage_latents(
         meta = by_id.get(cursor)
         if meta is None:
             break
-        parent = meta.get("parent_clip_id")
+        if cursor in choices:
+            parent = choices[cursor]
+            if parent not in valid_parents.get(cursor, ()):
+                raise ValueError("The selected merge route is no longer available on this branch.")
+        else:
+            parent = meta.get("parent_clip_id")
         cursor = parent if parent and parent in by_id else None
 
     chain_ids.reverse()
-    return [_load_lineage_entry(project_name, cid, by_id[cid]) for cid in chain_ids]
+    chain = [_load_lineage_entry(project_name, cid, by_id[cid]) for cid in chain_ids]
+    for idx, entry in enumerate(chain):
+        if entry["clip_id"] in choices:
+            take = chain[idx - 1]
+            entry.update(bridge_rejoin=True, minimax_prefix_frames=take["bridge_rejoin_overlap_frames"],
+                         bridge_original_clip_id=by_id[entry["clip_id"]]["parent_clip_id"])
+    return chain
 
 
 def _decode_contiguous_scene_slice(
@@ -770,6 +785,7 @@ def decode_clip_bin_lineage_range(
     global_audio_normalize: bool = True,
     replacement_clip_id: str = "",
     merge_clip_id: str = "",
+    merge_choices: Optional[Dict[str, str]] = None,
 ) -> Tuple[torch.Tensor, Optional[Dict[str, Any]], Dict[str, Any]]:
     """Stitches and continuously decodes a full lineage, sub-range, or single clip.
 
@@ -778,9 +794,14 @@ def decode_clip_bin_lineage_range(
     then join via clean hard cuts in pixel & waveform space. A two-sided take rejoins
     its original successor in the same continuous latent chain.
     """
-    full_chain = load_clip_bin_lineage_latents(project_name, end_clip_id)
+    choices = dict(merge_choices or {})
+    if merge_clip_id:
+        choices.setdefault(merge_clip_id, replacement_clip_id)
+    full_chain = load_clip_bin_lineage_latents(project_name, end_clip_id, merge_choices=choices)
     if not full_chain:
         raise ValueError(f"Empty lineage for clip '{end_clip_id}'")
+    if merge_clip_id and not any(entry["clip_id"] == merge_clip_id for entry in full_chain):
+        raise ValueError("The selected merge route is no longer available on this branch.")
 
     resolved_project = (project_name or "").strip()
     if not resolved_project or end_clip_id not in {
@@ -793,23 +814,11 @@ def decode_clip_bin_lineage_range(
                 break
 
     start_id = (start_clip_id or "").strip()
-    if merge_clip_id:
-        chain_ids = [item["clip_id"] for item in full_chain]
-        by_id = {c["clip_id"]: c for c in load_project_index(resolved_project).get("clips", [])}
-        if merge_clip_id not in chain_ids or replacement_clip_id not in get_merge_parents(by_id).get(merge_clip_id, ()):
-            raise ValueError("The selected merge route is no longer available on this branch.")
-        shared_idx = chain_ids.index(merge_clip_id)
-        original_id = by_id[merge_clip_id]["parent_clip_id"]
-        if shared_idx == 0 or chain_ids[shared_idx - 1] != original_id:
-            raise ValueError("The selected merge must rejoin the immediate successor.")
-        replacement = _load_lineage_entry(resolved_project, replacement_clip_id, by_id[replacement_clip_id])
-        full_chain[shared_idx - 1] = replacement
-        full_chain[shared_idx] = {
-            **full_chain[shared_idx], "bridge_rejoin": True,
-            "minimax_prefix_frames": replacement["bridge_rejoin_overlap_frames"],
-        }
-        if start_id == original_id:
-            start_id = replacement_clip_id
+    if start_id and not any(entry["clip_id"] == start_id for entry in full_chain):
+        for entry in full_chain:
+            if entry.get("bridge_original_clip_id") == start_id:
+                start_id = choices[entry["clip_id"]]
+                break
 
     start_idx = 0
     if start_id:

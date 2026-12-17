@@ -905,7 +905,7 @@ function setupClipBinPickerWidget(node) {
     let lastLoadedClips = [];
     const bridgeSuccessors = new Map();
     const versionRejoins = new Map();
-    let activeMergeRoute = null;
+    let activeMergeChoices = new Map();
     const seenClipIds = new Set();
 
     // Container DOM — Desktop Studio Shell (Left Control Rail + Full-Height Canvas)
@@ -3014,7 +3014,7 @@ function setupClipBinPickerWidget(node) {
             }
         } else if (hit.kind === "card") {
             if (selectVersionRoute(clip, treeScene.projectName)) return;
-            selectStoryboardClip(clip.clip_id);
+            selectSourceClip(clip.clip_id);
             updateSelectionDisplay(clip.shot_tag ? `${clip.shot_tag} (${clip.clip_id.slice(-8)})` : clip.clip_id);
             triggerSelectionPulse(clip.clip_id);
             showCanvasToast(t("toastSelected", { tag: clip.shot_tag || clip.clip_id.slice(-6) }));
@@ -3221,8 +3221,9 @@ function setupClipBinPickerWidget(node) {
         try {
             const overrides = [];
             if (bridgeWidget) overrides.push([bridgeWidget, ""]);
-            if (exportReplacementWidget) overrides.push([exportReplacementWidget, activeMergeRoute ? JSON.stringify(activeMergeRoute) : ""]);
-            const res = await runLineageExportOnly(node, overrides, Boolean(activeMergeRoute));
+            const projectName = projectWidget?.value || "Default_Project";
+            if (exportReplacementWidget) overrides.push([exportReplacementWidget, serializeMergeChoices(projectName, activeMergeChoices)]);
+            const res = await runLineageExportOnly(node, overrides, activeMergeChoices.size > 0);
             if (res.ok) {
                 exportOnlyBtn.innerText = t("exportQueued");
                 setTimeout(() => {
@@ -3651,27 +3652,17 @@ function setupClipBinPickerWidget(node) {
         requestCanvasDraw();
     };
 
-    function traceClipPath(byId, endClipId, route = null) {
+    function traceClipPath(byId, endClipId, choices = null) {
         const path = [];
         const seen = new Set();
         let cur = byId.get(endClipId);
         while (cur && !seen.has(cur.clip_id)) {
             seen.add(cur.clip_id);
             path.push(cur);
-            const parentId = route?.merge_clip_id === cur.clip_id ? route.replacement_clip_id : cur.parent_clip_id;
+            const parentId = choices?.get(cur.clip_id) || cur.parent_clip_id;
             cur = byId.get(parentId);
         }
         return path.reverse();
-    }
-
-    function selectStoryboardClip(clipId) {
-        const route = activeMergeRoute;
-        selectSourceClip(clipId);
-        if (!route) return;
-        const byId = new Map(lastLoadedClips.map(c => [c.clip_id, c]));
-        if (traceClipPath(byId, clipId).some(c => c.clip_id === route.merge_clip_id)) {
-            exportReplacementWidget.value = JSON.stringify(route);
-        }
     }
 
     function selectVersionRoute(clip, projectName) {
@@ -3679,18 +3670,19 @@ function setupClipBinPickerWidget(node) {
         if (!rejoins?.length) return false;
 
         const byId = new Map(lastLoadedClips.map(c => [c.clip_id, c]));
-        const currentPath = traceClipPath(byId, selectionWidget.value);
-        const rejoin = currentPath.find(c => rejoins.includes(c)) || rejoins[0];
+        const choices = readMergeChoices(byId, projectName);
+        const currentPath = traceClipPath(byId, selectionWidget.value, choices);
+        const originalPath = traceClipPath(byId, selectionWidget.value);
+        const rejoin = currentPath.find(c => rejoins.includes(c)) || originalPath.find(c => rejoins.includes(c)) || rejoins[0];
         const endId = findRejoinEndpoint(byId, rejoin.clip_id, selectionWidget.value);
 
-        // The endpoint selects the common suffix. The alternate parent selects the take.
+        if (rejoin.parent_clip_id === clip.clip_id) choices.delete(rejoin.clip_id);
+        else choices.set(rejoin.clip_id, clip.clip_id);
+        exportReplacementWidget.value = serializeMergeChoices(projectName, choices);
         selectSourceClip(endId);
-        if (rejoin.parent_clip_id !== clip.clip_id) {
-            exportReplacementWidget.value = JSON.stringify({
-                project: projectName, merge_clip_id: rejoin.clip_id, replacement_clip_id: clip.clip_id,
-            });
+        for (const step of [...traceClipPath(byId, endId), ...traceClipPath(byId, endId, choices)]) {
+            collapsedNodes.delete(step.clip_id);
         }
-        for (const step of traceClipPath(byId, endId)) collapsedNodes.delete(step.clip_id);
         keepRouteInView = currentView === "tree";
         triggerSelectionPulse(clip.clip_id);
         loadClips();
@@ -3706,13 +3698,22 @@ function setupClipBinPickerWidget(node) {
         return leaf?.clip_id || rejoinId;
     }
 
-    function readMergeRoute(originalPath, byId, projectName) {
+    function readMergeChoices(byId, projectName) {
+        const choices = new Map();
         let route;
-        try { route = JSON.parse(exportReplacementWidget?.value || "null"); } catch { return null; }
-        if (route?.project !== projectName) return null;
-        const shared = originalPath.find(c => c.clip_id === route.merge_clip_id);
-        if (!shared?.merge_parent_clip_ids?.includes(route.replacement_clip_id) || !byId.has(route.replacement_clip_id)) return null;
-        return { project: projectName, merge_clip_id: shared.clip_id, replacement_clip_id: route.replacement_clip_id };
+        try { route = JSON.parse(exportReplacementWidget?.value || "null"); } catch { return choices; }
+        if (route?.project !== projectName) return choices;
+        const pairs = route.replacements ? Object.entries(route.replacements) : [[route.merge_clip_id, route.replacement_clip_id]];
+        for (const [sharedId, takeId] of pairs) {
+            if (byId.get(sharedId)?.merge_parent_clip_ids?.includes(takeId) && byId.has(takeId)) {
+                choices.set(sharedId, takeId);
+            }
+        }
+        return choices;
+    }
+
+    function serializeMergeChoices(projectName, choices) {
+        return choices.size ? JSON.stringify({ project: projectName, replacements: Object.fromEntries(choices) }) : "";
     }
 
     function syncFooterAndExportState(allClips, currentSelection, currentProject) {
@@ -3723,9 +3724,9 @@ function setupClipBinPickerWidget(node) {
         const byId = new Map(lastLoadedClips.map(c => [c.clip_id, c]));
         const isLatestSel = ["latest", "auto", "", "0", "default"].includes(normalizedSel);
         const activeLeafClip = isInitialSel ? null : (byId.get(currentSelection) || (isLatestSel ? allClips[0] : null));
-        const originalPath = traceClipPath(byId, activeLeafClip?.clip_id);
-        activeMergeRoute = readMergeRoute(originalPath, byId, currentProject);
-        const pathClips = activeMergeRoute ? traceClipPath(byId, activeLeafClip.clip_id, activeMergeRoute) : originalPath;
+        const choices = readMergeChoices(byId, currentProject);
+        const pathClips = traceClipPath(byId, activeLeafClip?.clip_id, choices);
+        activeMergeChoices = new Map(pathClips.filter(c => choices.has(c.clip_id)).map(c => [c.clip_id, choices.get(c.clip_id)]));
         renderBranchCutCard(activeLeafClip);
 
         const customStartId = String(exportStartWidget?.value || "").trim();
@@ -3864,7 +3865,7 @@ function setupClipBinPickerWidget(node) {
         const activeId = armed?.project === projectName && armed.left_clip_id === endpoint
             ? armed.export_end_clip_id
             : byId.has(endpoint) ? endpoint : lastLoadedClips[0]?.clip_id;
-        const activePath = traceClipPath(byId, activeId);
+        const activePath = traceClipPath(byId, activeId, readMergeChoices(byId, projectName));
         const defaultNext = successors.find(c => activePath.some(p => p.clip_id === c.clip_id));
 
         function arm(next) {
@@ -4292,9 +4293,11 @@ function setupClipBinPickerWidget(node) {
                         // First update the selection, then choose the alternate export path.
                         selectionWidget.value = currentSelection;
                         updateSelectionDisplay(currentSelection);
-                        if (exportReplacementWidget) exportReplacementWidget.value = JSON.stringify({
-                            project: currentProject, merge_clip_id: next.clip_id, replacement_clip_id: completed.clip_id,
-                        });
+                        if (exportReplacementWidget) {
+                            const choices = readMergeChoices(byId, currentProject);
+                            choices.set(next.clip_id, completed.clip_id);
+                            exportReplacementWidget.value = serializeMergeChoices(currentProject, choices);
+                        }
                         showCanvasToast(t("bridgeSaved"));
                     }
                     bridge = null;
@@ -4650,7 +4653,7 @@ function setupClipBinPickerWidget(node) {
             // Click to select
             card.onclick = () => {
                 if (selectVersionRoute(clip, currentProject)) return;
-                selectStoryboardClip(clip.clip_id);
+                selectSourceClip(clip.clip_id);
                 updateSelectionDisplay(clip.shot_tag ? `${clip.shot_tag} (${clip.clip_id.slice(-8)})` : clip.clip_id);
                 loadClips();
             };
@@ -4751,7 +4754,10 @@ function setupClipBinPickerWidget(node) {
         const latestActiveId = curr ? curr.id : null;
         const routeById = new Map(lastLoadedClips.map(c => [c.clip_id, c]));
         const originalPath = traceClipPath(routeById, latestActiveId);
-        for (const clip of traceClipPath(routeById, latestActiveId, activeMergeRoute)) {
+        const selectedParents = new Map();
+        const routePath = traceClipPath(routeById, latestActiveId, activeMergeChoices);
+        for (const [i, clip] of routePath.entries()) {
+            if (i > 0) selectedParents.set(clip.clip_id, routePath[i - 1].clip_id);
             const item = clipMap.get(clip.clip_id);
             if (!item) continue;
             pathIds.add(item.id);
@@ -4840,7 +4846,7 @@ function setupClipBinPickerWidget(node) {
                     toId: ch.id,
                     toX: TREE_PAD_X + (col + 1) * (TREE_CARD_W + TREE_COL_GAP),
                     toY: TREE_PAD_Y + childStart * (TREE_CARD_H + TREE_ROW_GAP),
-                    inPath: exportRangeIds.has(item.id) && exportRangeIds.has(ch.id),
+                    inPath: selectedParents.get(ch.id) === item.id && exportRangeIds.has(item.id) && exportRangeIds.has(ch.id),
                     isSceneCut: ch.clip?.link_type === "scene_cut",
                     cutSec,
                 });
@@ -4860,7 +4866,7 @@ function setupClipBinPickerWidget(node) {
                 if (!from) continue;
                 edges.push({
                     from, toId: to.item.id, toX: to.x, toY: to.y, isMerge: true,
-                    inPath: exportRangeIds.has(parentId) && exportRangeIds.has(to.item.id),
+                    inPath: selectedParents.get(to.item.id) === parentId && exportRangeIds.has(parentId) && exportRangeIds.has(to.item.id),
                 });
             }
         }
@@ -4960,7 +4966,6 @@ function setupClipBinPickerWidget(node) {
     if (selectionWidget) {
         const origSelCallback = selectionWidget.callback;
         selectionWidget.callback = function (v) {
-            if (exportReplacementWidget) exportReplacementWidget.value = "";
             const r = origSelCallback ? origSelCallback.apply(this, arguments) : undefined;
             updateSelectionDisplay(v);
             loadClips();
