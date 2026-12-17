@@ -9,7 +9,9 @@
 
 面向 **MiniMax H3** 的长视频续写与媒体库工作台套件：用原生分流遮罩（Native Masked AV）低侵入接力生成，配合 **2D Canvas 故事板树谱** 与 **多窗口组合 Latent 连续解码**，从根源上解决分段续写的画质与音质劣化问题。
 
-▶ [观看演示视频：H3 无缝续写导出（MP4，47 MB）](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/download/readme-demo/h3_seamless_export_00031-audio.mp4)
+▶ 演示视频
+
+https://github.com/user-attachments/assets/6366a7d1-8607-4f9c-bf29-95c7ac4cd92b
 
 ![MiniMax H3 2D Canvas 故事板树谱](assets/readme/storyboard-tree-zh.jpg)
 
