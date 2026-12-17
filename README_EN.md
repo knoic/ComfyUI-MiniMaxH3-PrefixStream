@@ -9,6 +9,8 @@ English | [简体中文](README.md)
 
 A ComfyUI long-video continuation and media-pool studio for **MiniMax H3**. It combines low-intrusion **Native Masked AV** continuation with a **2D Canvas Storyboard Tree** and **combined multi-window continuous AV VAE decoding** to solve most long-form continuation degradation at the root.
 
+▶ [Watch the demo video: seamless H3 continuation export (MP4, 47 MB)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/download/readme-demo/h3_seamless_export_00031-audio.mp4)
+
 ![MiniMax H3 2D Canvas Storyboard Tree](assets/readme/storyboard-tree-en.jpg)
 
 ---
