@@ -1,7 +1,7 @@
 # ComfyUI-MiniMaxH3-PrefixStream
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.0.5-blue.svg)]()
+[![Version](https://img.shields.io/badge/version-2.1.0-blue.svg)]()
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-green.svg)]()
 [![Model](https://img.shields.io/badge/model-MiniMax--H3-orange.svg)]()
 
@@ -29,17 +29,17 @@
 
 ---
 
-## 核心亮点（v2.0.5 新增）
+## 核心亮点（v2.1.0 更新）
 
-- **CFG=1 原生三件套防劣化（默认开箱启用，固定机位与自由运镜通用）**：
-  - **去噪环内 $\hat{x}_0$ 单向频谱限幅 (`spectral_clamp_strength`，默认 `0.55`)**：零额外 NFE，按 H3 5-step 周期相位对比第 1 段干净基线，仅在中段去噪步对平坦区域（皮肤/纯色背景）超出基线的高频过冲施加 C1 软膝盖回拉，并自动跳过最后一步由 DiT 自然重建细节；
-  - **DiT 隐层质感护盾 (`dit_feature_guard`，默认 `0.55`)**：通过 `double_block` 在中后层（blocks 26–47）对历史前缀隐特征施加渐进空间高频阻尼（并在固定机位 `slot 0` 下配合单向对比度上限），零额外 SDPA 且无跨构图色偏；
-  - **参考图光影层注意力倾斜 (`ref_lighting_balance`，默认 `x1.5`)**：在 H3 光影/肤质层（blocks 31–47）仅对新生成视频帧 Query（`q_gen`）将注意力权重从历史前缀守恒迁回原始高清 `ref_img`（无参考图时回退到 `Origin 1f` 锚点），不锁机位、不稀释文本提示词与音频同步；
-  - 三个快捷预设（固定机位 / 运镜锚点 / 原生标准）与默认节点参数均已内置该组合，老工作流更新后自动继承且支持随时手动调回 `0.0 / 0.0 / 1.0` 关闭。
-- **首段锚点体系（v2.0.4）**：
-  - **固定机位首帧锁定 (`Fixed Shot Keystone`，防劣化效果最显著)**：适合人物与构图相对稳定的固定机位/小幅运镜长接力——采样时以第 1 段干净首帧临时替身 Slot 0（采样后无损还原）、后半程自动外挂第 1 段首帧作 **Late Lock Tail Capstone** 尾部锁定（采样后自动裁除），并联动 H3 光影/肤色层注意力偏置与采样后 5-step 同相位 Join Match 校平，有效抑制多段续写后的肤质粗糙、斑纹与色温偏暖；
-  - **运镜锚点 1f (`Origin 1f (Global RoPE)`)**：适合大运镜或画面切换较多的镜头，保留第 1 段首帧锚点并在 15s 原生 RoPE 跨度内映射全局坐标，缓解人物与背景随接力逐步走形；
-  - **尾巴条件轻加噪 (`tail_noise_aug`)**：沿流匹配轨迹加入微量阶梯前缀扰动（固定机位预设默认 `0.08`，并自动跳过 Slot 0），弱化上一段尾部高频斑纹累积同时兼顾动作衔接。
+- **一镜到底 60s+ 防劣化引擎（默认开箱启用，零切镜风险、无额外 NFE）**：
+  - **Shift 免疫双尺度频谱限幅 + 3D RGB `p95/p15` 白点/阴影锚定 (`spectral_clamp_strength`，默认 `0.55`)**：将去噪窗改为与 `sigma_shift_video`（如 `12.0`）解耦的归一化步进窗（末步严格跳过），新增 `3×3 + 5×5` 双尺度平坦区高频限幅；同时利用 H3 24ch→3D RGB 线性子空间的岭回归伪逆（$\lambda=0.015$）在环内与 `OUTER_SAMPLE` 仅锚定高光 `p95` 白点与单向阴影底 `y_p15`（不动其余 21 维几何/纹理通道、不触碰发丝五官，真实切景自动绕行）；
+  - **接缝护盾光影层注意力倾斜 (`ref_lighting_balance`，默认 `x1.6`)**：在 H3 光影/肤质层（blocks 31–47）自动保护接缝首步（前 4 帧 100% 锁定前段构图与运动轨迹防跳切），其余新生成视频帧 Query 守恒迁回高清 `ref_img`（及 `Deep Sink` 锚点），不稀释文本与音频；
+  - **DiT 隐层质感护盾 (`dit_feature_guard`，默认 `0.55`)**：在 blocks 26–47 对继承前缀隐特征施加渐进空间高频阻尼，柔化历史微斑且无跨构图色偏；
+  - **实测表现（12 段 / 61.1s 一镜到底连续续写，`shift=12`、`CFG=1`）**：在开箱默认（`Off + aug 0.0 + 0.55 / 0.55 / x1.6`）下接缝跳变较外部锚点降低约 6 倍（`seam ≈ 0.010–0.017`）、单段速度提升 ~15%，第 12 段（61.1s）白背景 `BG_RGB=(0.917,0.917,0.909)` 与背景斑驳 `0.00155` 均持平或优于首段，老 Clip Bin 项目自动向上追溯首段补齐基线。
+- **首段锚点体系与三个开箱预设**：
+  - **⚡ 一镜到底 ★（默认推荐）**：`Off` + `aug 0.0` + `0.55 / 0.55 / x1.6`，适合一镜到底及带 `ref_img` 的 60s+ 续写；
+  - **🌊 无图 60s+ (`Deep Sink (60s+ 相对锚定)`)**：面向无 `ref_img` 的纯文生视频长续写，自动从首段抽取 4 点远/中/近景干净帧、按接缝帧 `8×8` 低频轮廓相似度匹配同景别锚点，以恒定 `51f` 相对 RoPE 间距挂接（永不触碰 362f 上限），配合每步独立随机的阶梯加噪 `0.05`；
+  - **🎯 固定机位 (`Fixed Shot Keystone`)**：适合三脚架固定机位长接力（Slot 0 替身 + 后半程 Late Lock Tail Capstone + 光影层平衡 + 5-step Join Match + `aug 0.08`）；`Origin 1f (Global RoPE)` 保留供 15s 内全局坐标运镜选用。
 - **2D Canvas 故事板工作台**：
   - **✂️ 切镜新场景（Scene Cut）**：点击即在前镜之后零画面继承开拍新场景，拍完自动切回「⚡ 自动续写」；详情弹窗支持事后调整前后串联顺序，一键导出全片时按 `scene_cut` 自动分场景连续 VAE 解码并执行 0 帧硬切 + 2ms 音频微淡入拼接；
   - **🌿 中段截断分叉（Mid-Clip Branching）**：拖拽左栏滑块或弹窗指定时间点，按 H3 周期网格在任意位置截断旧片并分叉出新支线（导出自动按分支切点精准截断上一段）；
@@ -67,7 +67,7 @@ Clip Bin Tree Picker (2D 故事板：选项目 / 选分支 / 设导出起点)
 
 | 节点 | 分类 | 用途 |
 | :--- | :--- | :--- |
-| **`MiniMax H3 Continuation Config`** | `MiniMaxH3/PrefixStream` | 可视化 Studio 卡片：一键切换「固定机位 / 运镜锚点 / 原生标准」，配置 `5~192f` 重叠上下文、尾巴轻加噪与音画接续模式。 |
+| **`MiniMax H3 Continuation Config`** | `MiniMaxH3/PrefixStream` | 可视化 Studio 卡片：一键切换「一镜到底 ★ / 无图60s+ / 固定机位」，配置 `5~192f` 重叠上下文、频谱白点锚定、光影倾斜与音画接续模式。 |
 | **`MiniMax H3 Continuation Applier`** | `MiniMaxH3/PrefixStream` | 写入上一段干净音视频前缀并生成原生双流 `noise_mask`，同时保留人物参考图与时序状态。 |
 | **`MiniMax H3 Context AV VAE Decode`** | `MiniMaxH3/PrefixStream` | 实时采样单段解码：自动合并完整上一段 Latent 连续解码并裁切出本段新增音画。 |
 | **`MiniMax H3 Clip Bin Tree Picker`** | `MiniMaxH3/ClipBin` | 2D Canvas 故事板树谱 / 卡片流工作台：支持中段分叉、切镜新场景、即将生成虚拟占位预览与「🎬 仅导出」。 |

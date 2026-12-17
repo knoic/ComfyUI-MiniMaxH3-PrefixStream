@@ -114,7 +114,7 @@ class KVCacheConfig:
     tail_noise_aug: float = 0.0
     spectral_clamp_strength: float = 0.55
     dit_feature_guard: float = 0.55
-    ref_lighting_balance: float = 1.5
+    ref_lighting_balance: float = 1.6
 
     _rolling_latent_frames: Optional[int] = None
     _anchor_latent_frames: Optional[int] = None

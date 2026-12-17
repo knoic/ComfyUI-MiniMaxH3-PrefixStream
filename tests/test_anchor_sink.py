@@ -18,13 +18,17 @@ from engine.continuation_state import ROOT_SPECTRAL_BASELINE_KEY, SINK_ANCHORS_K
 from pipeline.anchor_sink import (
     ANCHOR_SINK_MODES,
     CONTEXT_HF_DAMP_BLOCK_INDICES,
+    DEEP_SINK_GAP_FRAMES,
     FEATURE_GUARD_BLOCK_INDICES,
     FRAME_RESCALE,
     LIGHTING_BLOCK_INDICES,
     MAX_NATIVE_ROPE_FRAMES,
     _apply_tail_noise_augmentation,
     _balanced_attention_group,
+    _collect_ref_and_sink_indices,
+    _compute_rgb_p90_and_std,
     _is_late_lock_step,
+    _spectral_step_window_weight,
     attach_anchor_sink_wrapper,
     attach_dit_feature_guard_patches,
     attach_fixed_shot_keystone_wrapper,
@@ -33,12 +37,14 @@ from pipeline.anchor_sink import (
     extract_root_spectral_baseline,
     extract_sink_anchors,
     inject_sink_anchor_keyframes,
+    is_deep_sink_mode,
     is_fixed_shot_keystone_mode,
     join_match_video_latent,
     make_anchor_sink_diffusion_wrapper,
     make_keystone_outer_sample_wrapper,
     parse_anchor_sink_count,
     remove_dit_feature_guard_patches,
+    root_anchored_calibrate_video_latent,
     select_active_sink_anchors,
     tail_noise_aug_schedule,
 )
@@ -209,10 +215,22 @@ class TestAnchorSink(unittest.TestCase):
         self.assertTrue(torch.allclose(rows_t, 1.0 - sched, atol=1e-5))
 
         # Prefix input follows per-step Flow-Matching blend: (1 - eff_sigma_t) * clean + eff_sigma_t * eps
-        eps = noise_cache[(42, tuple(clean_prefix.shape))]
+        eps = noise_cache[(42, int(round(sigma_v * 10000.0)), tuple(clean_prefix.shape))]
         sched_view = sched.view(1, 1, 12, 1, 1)
         expected_prefix = (1.0 - sched_view) * clean_prefix + sched_view * eps
         self.assertTrue(torch.allclose(v_mod[:, :, :12], expected_prefix, atol=1e-5))
+        # Different denoising step sigma produces fresh independent noise (prevents static imprinting)
+        v_mod2, _ = _apply_tail_noise_augmentation(
+            video_x=video_x,
+            denoise_mask=outer_mask,
+            clean_video_prefix=clean_prefix,
+            prefix_steps=12,
+            sigma_v=0.65,
+            tail_noise_aug=tail_aug,
+            seed=42,
+            noise_cache=noise_cache,
+        )
+        self.assertFalse(torch.equal(v_mod[:, :, :12], v_mod2[:, :, :12]))
 
         # Small sigma_v below seam floor (0.005 < 0.2 * 0.06) clamps every step to eff_m == 1.0
         _, m_small = _apply_tail_noise_augmentation(
@@ -379,7 +397,7 @@ class TestAnchorSink(unittest.TestCase):
             picker = nodes.MiniMaxClipBinPickerNode()
             picked_lat = picker.pick_clip(project_name="LegacySinkProj", clip_selection=id2)["result"][0]
             self.assertEqual(picked_lat["minimax_global_origin_frame"], 85)
-            self.assertEqual(len(picked_lat[SINK_ANCHORS_KEY]), 3)
+            self.assertEqual(len(picked_lat[SINK_ANCHORS_KEY]), 4)
             self.assertTrue(torch.equal(picked_lat[SINK_ANCHORS_KEY][0]["latent"], v1[:, :, :1]))
         finally:
             if old_fp is None:
@@ -922,6 +940,135 @@ class TestAnchorSink(unittest.TestCase):
             },
         )
         self.assertTrue(torch.equal(res_no_ref, torch.zeros(206, 16)))
+
+    def test_v210_deep_sink_shift12_window_and_rgb_p90_calibration(self):
+        # 1. Deep Sink 60s+ mode keeps constant sweet-spot RoPE gap even at 60s+ (1440 frames)
+        deep_mode = "Deep Sink (60s+ 相对锚定)"
+        self.assertIn(deep_mode, ANCHOR_SINK_MODES)
+        self.assertTrue(is_deep_sink_mode(deep_mode))
+        self.assertEqual(parse_anchor_sink_count(deep_mode), 1)
+        v_root = torch.randn(1, 24, 37, 8, 8)
+        bank = extract_sink_anchors(v_root, max_anchors=3)
+        active, eff_origin = select_active_sink_anchors(
+            bank,
+            anchor_count=1,
+            global_origin_frame=1440,
+            target_frames=158,
+            relative_gap_frames=DEEP_SINK_GAP_FRAMES,
+        )
+        self.assertEqual(len(active), 1)
+        self.assertEqual(active[0]["frame_index"], 0)
+        self.assertEqual(eff_origin, DEEP_SINK_GAP_FRAMES)
+        self.assertLess(eff_origin + 158, MAX_NATIVE_ROPE_FRAMES)
+
+        # 2. Dual-anchor lighting index collection combines BOTH ref_img and root sink cond (ignoring local cond)
+        layout_dual = types.SimpleNamespace(
+            segments=[
+                (0, 4, "text"),
+                (4, 10, "cond"),      # ord=0 (root sink)
+                (10, 16, "cond"),     # ord=1 (local guide - must be ignored)
+                (16, 26, "ref_img"),  # character sheet ref
+                (26, 46, "video"),
+            ]
+        )
+        ki = _collect_ref_and_sink_indices(layout_dual, sink_cond_indices=(0,), device=torch.device("cpu"))
+        self.assertEqual(ki.tolist(), list(range(4, 10)) + list(range(16, 26)))
+
+        # 3. Shift-invariant spectral window activates mid-late steps even under shift_video=12.0 (15 steps)
+        t_lin = torch.linspace(1.0, 0.0, 16)
+        sigmas_shift12 = (12.0 * t_lin) / (1.0 + 11.0 * t_lin)
+        weights = [
+            _spectral_step_window_weight(float(sigmas_shift12[i]), {"sample_sigmas": sigmas_shift12})
+            for i in range(15)
+        ]
+        # Steps 0..3 untouched, steps 6..12 strongly active, final step 14 strictly 0.0
+        self.assertEqual(weights[0], 0.0)
+        self.assertEqual(weights[14], 0.0)
+        self.assertGreater(weights[9], 0.90)
+        self.assertGreater(sum(1 for w in weights if w > 0.10), 6)
+
+        # 4. 3D RGB p90 ridge subspace calibration corrects exposure/yellowing without mutating prefix or scene cuts
+        torch.manual_seed(41)
+        root_lat = torch.randn(1, 24, 22, 8, 8)
+        baseline = extract_root_spectral_baseline(root_lat, source_start_step=0)
+        self.assertIn("hf5_rms_p14", baseline)
+        self.assertIn("rgb_p90_p14", baseline)
+
+        # Simulate darkening (-0.08 R, -0.07 G, -0.10 B yellowing) on generated tail [7:]
+        drifted = root_lat.clone()
+        drifted[:, 9, 7:] -= 0.14
+        drifted[:, 2, 7:] += 0.10
+        prefix_before = drifted[:, :, :7].clone()
+        p90_root, _ = _compute_rgb_p90_and_std(root_lat[:, :, 7:])
+        p90_before, _ = _compute_rgb_p90_and_std(drifted[:, :, 7:])
+
+        fixed = root_anchored_calibrate_video_latent(drifted, baseline, prefix_steps=7, strength=0.55)
+        self.assertTrue(torch.equal(fixed[:, :, :7], prefix_before))
+        p90_after, _ = _compute_rgb_p90_and_std(fixed[:, :, 7:])
+        self.assertLess(float((p90_after - p90_root).norm()), float((p90_before - p90_root).norm()))
+
+        # Genuine dark scene cut (>0.42 RGB jump) must bypass photometric spring automatically
+        dark_cut = root_lat.clone()
+        dark_cut[:, 9, 7:] -= 1.5
+        p90_cut_before, _ = _compute_rgb_p90_and_std(dark_cut[:, :, 7:])
+        cut_out = root_anchored_calibrate_video_latent(dark_cut, baseline, prefix_steps=7, strength=0.55)
+        p90_cut_after, _ = _compute_rgb_p90_and_std(cut_out[:, :, 7:])
+        self.assertTrue(torch.allclose(p90_cut_after, p90_cut_before, atol=0.02))
+
+    def test_v220_framing_matched_deep_sink_and_p95_shadow_floor(self):
+        # 1. 4-point bank spans wide (0), mid, and near-end close-up frames; Deep Sink picks framing-matched anchor
+        v_root = torch.zeros(1, 24, 47, 8, 8)
+        # Frame 0: wide bright background (+1.5 on luma ch9)
+        v_root[:, 9, 0] = 1.5
+        # Last phase-0 frame (step 45): close-up dark center subject (-1.5 center, +1.5 border)
+        v_root[:, 9, 45] = 1.5
+        v_root[:, 9, 45, 2:6, 2:6] = -1.5
+
+        bank4 = extract_sink_anchors(v_root, max_anchors=4)
+        self.assertEqual(len(bank4), 4)
+        self.assertEqual(bank4[-1]["step_index"], 45)
+
+        # Close-up seam frame -> must match step 45 (close-up), NOT frame 0 (wide)!
+        closeup_seam = v_root[:, :, 45:46].clone() + 0.05
+        active_cu, eff_cu = select_active_sink_anchors(
+            bank4,
+            anchor_count=1,
+            global_origin_frame=600,
+            target_frames=158,
+            relative_gap_frames=DEEP_SINK_GAP_FRAMES,
+            reference_latent=closeup_seam,
+        )
+        self.assertEqual(eff_cu, DEEP_SINK_GAP_FRAMES)
+        self.assertEqual(active_cu[0]["frame_index"], 0)
+        self.assertEqual(active_cu[0]["source_frame_index"], bank4[-1]["frame_index"])
+        self.assertTrue(torch.equal(active_cu[0]["latent"], bank4[-1]["latent"]))
+
+        # Wide seam frame -> must match frame 0 (wide)!
+        wide_seam = v_root[:, :, 0:1].clone()
+        active_w, _ = select_active_sink_anchors(
+            bank4,
+            anchor_count=1,
+            global_origin_frame=600,
+            target_frames=158,
+            relative_gap_frames=DEEP_SINK_GAP_FRAMES,
+            reference_latent=wide_seam,
+        )
+        self.assertEqual(active_w[0]["source_frame_index"], 0)
+
+        # 2. Baseline stores rgb_p95 & y_p15 and lifts crushed shadows without touching highlights
+        torch.manual_seed(55)
+        root_lat = torch.randn(1, 24, 22, 8, 8)
+        baseline = extract_root_spectral_baseline(root_lat, source_start_step=0)
+        self.assertIn("rgb_p95_p14", baseline)
+        self.assertIn("y_p15_p14", baseline)
+
+        crushed = root_lat.clone()
+        # Push only dark pixels (ch9 < 0) further down on generated tail [7:]
+        dark_mask = crushed[:, 9:10, 7:] < 0.0
+        crushed[:, 9:10, 7:] = torch.where(dark_mask, crushed[:, 9:10, 7:] - 0.5, crushed[:, 9:10, 7:])
+        fixed = root_anchored_calibrate_video_latent(crushed, baseline, prefix_steps=7, strength=0.55)
+        # Shadow floor lifted back toward root
+        self.assertGreater(float(fixed[:, 9, 7:][dark_mask[:, 0]].mean()), float(crushed[:, 9, 7:][dark_mask[:, 0]].mean()))
 
 
 if __name__ == "__main__":

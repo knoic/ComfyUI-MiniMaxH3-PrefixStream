@@ -1,7 +1,7 @@
 # ComfyUI-MiniMaxH3-PrefixStream
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.0.5-blue.svg)]()
+[![Version](https://img.shields.io/badge/version-2.1.0-blue.svg)]()
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-green.svg)]()
 [![Model](https://img.shields.io/badge/model-MiniMax--H3-orange.svg)]()
 
@@ -29,17 +29,17 @@ In traditional clip-by-clip video continuation, **most visible degradation (soft
 
 ---
 
-## What's New in v2.0.5
+## What's New in v2.1.0
 
-- **Native CFG=1 Anti-Degradation Trio (Enabled Out-of-the-Box for Both Fixed & Moving Cameras)**:
-  - **In-Loop One-Sided $\hat{x}_0$ Spectral Clamping (`spectral_clamp_strength`, default `0.55`)**: Zero extra NFE; compares generated $\hat{x}_0$ against Segment-1's phase-separated 5-step baseline, applies C1 soft-knee pullback only to flat-region (skin/background) high-frequency overshoot during mid denoising steps, and skips the final step so DiT regenerates crisp detail;
-  - **DiT Feature Guard (`dit_feature_guard`, default `0.55`)**: Applies tapered spatial high-frequency damping on inherited prefix hidden tokens across mid-late `double_block` layers (blocks 26–47, plus one-sided contrast capping on locked-camera `slot 0`), adding zero extra SDPA and avoiding cross-framing color cast;
-  - **`q_gen`-Only `ref_img` Lighting-Block Attention Tilt (`ref_lighting_balance`, default `x1.5`)**: Rebalances attention in H3 lighting/skin blocks (31–47) strictly on newly generated video queries (`q_gen`) from drifted prefix tokens back to crisp `ref_img` (or `Origin 1f` `cond` fallback), keeping `text`/`audio` queries bit-exact untouched and supporting full camera movement;
-  - Built into all three Studio presets (`Fixed Shot / Moving RoPE / Standard`) and node defaults so new and existing workflows inherit it on update (can be turned off anytime with `0.0 / 0.0 / 1.0`).
-- **Root Anchor Sink Suite (v2.0.4)**:
-  - **Fixed Shot Keystone (Strongest Anti-Degradation for Locked/Low-Motion Shots)**: Temporarily swaps prefix Slot 0 to Segment-1 Frame-0 during sampling (cleanly restored afterward), attaches a **Late Lock Tail Capstone** in the second half of denoising (trimmed after sampling), applies H3 lighting/skin-tone attention bias, and runs a 5-step phase Join Match after denoising—directly curbing skin texture decay, blotches, and warm color drift across multi-clip chains;
-  - **Origin 1f (Global RoPE)**: Built for dynamic camera motion or scene-wide pans, anchoring the Segment-1 keyframe across H3's native 15s (362-frame) RoPE window to reduce gradual subject/background drift;
-  - **Tail Conditioning Light Noise (`tail_noise_aug`)**: Injects tapered flow-matching noise along the prefix slots (`0.08` in the Fixed Shot preset, skipping Slot 0) to diffuse accumulated tail artifacts while keeping motion transitions sticky.
+- **60s+ Zero-Cut One-Take Anti-Degradation Stack (Enabled Out-of-the-Box, Zero Extra NFE)**:
+  - **Shift-Invariant Dual-Scale Spectral Clamp + 3D RGB `p95/p15` White-Point & Shadow Lock (`spectral_clamp_strength`, default `0.55`)**: Replaces the raw-sigma window with a normalized step-progress bell invariant to `sigma_shift_video` (e.g. `12.0`, strictly skipping the final step), adds `3×3 + 5×5` flat-region HF overshoot capping, and uses the Tikhonov-regularized pseudoinverse ($\lambda=0.015$) of H3's 24ch→3D RGB projection to anchor highlights (`p95`) and one-sided shadow floor (`y_p15`) in-loop and in `OUTER_SAMPLE`—leaving the 21 orthogonal geometry/texture channels and fine edges untouched while auto-bypassing real scene cuts;
+  - **Seam-Guarded Lighting-Block Attention Tilt (`ref_lighting_balance`, default `x1.6`)**: Excludes the first generated latent step (`seam_guard=1`, 4 frames right across the seam) from tilting away from the prefix to eliminate seam jump-cuts, while rebalancing remaining generated video queries in blocks 31–47 toward crisp `ref_img` (and `Deep Sink` anchors) without diluting text or audio;
+  - **DiT Feature Guard (`dit_feature_guard`, default `0.55`)**: Applies tapered spatial HF damping to inherited prefix hidden tokens across blocks 26–47 with zero extra SDPA and no cross-framing color cast;
+  - **Measured 12-Clip (61.1s / 1,467-Frame) One-Take Benchmark (`shift=12`, `CFG=1`)**: Out-of-the-box default (`Off + aug 0.0 + 0.55 / 0.55 / x1.6`) cut seam jump by 6× vs external `cond` anchoring (`seam ≈ 0.010–0.017`), ran ~15% faster, and held Clip 12 (61.1s) white-point `BG_RGB=(0.917,0.917,0.909)` and background mottling `0.00155` at or better than Clip 1. Legacy Clip Bins automatically backfill Segment-1 baselines on load.
+- **Root Anchor Modes & Three Studio Presets**:
+  - **⚡ One-Take ★ (Default Recommended)**: `Off` + `aug 0.0` + `0.55 / 0.55 / x1.6` for zero-cut 60s+ continuation with `ref_img`;
+  - **🌊 No-Ref 60s+ (`Deep Sink (60s+ Relative)`)**: For pure T2V long chains without `ref_img`—extracts a 4-point clean framing bank from Segment 1, selects the closest framing scale via `8×8` low-frequency RGB similarity, pins a constant `51f` relative RoPE gap (never saturating past 362f), and uses step-varying tapered `tail_noise_aug=0.05`;
+  - **🎯 Fixed Shot (`Fixed Shot Keystone`)**: Locked-tripod continuation (Slot-0 swap + Late Lock Tail Capstone + lighting balance + 5-step Join Match + `aug 0.08`); `Origin 1f (Global RoPE)` remains available for ≤15s global-RoPE moves.
 - **2D Canvas Storyboard Studio**:
   - **✂️ New Scene Cut**: Arm a fresh zero-carryover scene cleanly ordered right after the active clip (automatically resumes **Auto Continue** once the new root lands); supports post-hoc timeline reparenting in the detail modal, per-scene continuous VAE decoding during full-film export, and 0-frame hard cut + 2ms audio de-click joins;
   - **🌿 Mid-Clip Branching**: Scrub the left-rail slider or modal time marker to truncate any clip on the H3 phase grid and branch out alternate storylines while preserving the full parent clip;
@@ -67,7 +67,7 @@ Clip Bin Tree Picker (2D Storyboard: project / branch / export range)
 
 | Node | Category | Purpose |
 | :--- | :--- | :--- |
-| **`MiniMax H3 Continuation Config`** | `MiniMaxH3/PrefixStream` | Visual Studio card: one-click `Fixed Shot / Anchor Sink / Native Standard` presets, `5~192f` overlap chips, `tail_noise_aug`, and AV continuation settings. |
+| **`MiniMax H3 Continuation Config`** | `MiniMaxH3/PrefixStream` | Visual Studio card: one-click `One-Take ★ / No-Ref 60s+ / Fixed Shot` presets, `5~192f` overlap chips, spectral/white-point lock, lighting tilt, and AV settings. |
 | **`MiniMax H3 Continuation Applier`** | `MiniMaxH3/PrefixStream` | Injects clean previous AV prefix, builds native video/audio `noise_mask`, and preserves identity references & temporal state. |
 | **`MiniMax H3 Context AV VAE Decode`** | `MiniMaxH3/PrefixStream` | Live single-clip AV decoder that merges the full previous clip latent before decoding and crops out the new clip body. |
 | **`MiniMax H3 Clip Bin Tree Picker`** | `MiniMaxH3/ClipBin` | 2D Canvas storyboard tree / card-deck studio with mid-clip branching, scene cuts, virtual next-shot ghost preview, and **Export-Only**. |

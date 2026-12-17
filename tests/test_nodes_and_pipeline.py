@@ -37,6 +37,7 @@ class TestNodesAndPipeline(unittest.TestCase):
         anchor_choices = cfg_node.INPUT_TYPES()["optional"]["anchor_sink_mode"][0]
         self.assertEqual(anchor_choices, [
             "Off (Default)",
+            "Deep Sink (60s+ 相对锚定)",
             "Origin 1f (Global RoPE)",
             "Fixed Shot Keystone (固定机位防劣化)",
         ])

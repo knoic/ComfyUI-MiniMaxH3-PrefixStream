@@ -11,6 +11,16 @@ SINK_ANCHORS_KEY = "minimax_sink_anchors"
 SINK_MANIFEST_KEY = "minimax_sink_anchors_json"
 ROOT_SPECTRAL_BASELINE_KEY = "minimax_root_spectral_baseline"
 ROOT_SPECTRAL_KEYS = ("hf_rms_p0", "hf_rms_p14", "ch_std_p0", "ch_std_p14")
+ROOT_SPECTRAL_OPTIONAL_KEYS = (
+    "hf5_rms_p0",
+    "hf5_rms_p14",
+    "rgb_p90_p0",
+    "rgb_p90_p14",
+    "rgb_p95_p0",
+    "rgb_p95_p14",
+    "y_p15_p0",
+    "y_p15_p14",
+)
 
 
 def encode_state(latent):
@@ -45,7 +55,7 @@ def encode_state(latent):
 
     spectral = latent.get(ROOT_SPECTRAL_BASELINE_KEY)
     if isinstance(spectral, dict):
-        for sk in ROOT_SPECTRAL_KEYS:
+        for sk in ROOT_SPECTRAL_KEYS + ROOT_SPECTRAL_OPTIONAL_KEYS:
             val = spectral.get(sk)
             if torch.is_tensor(val):
                 tensors[f"{ROOT_SPECTRAL_BASELINE_KEY}_{sk}"] = val.detach().cpu().float().contiguous().clone()
@@ -90,6 +100,10 @@ def decode_state(tensors, metadata):
             if f"{ROOT_SPECTRAL_BASELINE_KEY}_{sk}" in tensors
         }
         if len(restored_spectral) == len(ROOT_SPECTRAL_KEYS):
+            for sk in ROOT_SPECTRAL_OPTIONAL_KEYS:
+                opt_k = f"{ROOT_SPECTRAL_BASELINE_KEY}_{sk}"
+                if opt_k in tensors:
+                    restored_spectral[sk] = tensors[opt_k]
             state[ROOT_SPECTRAL_BASELINE_KEY] = restored_spectral
     return state
 

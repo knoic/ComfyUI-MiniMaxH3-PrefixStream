@@ -462,17 +462,17 @@ class Element {
     const ropePresetBtn = cfgEls.find(e => e.dataset?.presetKey === 'rope');
     const stdPresetBtn = cfgEls.find(e => e.dataset?.presetKey === 'std');
     assert.ok(fixedPresetBtn && ropePresetBtn && stdPresetBtn, 'all three preset buttons render');
-    for (const [btn, expectedAnchor, expectedAug] of [
-        [fixedPresetBtn, 'Fixed Shot Keystone (固定机位防劣化)', 0.08],
-        [ropePresetBtn, 'Origin 1f (Global RoPE)', 0.08],
-        [stdPresetBtn, 'Off (Default)', 0.0],
+    for (const [btn, expectedAnchor, expectedAug, expectedRefLight] of [
+        [fixedPresetBtn, 'Fixed Shot Keystone (固定机位防劣化)', 0.08, 1.6],
+        [ropePresetBtn, 'Deep Sink (60s+ 相对锚定)', 0.05, 1.6],
+        [stdPresetBtn, 'Off (Default)', 0.0, 1.6],
     ]) {
         btn.onclick({ stopPropagation() {} });
         assert.equal(cfgStudioNode.widgets.find(w => w.name === 'anchor_sink_mode').value, expectedAnchor);
         assert.equal(cfgStudioNode.widgets.find(w => w.name === 'tail_noise_aug').value, expectedAug);
         assert.equal(cfgStudioNode.widgets.find(w => w.name === 'spectral_clamp_strength').value, 0.55);
         assert.equal(cfgStudioNode.widgets.find(w => w.name === 'dit_feature_guard').value, 0.55);
-        assert.equal(cfgStudioNode.widgets.find(w => w.name === 'ref_lighting_balance').value, 1.5);
+        assert.equal(cfgStudioNode.widgets.find(w => w.name === 'ref_lighting_balance').value, expectedRefLight);
     }
     const chip22 = cfgEls.find(e => e.dataset?.frames === '22');
     assert.ok(chip22, '22-frame overlap chip renders');
@@ -486,10 +486,10 @@ class Element {
     assert.ok(guard55, '0.55 DiT feature guard quick chip renders');
     guard55.onclick({ stopPropagation() {} });
     assert.equal(cfgStudioNode.widgets.find(w => w.name === 'dit_feature_guard').value, 0.55);
-    const refLight17 = cfgEls.find(e => e.dataset?.refLight === '1.7');
-    assert.ok(refLight17, '1.7 ref lighting tilt quick chip renders');
-    refLight17.onclick({ stopPropagation() {} });
-    assert.equal(cfgStudioNode.widgets.find(w => w.name === 'ref_lighting_balance').value, 1.7);
+    const refLight16 = cfgEls.find(e => e.dataset?.refLight === '1.6');
+    assert.ok(refLight16, '1.6 ref lighting tilt quick chip renders');
+    refLight16.onclick({ stopPropagation() {} });
+    assert.equal(cfgStudioNode.widgets.find(w => w.name === 'ref_lighting_balance').value, 1.6);
     // Switching locale updates labels cleanly
     currentLocale = 'en';
     cfgStudioNode._syncConfigStudio();

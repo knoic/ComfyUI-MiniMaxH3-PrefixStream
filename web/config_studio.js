@@ -13,18 +13,21 @@ if (typeof document !== "undefined" && !document.getElementById(styleId)) {
 const CONFIG_I18N = {
     zh: {
         presetFixed: "🎯 固定机位",
-        presetFixedTitle: "推荐固定机位长接力：首尾双锚定 + 阶梯加噪 0.08 + 环内限幅 0.55 + 质感护盾 0.55 + 参考光影 x1.5",
-        presetRoPE: "🧭 运镜锚点",
-        presetRoPETitle: "推荐运镜/转场长接力：全局 RoPE 首帧锚点 + 阶梯加噪 0.08 + 环内限幅 0.55 + 质感护盾 0.55 + 参考光影 x1.5",
-        presetStd: "⚡ 原生标准",
-        presetStdTitle: "原生 AV 遮罩续写（无首段锚点）+ 环内限幅 0.55 + 质感护盾 0.55 + 参考光影 x1.5",
+        presetFixedTitle: "固定三脚架机位长接力：首尾双锚定 + 阶梯加噪 0.08 + 双尺度限幅/白点锚定 0.55 + 质感护盾 0.55 + 光影倾斜 x1.6",
+        presetRoPE: "🌊 无图60s+",
+        presetRoPETitle: "无 ref_img 纯文生视频 60s+ 长接力：4点景别匹配 Deep Sink + 阶梯加噪 0.05 + 双尺度限幅/白点锚定 0.55 + 质感护盾 0.55 + 双源光影 x1.6",
+        presetStd: "⚡ 一镜到底 ★",
+        presetStdTitle: "推荐开箱默认（60s+ 零切镜验证）：原生 AV 遮罩 + 环内双尺度限幅/p95白点/p15阴影锚定 0.55 + 质感护盾 0.55 + 接缝护盾光影 x1.6",
         secAnchor: "首段防劣化策略",
         anchorOff: "⚪ 关闭 (常规续写)",
         anchorOffSub: "仅接上一段尾巴",
         anchorOffTitle: "不使用首段锚点，按标准滑动上下文生成",
+        anchorDeep: "🌊 60s+ 相对锚定",
+        anchorDeepSub: "Deep Sink 推荐",
+        anchorDeepTitle: "恒定 51f 相对 RoPE 间距挂接第 1 段干净首帧 + 双源(ref_img+首帧)光影倾斜，60 秒以上不衰减且不干扰运镜",
         anchorRoPE: "🧭 运镜锚点 1f",
         anchorRoPESub: "全局 RoPE",
-        anchorRoPETitle: "全局 RoPE 把第 1 段首帧放到 t=0，适合运镜与大动作变化",
+        anchorRoPETitle: "全局 RoPE 把第 1 段首帧放到 t=0，适合 15 秒内运镜与大动作变化",
         anchorKeystone: "🎯 固定机位首帧锁定",
         anchorKeystoneSub: "防劣化全套",
         anchorKeystoneTitle: "Slot 0 首帧替身 + 后半程延迟尾帽 + 光影层倾斜 + 5步防斑校平",
@@ -54,6 +57,7 @@ const CONFIG_I18N = {
         advFeather: "音频羽化 Ticks",
         advDenoise: "前缀视频去噪重绘",
         sumKeystone: "固定机位",
+        sumDeep: "60s+锚",
         sumRoPE: "运镜1f",
         sumOff: "标准",
         sumFrames: "{n}帧",
@@ -71,15 +75,18 @@ const CONFIG_I18N = {
     },
     en: {
         presetFixed: "🎯 Fixed Shot",
-        presetFixedTitle: "Locked-camera chain: Keystone + Late Lock + aug 0.08 + spectral clamp 0.55 + feature guard 0.55 + ref tilt x1.5",
-        presetRoPE: "🧭 Moving RoPE",
-        presetRoPETitle: "Moving camera chain: Global RoPE 1f + aug 0.08 + spectral clamp 0.55 + feature guard 0.55 + ref tilt x1.5",
-        presetStd: "⚡ Standard",
-        presetStdTitle: "Standard Native Masked AV (no root anchor) + spectral clamp 0.55 + feature guard 0.55 + ref tilt x1.5",
+        presetFixedTitle: "Locked-tripod chain: Keystone + Late Lock + aug 0.08 + dual-scale/p95 clamp 0.55 + feature guard 0.55 + light tilt x1.6",
+        presetRoPE: "🌊 No-Ref 60s+",
+        presetRoPETitle: "60s+ continuation without ref_img: framing-matched Deep Sink + aug 0.05 + dual-scale/p95 clamp 0.55 + feature guard 0.55 + dual tilt x1.6",
+        presetStd: "⚡ One-Take ★",
+        presetStdTitle: "Recommended out-of-the-box default (verified 60s+ zero-cut): Native Masked AV + dual-scale/p95/p15 clamp 0.55 + feature guard 0.55 + seam-guarded tilt x1.6",
         secAnchor: "Root Anchor & Anti-Drift",
         anchorOff: "⚪ Off (Standard)",
         anchorOffSub: "Tail context only",
         anchorOffTitle: "Standard sliding context continuation without root anchors",
+        anchorDeep: "🌊 Deep Sink (60s+)",
+        anchorDeepSub: "Relative RoPE ★",
+        anchorDeepTitle: "Constant 51f relative RoPE gap to clean Segment 1 frame 0 + dual (ref_img + sink) lighting tilt; stays unattenuated past 60s+",
         anchorRoPE: "🧭 Moving Shot 1f",
         anchorRoPESub: "Global RoPE",
         anchorRoPETitle: "Global RoPE places Segment 1 frame 0 at t=0 for moving camera shots",
@@ -112,6 +119,7 @@ const CONFIG_I18N = {
         advFeather: "Audio Feather Ticks",
         advDenoise: "Video Context Denoise",
         sumKeystone: "Keystone",
+        sumDeep: "Deep60s+",
         sumRoPE: "RoPE 1f",
         sumOff: "Std",
         sumFrames: "{n}f",
@@ -168,6 +176,7 @@ const RAW_CACHE_MODES = {
 
 const RAW_ANCHOR_MODES = {
     off: "Off (Default)",
+    deep: "Deep Sink (60s+ 相对锚定)",
     rope: "Origin 1f (Global RoPE)",
     keystone: "Fixed Shot Keystone (固定机位防劣化)",
 };
@@ -188,7 +197,7 @@ const EXTRA_OVERLAPS = ["90", "107", "124", "141", "158", "175", "192"];
 const TAIL_AUG_CHIPS = [0.0, 0.05, 0.08, 0.12];
 const SPECTRAL_CLAMP_CHIPS = [0.0, 0.35, 0.55, 0.75];
 const FEATURE_GUARD_CHIPS = [0.0, 0.35, 0.55, 0.80];
-const REF_LIGHT_CHIPS = [1.0, 1.5, 1.7, 2.0];
+const REF_LIGHT_CHIPS = [1.0, 1.4, 1.6, 2.0];
 
 function hideNativeConfigWidget(widget) {
     if (!widget) return;
@@ -220,9 +229,14 @@ function isKeystoneVal(val) {
     return s.includes("fixed shot") || s.includes("keystone");
 }
 
+function isDeepSinkVal(val) {
+    const s = String(val || "").toLowerCase();
+    return s.includes("deep sink") || s.includes("relative") || s.includes("相对");
+}
+
 function isRopeVal(val) {
     const s = String(val || "").toLowerCase();
-    return !isKeystoneVal(s) && (s.includes("rope") || s.includes("origin") || s.includes("mid") || s.includes("pyramid"));
+    return !isKeystoneVal(s) && !isDeepSinkVal(s) && (s.includes("rope") || s.includes("origin") || s.includes("mid") || s.includes("pyramid"));
 }
 
 function setupCacheConfigWidget(node) {
@@ -285,13 +299,13 @@ function setupCacheConfigWidget(node) {
             setWidgetVal("audio_tail_carryover", RAW_CARRY_MODES.match);
             setWidgetVal("spectral_clamp_strength", 0.55);
             setWidgetVal("dit_feature_guard", 0.55);
-            setWidgetVal("ref_lighting_balance", 1.5);
+            setWidgetVal("ref_lighting_balance", 1.6);
             if (p.key === "fixed") {
                 setWidgetVal("anchor_sink_mode", RAW_ANCHOR_MODES.keystone);
                 setWidgetVal("tail_noise_aug", 0.08);
             } else if (p.key === "rope") {
-                setWidgetVal("anchor_sink_mode", RAW_ANCHOR_MODES.rope);
-                setWidgetVal("tail_noise_aug", 0.08);
+                setWidgetVal("anchor_sink_mode", RAW_ANCHOR_MODES.deep);
+                setWidgetVal("tail_noise_aug", 0.05);
             } else {
                 setWidgetVal("anchor_sink_mode", RAW_ANCHOR_MODES.off);
                 setWidgetVal("tail_noise_aug", 0.0);
@@ -319,6 +333,7 @@ function setupCacheConfigWidget(node) {
     anchorList.className = "minimax-cfg-anchor-list";
     const anchorDefs = [
         { key: "off", value: RAW_ANCHOR_MODES.off, labelKey: "anchorOff", subKey: "anchorOffSub", titleKey: "anchorOffTitle" },
+        { key: "deep", value: RAW_ANCHOR_MODES.deep, labelKey: "anchorDeep", subKey: "anchorDeepSub", titleKey: "anchorDeepTitle" },
         { key: "rope", value: RAW_ANCHOR_MODES.rope, labelKey: "anchorRoPE", subKey: "anchorRoPESub", titleKey: "anchorRoPETitle" },
         { key: "keystone", value: RAW_ANCHOR_MODES.keystone, labelKey: "anchorKeystone", subKey: "anchorKeystoneSub", titleKey: "anchorKeystoneTitle" },
     ];
@@ -622,14 +637,15 @@ function setupCacheConfigWidget(node) {
         const tailAug = Number(getWidget("tail_noise_aug")?.value ?? 0);
         const spectralClamp = Number(getWidget("spectral_clamp_strength")?.value ?? 0.55);
         const featureGuard = Number(getWidget("dit_feature_guard")?.value ?? 0.55);
-        const refLight = Number(getWidget("ref_lighting_balance")?.value ?? 1.5);
+        const refLight = Number(getWidget("ref_lighting_balance")?.value ?? 1.6);
 
         const isKeystone = isKeystoneVal(anchorMode);
+        const isDeep = isDeepSinkVal(anchorMode);
         const isRope = isRopeVal(anchorMode);
         const isNative = cacheMode.includes("Native Masked");
 
         // Header summary pill
-        const anchorShort = isKeystone ? tc("sumKeystone") : (isRope ? tc("sumRoPE") : tc("sumOff"));
+        const anchorShort = isKeystone ? tc("sumKeystone") : (isDeep ? tc("sumDeep") : (isRope ? tc("sumRoPE") : tc("sumOff")));
         const summaryParts = [anchorShort, tc("sumFrames", { n: overlapStr }), tc("sumAug", { v: tailAug.toFixed(2) })];
         if (spectralClamp > 0.005) summaryParts.push(tc("sumClamp", { v: spectralClamp.toFixed(2) }));
         if (featureGuard > 0.005) summaryParts.push(tc("sumGuard", { v: featureGuard.toFixed(2) }));
@@ -640,14 +656,14 @@ function setupCacheConfigWidget(node) {
         const hasAntiDriftBundle =
             Math.abs(spectralClamp - 0.55) < 0.005 &&
             Math.abs(featureGuard - 0.55) < 0.005 &&
-            Math.abs(refLight - 1.5) < 0.03;
+            Math.abs(refLight - 1.6) < 0.03;
         presetBtns.forEach(({ btn, def }) => {
             btn.textContent = tc(def.labelKey);
             btn.title = tc(def.titleKey);
             let active = false;
             if (def.key === "fixed") active = isNative && isKeystone && Math.abs(tailAug - 0.08) < 0.005 && hasAntiDriftBundle;
-            else if (def.key === "rope") active = isNative && isRope && Math.abs(tailAug - 0.08) < 0.005 && hasAntiDriftBundle;
-            else active = isNative && !isKeystone && !isRope && tailAug < 0.005 && hasAntiDriftBundle;
+            else if (def.key === "rope") active = isNative && isDeep && Math.abs(tailAug - 0.05) < 0.005 && hasAntiDriftBundle;
+            else active = isNative && !isKeystone && !isDeep && !isRope && tailAug < 0.005 && hasAntiDriftBundle;
             btn.className = "minimax-cfg-preset-btn" + (active ? " active" : "");
         });
 
@@ -659,8 +675,9 @@ function setupCacheConfigWidget(node) {
             btn.title = tc(def.titleKey);
             const active =
                 (def.key === "keystone" && isKeystone) ||
+                (def.key === "deep" && isDeep) ||
                 (def.key === "rope" && isRope) ||
-                (def.key === "off" && !isKeystone && !isRope);
+                (def.key === "off" && !isKeystone && !isDeep && !isRope);
             btn.className = "minimax-cfg-anchor-btn" + (active ? " active" : "");
         });
 

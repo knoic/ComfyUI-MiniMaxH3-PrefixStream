@@ -48,9 +48,11 @@ try:
     from .pipeline.native_masked_av import apply_native_masked_av, latent_boundaries
     from .pipeline.anchor_sink import (
         ANCHOR_SINK_MODES,
+        DEEP_SINK_GAP_FRAMES,
         DEFAULT_KEYSTONE_BALANCE,
         DEFAULT_KEYSTONE_TAIL_AUG,
         DEFAULT_LATE_LOCK_RATIO,
+        is_deep_sink_mode,
         is_fixed_shot_keystone_mode,
         parse_anchor_sink_count,
         extract_sink_anchors,
@@ -127,9 +129,11 @@ except (ImportError, ValueError):
     from pipeline.native_masked_av import apply_native_masked_av, latent_boundaries
     from pipeline.anchor_sink import (
         ANCHOR_SINK_MODES,
+        DEEP_SINK_GAP_FRAMES,
         DEFAULT_KEYSTONE_BALANCE,
         DEFAULT_KEYSTONE_TAIL_AUG,
         DEFAULT_LATE_LOCK_RATIO,
+        is_deep_sink_mode,
         is_fixed_shot_keystone_mode,
         parse_anchor_sink_count,
         extract_sink_anchors,
@@ -242,23 +246,23 @@ class MiniMaxPrefixCacheConfigNode:
                 }),
                 "anchor_sink_mode": (list(ANCHOR_SINK_MODES), {
                     "default": ANCHOR_SINK_MODES[0],
-                    "tooltip": "【首段锚点策略】Origin 1f (Global RoPE)：把第1段首帧锚点放全局t=0，适合运镜/转场；Fixed Shot Keystone（固定机位防劣化）：专门优化人物场景变化不大的固定机位长接力——自动用第1段首帧顶替窗口 slot 0（采样完还原）+ 后半程延迟尾帽锚定 + 跳过 slot 0 阶梯加噪 + H3 光影层注意力倾斜 + 采样后 5-step 防斑校平。"
+                    "tooltip": "【首段锚点策略】Off (Default) 推荐用于一镜到底及带 ref_img 的 60s+ 续写（零切镜风险、速度更快，默认已启用 p95/p15 色彩白点锚定 + 双尺度频谱限幅 + 接缝护盾光影倾斜）；Deep Sink (60s+ 相对锚定) 适合无 ref_img 的长接力（自动按景别匹配第 1 段干净帧 + 51f 恒定间距）；Origin 1f (Global RoPE) 适合 15s 内运镜；Fixed Shot Keystone 适合固定三脚架机位。"
                 }),
                 "tail_noise_aug": ("FLOAT", {
                     "default": 0.0, "min": 0.0, "max": 0.25, "step": 0.01,
-                    "tooltip": "【阶梯递减尾巴条件加噪（实验，推荐 0.05~0.12 搭配锚点模式）】仅对 DiT 看到的续写前缀施加「前重(1.8x)后轻(0.2x)」的阶梯递减条件噪：前半段削弱历史斑纹/色偏权重、逼模型回看第 1 段锚点，紧邻接缝的末帧几乎全净以锁死动作粘性；输出接缝保持原样无损。"
+                    "tooltip": "【阶梯递减尾巴条件加噪（每步独立随机噪，默认 0.0 保一镜到底零切镜）】仅在搭配 Deep Sink / Origin 1f / Keystone 时建议设为 0.05~0.08；对 DiT 看到的续写前缀施加前重(1.8x)后轻(0.2x)条件噪，输出接缝原样无损。"
                 }),
                 "spectral_clamp_strength": ("FLOAT", {
                     "default": 0.55, "min": 0.0, "max": 1.0, "step": 0.05,
-                    "tooltip": "【去噪环内 x0 单向频谱限幅（CFG=1 原生，零额外 NFE，默认 0.55，设为 0.0 关闭）】按 H3 5-step 相位对比第 1 段干净基线，仅在中段去噪步对平坦区（皮肤/背景）超出基线的高频过冲做软膝盖回拉，末步自动跳过让后续步重建自然纹理；固定机位与自由运镜通用。"
+                    "tooltip": "【环内双尺度频谱限幅 + 3D RGB p95/p15 色彩白点锚定（CFG=1 原生，默认 0.55，0.0 关闭）】含 shift_video=12 免疫步进窗、3x3+5x5 双尺度平坦区高频限幅与 3D 线性 RGB 子空间高光(p95)/单向阴影底(y_p15)锚定（自动识别切镜绕行、不动发丝五官）。"
                 }),
                 "dit_feature_guard": ("FLOAT", {
                     "default": 0.55, "min": 0.0, "max": 1.0, "step": 0.05,
-                    "tooltip": "【DiT 隐层质感护盾（double_block 前缀高频阻尼，默认 0.55，设为 0.0 关闭）】在 DiT 中后层（blocks 26-47）柔化历史前缀的高频微斑，零额外 SDPA 且无跨构图色偏；固定机位与自由运镜通用。"
+                    "tooltip": "【DiT 隐层质感护盾（double_block 前缀高频阻尼，默认 0.55，设为 0.0 关闭）】在 DiT 中后层（blocks 26-47）柔化历史前缀的高频微斑，零额外 SDPA 且无跨构图色偏；一镜到底与运镜通用。"
                 }),
                 "ref_lighting_balance": ("FLOAT", {
-                    "default": 1.5, "min": 1.0, "max": 2.5, "step": 0.1,
-                    "tooltip": "【参考图光影层注意力倾斜（默认 x1.5，设为 1.0 关闭）】在 H3 光影/肤质层（blocks 31-47）仅对新生成视频帧 Query（不动文本/音频）把注意力权重从历史前缀迁回原始高清 ref_img（无参考图时回退到 Origin 1f 锚点），不锁机位、守恒不稀释提示词。"
+                    "default": 1.6, "min": 1.0, "max": 2.5, "step": 0.1,
+                    "tooltip": "【接缝护盾光影层注意力倾斜（默认 x1.6，设为 1.0 关闭）】在 H3 光影/肤质层（blocks 31-47）自动保护接缝首步（前 4 帧完全锁定前缀防跳切），其余新生成视频帧 Query 将注意力迁回高清 ref_img（及 Deep Sink 锚点），守恒不稀释文本与音频。"
                 }),
             }
         }
@@ -280,7 +284,7 @@ class MiniMaxPrefixCacheConfigNode:
         tail_noise_aug: float = 0.0,
         spectral_clamp_strength: float = 0.55,
         dit_feature_guard: float = 0.55,
-        ref_lighting_balance: float = 1.5,
+        ref_lighting_balance: float = 1.6,
         **kwargs
     ) -> Tuple[KVCacheConfig]:
         # Accept a saved legacy rolling_frames value if an old workflow sends it.
@@ -639,7 +643,7 @@ class MiniMaxPrefixCacheApplierNode:
             if not sink_bank:
                 sink_bank = extract_sink_anchors(
                     v_ctx,
-                    max_anchors=3,
+                    max_anchors=4,
                     source_start_step=src_start_step,
                 )
             root_spectral = ctx_target.get(ROOT_SPECTRAL_BASELINE_KEY)
@@ -705,15 +709,20 @@ class MiniMaxPrefixCacheApplierNode:
                 )
             else:
                 anchor_count = parse_anchor_sink_count(sink_mode)
+                deep_sink = is_deep_sink_mode(sink_mode)
                 effective_origin = 0
                 active_anchors = []
                 if anchor_count > 0 and sink_bank:
                     target_frames = latent_steps_to_pixel_frames(int(target_video.shape[2]))
+                    ctx_steps = int(plan["context_steps"])
+                    seam_ref = out_v[:, :, max(0, ctx_steps - 1):ctx_steps] if (deep_sink and ctx_steps > 0) else None
                     active_anchors, effective_origin = select_active_sink_anchors(
                         sink_bank,
                         anchor_count=anchor_count,
                         global_origin_frame=curr_global_origin,
                         target_frames=target_frames,
+                        relative_gap_frames=(DEEP_SINK_GAP_FRAMES if deep_sink else None),
+                        reference_latent=seam_ref,
                     )
                     if active_anchors:
                         out_cond = inject_sink_anchor_keyframes(out_cond, active_anchors)
@@ -730,9 +739,11 @@ class MiniMaxPrefixCacheApplierNode:
                         ref_lighting_balance=ref_balance,
                     )
                     logger.info(
-                        "[Anchor Sink] Active=%d root anchor(s) at frames=%s | global_origin=%df (effective=%df) | tail_noise_aug=%.3f | spectral_clamp=%.2f | dit_guard=%.2f | ref_light=x%.1f",
+                        "[Anchor Sink%s] Active=%d root anchor(s) at frames=%s (src=%s) | global_origin=%df (effective=%df) | tail_noise_aug=%.3f | spectral_clamp=%.2f | dit_guard=%.2f | ref_light=x%.1f",
+                        " Deep60s+" if deep_sink else "",
                         len(active_anchors),
                         [a["frame_index"] for a in active_anchors],
+                        [a.get("source_frame_index", a["frame_index"]) for a in active_anchors],
                         curr_global_origin,
                         effective_origin,
                         tail_aug,
@@ -1697,10 +1708,19 @@ class MiniMaxClipBinPickerNode:
         out_latent = pack_av_latent(video, audio)
         out_latent.update(decode_state(meta_dict, meta_dict))
 
-        # Legacy Clip Bin backfill: if this continuation clip predates sink-anchor or spectral-baseline
-        # persistence, walk parent_clip_id back to Segment 1 so Global RoPE + clean root stats still work.
+        # Legacy Clip Bin backfill: if this continuation clip predates 4-point framing-matched sink anchors
+        # or v2.2 spectral/photometric baseline persistence, walk parent_clip_id back to Segment 1.
+        _cur_spec = out_latent.get(ROOT_SPECTRAL_BASELINE_KEY)
+        _needs_spec_backfill = (
+            not isinstance(_cur_spec, dict)
+            or "hf5_rms_p14" not in _cur_spec
+            or "rgb_p95_p14" not in _cur_spec
+            or "y_p15_p14" not in _cur_spec
+        )
+        _cur_sinks = out_latent.get(SINK_ANCHORS_KEY)
+        _needs_sink_backfill = (not _cur_sinks) or (len(_cur_sinks) < 4)
         if meta_dict.get("parent_clip_id") and (
-            not out_latent.get(SINK_ANCHORS_KEY) or not out_latent.get(ROOT_SPECTRAL_BASELINE_KEY)
+            _needs_sink_backfill or _needs_spec_backfill
         ):
             try:
                 proj_idx = load_project_index(p_name)
@@ -1720,13 +1740,13 @@ class MiniMaxClipBinPickerNode:
                     root_meta = chain[0]
                     root_v, _, _, _, root_m = load_clip_asset(p_name, root_meta["clip_id"])
                     root_start_step = int(root_m.get("minimax_video_start_step", 0))
-                    if not out_latent.get(SINK_ANCHORS_KEY):
+                    if _needs_sink_backfill:
                         out_latent[SINK_ANCHORS_KEY] = extract_sink_anchors(
                             root_v,
-                            max_anchors=3,
+                            max_anchors=4,
                             source_start_step=root_start_step,
                         )
-                    if not out_latent.get(ROOT_SPECTRAL_BASELINE_KEY):
+                    if _needs_spec_backfill:
                         root_spec = extract_root_spectral_baseline(
                             root_v,
                             source_start_step=root_start_step,
