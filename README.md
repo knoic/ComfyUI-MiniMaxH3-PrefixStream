@@ -1,15 +1,25 @@
+<div align="center">
+
 # ComfyUI-MiniMaxH3-PrefixStream
+
+**MiniMax H3 长视频续写与媒体库工作台套件**
+
+用原生分流遮罩（Native Masked AV）低侵入接力生成，配合 **2D Canvas 故事板树谱** 与 **多窗口组合 Latent 连续解码**，从根源上解决分段续写的画质与音质劣化问题。
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Version](https://img.shields.io/badge/version-2.3.0-blue.svg)]()
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-green.svg)]()
 [![Model](https://img.shields.io/badge/model-MiniMax--H3-orange.svg)]()
 
-[English](README_EN.md) | 简体中文
+[English](README_EN.md) · [演示视频](#-演示视频) · [核心特性](#-核心特性) · [最新更新](#-最新更新) · [核心节点](#-核心节点) · [安装与验证](#-安装与验证)
 
-面向 **MiniMax H3** 的长视频续写与媒体库工作台套件：用原生分流遮罩（Native Masked AV）低侵入接力生成，配合 **2D Canvas 故事板树谱** 与 **多窗口组合 Latent 连续解码**，从根源上解决分段续写的画质与音质劣化问题。
+</div>
 
-▶ 演示视频
+---
+
+## 🎬 演示视频
+
+▶ 一镜到底无缝续写导出：
 
 https://github.com/user-attachments/assets/6366a7d1-8607-4f9c-bf29-95c7ac4cd92b
 
@@ -17,15 +27,25 @@ https://github.com/user-attachments/assets/6366a7d1-8607-4f9c-bf29-95c7ac4cd92b
 
 ---
 
-## v2.3.0 · 可配置媒体库目录
+## ✨ 核心特性
+
+| ⚡ 一镜到底 60s+ | 🌿 2D Canvas 故事板 |
+| :--- | :--- |
+| 默认开箱启用的防劣化引擎：Shift 免疫频谱限幅、3D RGB 白点/阴影锚定、光影层注意力倾斜与 DiT 隐层质感护盾，接缝跳变较外部锚点降低约 6 倍，零切镜风险、无额外 NFE。 | 关系树 / 卡片流双视图，支持切镜新场景、中段截断分叉、即将生成虚拟占位与双端重生成。 |
+| **🧩 组合 Latent 连续解码** | **🎛️ Studio 续写配置** |
+| 先在 AV Latent 空间拼接，再执行单次连续视频 VAE 解码 + BigVGAN 分块 Halo 音频解码，消除段首冷启动模糊、亮度跳变、细节漂移与音频爆音。 | `MiniMax H3 续写配置` 紧凑卡片：场景预设胶囊 + 帧数筹码 + 折叠音画抽屉，全面支持简体中文 / English 跟随 ComfyUI 自动切换。 |
+
+---
+
+## 📦 最新更新
+
+### v2.3.0 · 可配置媒体库目录
 
 - 媒体库根目录可通过插件目录下的 [`clip_bin_config.json`](clip_bin_config.json) 配置：留空沿用默认 `Output/minimax_h3_bins`，支持绝对/相对路径，Windows 单反斜杠自动兼容，Linux 使用 POSIX 路径；
 - 目录切换只通过本地配置文件完成，不暴露网页/HTTP 修改入口，并收紧资源读取、镜头删除与时间线视频校验；
 - 修复项目选择器长项目名溢出、面板超高与「+ 新建」按钮样式缺失。
 
----
-
-## v2.2.0 · 双端重生成
+### v2.2.0 · 双端重生成
 
 中间某段需要重做时，可以保留原版，让新版接回同一个后续镜头。
 
@@ -37,7 +57,10 @@ https://github.com/user-attachments/assets/6366a7d1-8607-4f9c-bf29-95c7ac4cd92b
 
 ---
 
-## 为什么「组合 Latent 连续解码」能解决大部分劣化？
+## 🧠 工作原理
+
+<details>
+<summary><b>为什么「组合 Latent 连续解码」能解决大部分劣化？</b></summary>
 
 > 特别感谢 [@FrancescoSaverioZuppichini](https://github.com/FrancescoSaverioZuppichini) 在 [Issue #3](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/issues/3) 中提出的深刻洞见与核心架构建议，直接促成了 v2.0 的连续解码重构。
 
@@ -51,9 +74,10 @@ https://github.com/user-attachments/assets/6366a7d1-8607-4f9c-bf29-95c7ac4cd92b
 1. **整链 / 区间组合连续导出（`Clip Bin Lineage Decode`）**：自动识别每段真实重叠帧（兼容 `5 / 22 / 39f` 混合链），先在 **AV Latent 空间**将整条故事线或选定区间无损拼接成一条完整连续的 Latent，再执行**单次连续视频 VAE 解码** + **BigVGAN 分块 Halo 音频解码**（`256 core + 32 halo` ticks + 全局峰值归一化）。视频 VAE 全程保持连续因果状态，段与段之间不再有冷启动接缝。
 2. **实时采样单段合并解码（`Context AV VAE Decode`）**：即使在逐段创作预览阶段，也自动把**完整上一段 Latent**拼在当前段之前合并解码，再精准裁切出当前段新增音画——让实时预览与最终成片同样摆脱首帧冷启动劣化。
 
----
+</details>
 
-## 核心亮点（v2.1.0 更新）
+<details>
+<summary><b>v2.1.0 核心亮点：60s+ 防劣化引擎与锚点预设</b></summary>
 
 - **一镜到底 60s+ 防劣化引擎（默认开箱启用，零切镜风险、无额外 NFE）**：
   - **Shift 免疫双尺度频谱限幅 + 3D RGB `p95/p15` 白点/阴影锚定 (`spectral_clamp_strength`，默认 `0.55`)**：将去噪窗改为与 `sigma_shift_video`（如 `12.0`）解耦的归一化步进窗（末步严格跳过），新增 `3×3 + 5×5` 双尺度平坦区高频限幅；同时利用 H3 24ch→3D RGB 线性子空间的岭回归伪逆（$\lambda=0.015$）在环内与 `OUTER_SAMPLE` 仅锚定高光 `p95` 白点与单向阴影底 `y_p15`（不动其余 21 维几何/纹理通道、不触碰发丝五官，真实切景自动绕行）；
@@ -71,9 +95,11 @@ https://github.com/user-attachments/assets/6366a7d1-8607-4f9c-bf29-95c7ac4cd92b
 - **可视化 Studio 续写配置面板**：`MiniMax H3 续写配置` 重构为「场景预设胶囊 + 帧数筹码 + 折叠音画抽屉」紧凑卡片；全面支持 **简体中文 / English** 跟随 ComfyUI 自动切换。
 - **组合 Latent 连续解码（v2.0 基石）**：通过 `Clip Bin Lineage Decode`（整链/区间组合解码）与 `Context AV VAE Decode`（单段自带完整上文合并解码），消除冷启动边界模糊、亮度跳变、细节漂移与音频爆音。
 
+</details>
+
 ---
 
-## 工作流一览
+## 🔀 工作流一览
 
 ```text
 Clip Bin Tree Picker (2D 故事板：选项目 / 选分支 / 设导出起点)
@@ -87,7 +113,7 @@ Clip Bin Tree Picker (2D 故事板：选项目 / 选分支 / 设导出起点)
 
 ---
 
-## 核心节点
+## 🧩 核心节点
 
 | 节点 | 分类 | 用途 |
 | :--- | :--- | :--- |
@@ -121,16 +147,18 @@ Clip Bin Tree Picker (2D 故事板：选项目 / 选分支 / 设导出起点)
 
 ---
 
-## 示例工作流
+## 📂 示例工作流
 
-- **完整续写 + 一键导出（推荐）**：[`examples/MiniMaxH3_PrefixStream_v1.0.json`](examples/MiniMaxH3_PrefixStream_v1.0.json)
-- **轻量独立全量导出（无 DiT）**：[`examples/MiniMaxH3_LatentChain_ContinuousDecode.json`](examples/MiniMaxH3_LatentChain_ContinuousDecode.json)
-- **长视频切片与自动缝合**：[`examples/MiniMaxH3_LongVideo_Slicer_Reassembler_Template.json`](examples/MiniMaxH3_LongVideo_Slicer_Reassembler_Template.json)
-- **详细中文指南**：[`docs/USER_GUIDE_CN.md`](docs/USER_GUIDE_CN.md)
+| 工作流 | 说明 |
+| :--- | :--- |
+| [`MiniMaxH3_PrefixStream_v1.0.json`](examples/MiniMaxH3_PrefixStream_v1.0.json) | **完整续写 + 一键导出（推荐）** |
+| [`MiniMaxH3_LatentChain_ContinuousDecode.json`](examples/MiniMaxH3_LatentChain_ContinuousDecode.json) | 轻量独立全量导出（无 DiT） |
+| [`MiniMaxH3_LongVideo_Slicer_Reassembler_Template.json`](examples/MiniMaxH3_LongVideo_Slicer_Reassembler_Template.json) | 长视频切片与自动缝合 |
+| [`docs/USER_GUIDE_CN.md`](docs/USER_GUIDE_CN.md) | 详细中文指南 |
 
 ---
 
-## 安装与验证
+## 🚀 安装与验证
 
 ```bash
 cd ComfyUI/custom_nodes
@@ -139,18 +167,24 @@ cd ComfyUI-MiniMaxH3-PrefixStream
 pip install -r requirements.txt
 ```
 
-重启 ComfyUI 后即可使用。本地运行单元测试：
+重启 ComfyUI 后即可使用。
+
+<details>
+<summary><b>本地单元测试</b></summary>
 
 ```bash
 python -m unittest tests/test_anchor_sink.py tests/test_h3_grid.py tests/test_latent_stitcher.py tests/test_nodes_and_pipeline.py tests/test_clip_bin.py tests/test_clip_bin_api.py tests/test_clip_bin_storage.py tests/test_regressions.py -v
 node tests/test_clip_bin_frontend.cjs
 ```
 
+</details>
+
 ---
 
-## 致谢与许可证
+## 🙏 致谢与许可证
 
 特别感谢以下贡献者与开源项目的启发和参考：
+
 - [@FrancescoSaverioZuppichini](https://github.com/FrancescoSaverioZuppichini) — 在 [Issue #3](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/issues/3) 中精准指出分段 VAE 解码接缝与冗余模块问题，并提出**多窗口 Latent 拼接后单次连续解码**的核心优化思路
 - [ComfyUI-H3-Motion-Context](https://github.com/NikoDemon80/ComfyUI-H3-Motion-Context)（H3 时空周期网格对齐与 5/3 音画比例）
 - [Herrgotts-H3-Infinite-Continuation-Suite](https://github.com/HerrgottMargott/Herrgotts-H3-Infinite-Continuation-Suite)（Native Masked AV 原生双流遮罩思路）

@@ -1,15 +1,25 @@
+<div align="center">
+
 # ComfyUI-MiniMaxH3-PrefixStream
+
+**Long-video continuation & media-library studio for MiniMax H3**
+
+Low-intrusion **Native Masked AV** continuation with a **2D Canvas Storyboard Tree** and **combined multi-window continuous AV VAE decoding** — solving long-form continuation degradation at the root.
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Version](https://img.shields.io/badge/version-2.3.0-blue.svg)]()
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-green.svg)]()
 [![Model](https://img.shields.io/badge/model-MiniMax--H3-orange.svg)]()
 
-English | [简体中文](README.md)
+[简体中文](README.md) · [Demo](#-demo-video) · [Features](#-features) · [Latest Updates](#-latest-updates) · [Core Nodes](#-core-nodes) · [Installation](#-installation)
 
-A ComfyUI long-video continuation and media-pool studio for **MiniMax H3**. It combines low-intrusion **Native Masked AV** continuation with a **2D Canvas Storyboard Tree** and **combined multi-window continuous AV VAE decoding** to solve most long-form continuation degradation at the root.
+</div>
 
-▶ Demo video
+---
+
+## 🎬 Demo Video
+
+▶ Seamless one-take continuation export:
 
 https://github.com/user-attachments/assets/6366a7d1-8607-4f9c-bf29-95c7ac4cd92b
 
@@ -17,15 +27,25 @@ https://github.com/user-attachments/assets/6366a7d1-8607-4f9c-bf29-95c7ac4cd92b
 
 ---
 
-## v2.3.0 · Configurable Media Library Directory
+## ✨ Features
+
+| ⚡ One-Take 60s+ | 🌿 2D Canvas Storyboard |
+| :--- | :--- |
+| Out-of-the-box anti-degradation engine: shift-invariant spectral clamp, 3D RGB white-point/shadow anchoring, lighting-block attention tilt, and DiT feature guard — ~6× lower seam jump vs external anchoring, zero cut risk, zero extra NFE. | Tree and card-deck views with scene cuts, mid-clip branching, virtual next-shot placeholders, and two-sided regeneration. |
+| **🧩 Combined Latent Continuous Decoding** | **🎛️ Studio Continuation Config** |
+| Stitch in AV latent space first, then run a single continuous Video VAE pass + chunked BigVGAN audio decoding with Halo — no cold-start blur, luminance jumps, detail drift, or audio clicks. | Compact `MiniMax H3 Continuation Config` card: preset pills, frame-count chips, and a collapsible AV drawer with automatic ComfyUI zh / en localization. |
+
+---
+
+## 📦 Latest Updates
+
+### v2.3.0 · Configurable Media Library Directory
 
 - The library root can be configured in [`clip_bin_config.json`](clip_bin_config.json) next to the custom node: leave it empty for the default `Output/minimax_h3_bins`; absolute/relative paths are supported, Windows single backslashes are parsed leniently, and Linux uses POSIX paths;
 - The directory is changed only through the local config file — no web/HTTP setter is exposed — and asset reads, clip deletion, and timeline video access are tightened accordingly;
 - Fixed overflowing long project names, oversized project popovers, and the missing style on the "+ New" button.
 
----
-
-## v2.2.0 · Two-Sided Regeneration
+### v2.2.0 · Two-Sided Regeneration
 
 Retake a clip in the middle of a sequence and keep the original. Both versions rejoin the same downstream clip.
 
@@ -37,7 +57,10 @@ Retake a clip in the middle of a sequence and keep the original. Both versions r
 
 ---
 
-## Why Combined Latent Continuous Decoding Solves Most Degradation
+## 🧠 How It Works
+
+<details>
+<summary><b>Why Combined Latent Continuous Decoding Solves Most Degradation</b></summary>
 
 > Special thanks to [@FrancescoSaverioZuppichini](https://github.com/FrancescoSaverioZuppichini) for the thorough codebase review and architectural insight in [Issue #3](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/issues/3), which directly inspired our v2.0 continuous latent decoding overhaul.
 
@@ -51,9 +74,10 @@ In traditional clip-by-clip video continuation, **most visible degradation (soft
 1. **Full-Lineage / Range Continuous Export (`Clip Bin Lineage Decode`)**: Automatically detects per-clip overlaps (including mixed `5 / 22 / 39f` chains), stitches the entire storyline or selected sub-range in **AV Latent space**, and runs **one continuous Video VAE pass** + **chunked BigVGAN Audio VAE decoding with Halo** (`256 core + 32 halo` ticks + global peak normalization). The causal VAE maintains continuous temporal state end-to-end with zero cold-start seams.
 2. **Full-Previous-Clip Context Decode (`Context AV VAE Decode`)**: Even during live single-clip preview, the full previous clip latent is prepended before decoding and cleanly cropped afterward—eliminating cold-start degradation during iterative generation as well.
 
----
+</details>
 
-## What's New in v2.1.0
+<details>
+<summary><b>v2.1.0 Highlights: 60s+ Anti-Degradation Engine & Anchor Presets</b></summary>
 
 - **60s+ Zero-Cut One-Take Anti-Degradation Stack (Enabled Out-of-the-Box, Zero Extra NFE)**:
   - **Shift-Invariant Dual-Scale Spectral Clamp + 3D RGB `p95/p15` White-Point & Shadow Lock (`spectral_clamp_strength`, default `0.55`)**: Replaces the raw-sigma window with a normalized step-progress bell invariant to `sigma_shift_video` (e.g. `12.0`, strictly skipping the final step), adds `3×3 + 5×5` flat-region HF overshoot capping, and uses the Tikhonov-regularized pseudoinverse ($\lambda=0.015$) of H3's 24ch→3D RGB projection to anchor highlights (`p95`) and one-sided shadow floor (`y_p15`) in-loop and in `OUTER_SAMPLE`—leaving the 21 orthogonal geometry/texture channels and fine edges untouched while auto-bypassing real scene cuts;
@@ -71,9 +95,11 @@ In traditional clip-by-clip video continuation, **most visible degradation (soft
 - **Compact Studio Config Card (`MiniMax H3 Continuation Config`)**: Pill presets (`Fixed Shot / Anchor Sink / Native Standard`), overlap frame chips, and collapsible advanced AV drawer with full ComfyUI `zh` / `en` auto-localization.
 - **Combined Latent Continuous Decoding (v2.0 Foundation)**: `Clip Bin Lineage Decode` (full-chain / sub-range export) and `Context AV VAE Decode` (live single-clip decode with full previous context) eliminate cold-start boundary blur, luminance jumps, detail drift, and audio clicks.
 
+</details>
+
 ---
 
-## Workflow Overview
+## 🔀 Workflow Overview
 
 ```text
 Clip Bin Tree Picker (2D Storyboard: project / branch / export range)
@@ -87,7 +113,7 @@ Clip Bin Tree Picker (2D Storyboard: project / branch / export range)
 
 ---
 
-## Core Nodes
+## 🧩 Core Nodes
 
 | Node | Category | Purpose |
 | :--- | :--- | :--- |
@@ -121,16 +147,18 @@ Media library data (projects, latents, keyframes, videos and timeline state) def
 
 ---
 
-## Example Workflows
+## 📂 Example Workflows
 
-- **Full Continuation + One-Click Export (Recommended)**: [`examples/MiniMaxH3_PrefixStream_v1.0.json`](examples/MiniMaxH3_PrefixStream_v1.0.json)
-- **Lightweight Continuous Export Only (No DiT)**: [`examples/MiniMaxH3_LatentChain_ContinuousDecode.json`](examples/MiniMaxH3_LatentChain_ContinuousDecode.json)
-- **Long-Video Slicer & Reassembler**: [`examples/MiniMaxH3_LongVideo_Slicer_Reassembler_Template.json`](examples/MiniMaxH3_LongVideo_Slicer_Reassembler_Template.json)
-- **Detailed Guide (CN)**: [`docs/USER_GUIDE_CN.md`](docs/USER_GUIDE_CN.md)
+| Workflow | Description |
+| :--- | :--- |
+| [`MiniMaxH3_PrefixStream_v1.0.json`](examples/MiniMaxH3_PrefixStream_v1.0.json) | **Full Continuation + One-Click Export (Recommended)** |
+| [`MiniMaxH3_LatentChain_ContinuousDecode.json`](examples/MiniMaxH3_LatentChain_ContinuousDecode.json) | Lightweight Continuous Export Only (No DiT) |
+| [`MiniMaxH3_LongVideo_Slicer_Reassembler_Template.json`](examples/MiniMaxH3_LongVideo_Slicer_Reassembler_Template.json) | Long-Video Slicer & Reassembler |
+| [`docs/USER_GUIDE_CN.md`](docs/USER_GUIDE_CN.md) | Detailed Guide (CN) |
 
 ---
 
-## Installation & Tests
+## 🚀 Installation
 
 ```bash
 cd ComfyUI/custom_nodes
@@ -139,18 +167,24 @@ cd ComfyUI-MiniMaxH3-PrefixStream
 pip install -r requirements.txt
 ```
 
-Restart ComfyUI to load the nodes. Run local verification tests:
+Restart ComfyUI to load the nodes.
+
+<details>
+<summary><b>Local verification tests</b></summary>
 
 ```bash
 python -m unittest tests/test_anchor_sink.py tests/test_h3_grid.py tests/test_latent_stitcher.py tests/test_nodes_and_pipeline.py tests/test_clip_bin.py tests/test_clip_bin_api.py tests/test_clip_bin_storage.py tests/test_regressions.py -v
 node tests/test_clip_bin_frontend.cjs
 ```
 
+</details>
+
 ---
 
-## Acknowledgements & License
+## 🙏 Acknowledgements & License
 
 Special thanks to the contributors and open-source projects that inspired this work:
+
 - [@FrancescoSaverioZuppichini](https://github.com/FrancescoSaverioZuppichini) — for the insightful review in [Issue #3](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/issues/3) identifying per-clip VAE seam degradation and proposing **combined multi-window latent stitching + single continuous decoding**
 - [ComfyUI-H3-Motion-Context](https://github.com/NikoDemon80/ComfyUI-H3-Motion-Context) (H3 temporal grid phase alignment & 5/3 AV scaling)
 - [Herrgotts-H3-Infinite-Continuation-Suite](https://github.com/HerrgottMargott/Herrgotts-H3-Infinite-Continuation-Suite) (Native Masked AV per-stream masking)
