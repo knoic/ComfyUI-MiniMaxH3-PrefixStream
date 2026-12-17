@@ -52,6 +52,24 @@ class TestClipBin(unittest.TestCase):
                     picker_class().pick_clip(clip_selection="initial", mode="Strict Chaining")
                 load.assert_not_called()
 
+    def test_invalid_custom_clip_path_falls_back_to_project(self):
+        temp_dir = setup_temp_folder_paths()
+        try:
+            bogus_dir = os.path.join(temp_dir, "loras", "h3", "pi")
+            os.makedirs(bogus_dir, exist_ok=True)
+            for picker_class in (nodes.MiniMaxClipBinPickerNode, nodes.MiniMaxClipBinTreePickerNode):
+                with self.subTest(picker=picker_class.__name__):
+                    result = picker_class().pick_clip(
+                        project_name="黄蓉",
+                        clip_selection="initial",
+                        custom_clip_path=bogus_dir,
+                    )["result"]
+                    self.assertIsNone(result[0])
+                    self.assertEqual(result[4], "[INITIAL_GENERATION]")
+                    self.assertEqual(result[6]["project_name"], "黄蓉")
+        finally:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+
     def test_clip_bin_saver_and_picker_with_images(self):
         temp_dir = setup_temp_folder_paths()
         try:

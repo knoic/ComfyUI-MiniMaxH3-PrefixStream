@@ -1542,7 +1542,7 @@ class MiniMaxClipBinPickerNode:
             "optional": {
                 "custom_clip_path": ("STRING", {
                     "default": "",
-                    "tooltip": "【自定义物理路径覆盖】可选高级选项。填入绝对路径可直接载入任意磁盘目录下的 Clip Bin 镜头文件夹"
+                    "tooltip": "【自定义物理路径覆盖】可选高级选项。填入媒体库内某个 Clip Bin 镜头文件夹的绝对路径可直接载入该镜头；指向非镜头目录（如 LoRA 文件夹）时会被忽略并回退到当前项目选择"
                 }),
                 "export_start_clip_id": ("STRING", {
                     "default": "",
@@ -1646,8 +1646,32 @@ class MiniMaxClipBinPickerNode:
 
         if bridge_selection and (custom_p or branch_cut_frames or scene_cut_after_id or mode.startswith("Force Initial")):
             raise ValueError("Two-sided regeneration needs the original predecessor selected with no custom cut.")
+        # Only honor custom_clip_path when it is an actual Clip Bin clip folder inside the media library.
+        # Any other existing directory (e.g. a stale path to a LoRA folder) used to be mistaken for a clip
+        # and failed later with "Asset directory not found".
+        custom_ok = False
         if custom_p and os.path.isdir(custom_p):
-            target_clip_dir = custom_p
+            candidate_clip = os.path.basename(custom_p)
+            candidate_proj = os.path.basename(os.path.dirname(custom_p)) or p_name
+            has_clip_files = all(
+                os.path.isfile(os.path.join(custom_p, name))
+                for name in ("latent.safetensors", "meta.json")
+            )
+            if has_clip_files:
+                try:
+                    library_dir = get_clip_dir(candidate_proj, candidate_clip, ensure=False)
+                    custom_ok = (
+                        os.path.normcase(os.path.realpath(library_dir))
+                        == os.path.normcase(os.path.realpath(custom_p))
+                    )
+                except (ValueError, OSError):
+                    custom_ok = False
+            if not custom_ok:
+                logger.warning(
+                    "[Clip Bin Picker] Ignoring custom_clip_path '%s': not a Clip Bin clip folder inside the media library. Falling back to project '%s'.",
+                    custom_p, p_name,
+                )
+        if custom_ok:
             p_name = os.path.basename(os.path.dirname(custom_p)) or p_name
             target_clip_id = os.path.basename(custom_p)
         else:
