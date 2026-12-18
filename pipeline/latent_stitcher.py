@@ -130,6 +130,8 @@ def _resolve_overlap_steps(
     raw_prefix = clip_meta.get("minimax_prefix_frames")
     if raw_prefix is not None:
         overlap_frames = int(raw_prefix)
+        if overlap_frames == 0 and clip_meta.get("bridge_rejoin"):
+            return 0, 0, None
         if overlap_frames > 0:
             overlap_steps = pixel_frames_to_latent_steps(overlap_frames)
             if overlap_steps >= video_t:
@@ -456,6 +458,87 @@ def load_bridge_context(
     }
 
 
+def load_tail_connect_context(
+    project_name: str,
+    left_latent: Optional[Dict[str, Any]],
+    rejoin_id: str,
+    left_id: str = "",
+    left_end_steps: Optional[int] = None,
+    left_end_frames: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Load frozen right-side head context from any archived clip for head-to-tail or tail-only generation."""
+    by_id = {c["clip_id"]: c for c in load_project_index(project_name).get("clips", [])}
+    rejoin = by_id.get(rejoin_id)
+    if not rejoin:
+        raise ValueError("Tail-context continuation target clip was not found in the project.")
+
+    rv, ra, right = _extract_av_tensors(_load_lineage_entry(project_name, rejoin_id, rejoin))
+    if rv is None or ra is None:
+        raise ValueError("Tail-context continuation needs archived video and audio latents on the target clip.")
+
+    if left_latent is not None:
+        lv, la, left = _extract_av_tensors(left_latent)
+        if lv is None or la is None:
+            raise ValueError("Tail-context continuation needs archived video and audio latents on both clips.")
+        lstart = int(left.get("minimax_video_start_step", 0))
+        lend = int(left_end_steps) if (left_end_steps and 0 < int(left_end_steps) <= lv.shape[2]) else int(lv.shape[2])
+        left_bounds = latent_boundaries(lend, lstart)
+        resolved_left_end_frames = int(left_end_frames) if (left_end_frames and int(left_end_frames) > 0) else left_bounds[-1]
+    else:
+        lend = 0
+        resolved_left_end_frames = 0
+    rstart = int(right.get("minimax_video_start_step", 0))
+
+    right_skip = 0
+    right_overlap_frames = 0
+    if rejoin.get("parent_clip_id") and rejoin.get("link_type") != "scene_cut":
+        raw_pref = right.get("minimax_prefix_frames")
+        if raw_pref is not None and int(raw_pref) > 0:
+            steps = pixel_frames_to_latent_steps(int(raw_pref))
+            if 0 < steps < rv.shape[2]:
+                right_skip = steps
+                right_overlap_frames = latent_steps_to_pixel_frames(steps)
+        elif rejoin.get("parent_clip_id") in by_id:
+            parent_meta = by_id[rejoin["parent_clip_id"]]
+            pv, _, p_info = _extract_av_tensors(_load_lineage_entry(project_name, rejoin["parent_clip_id"], parent_meta))
+            if pv is not None:
+                pstart = int(p_info.get("minimax_video_start_step", 0))
+                pend = int(right.get("parent_end_steps") or pv.shape[2])
+                pend = min(pend, int(pv.shape[2]))
+                rs, rof, _ = _resolve_overlap_steps(
+                    right, 0, int(rv.shape[2]), pv[:, :, :pend], rv, pstart + pend, rstart,
+                )
+                if 0 < rs < rv.shape[2]:
+                    right_skip, right_overlap_frames = rs, rof
+
+    right_phase = (rstart + right_skip) % 5
+    right_skip_ticks = round(right_overlap_frames * AUDIO_HZ / FPS)
+    right_bounds = latent_boundaries(int(rv.shape[2]) - right_skip, rstart + right_skip)
+    right_steps, right_frames, right_ticks = 0, 0, 0
+    for steps, frames in enumerate(right_bounds[1:], start=1):
+        ticks = round(frames * AUDIO_HZ / FPS)
+        if frames > 22 or right_skip_ticks + ticks > ra.shape[-1]:
+            break
+        right_steps, right_frames, right_ticks = steps, frames, ticks
+    if right_steps == 0 or right_ticks <= 0:
+        raise ValueError("Tail-context continuation has insufficient archived AV context on the target clip.")
+
+    return {
+        "mode": "tail_connect",
+        "right_video": rv[:, :, right_skip:right_skip + right_steps].clone(),
+        "right_audio": ra[..., right_skip_ticks:right_skip_ticks + right_ticks].clone(),
+        "right_frames": right_frames,
+        "right_phase": right_phase,
+        "bridge_rejoin_overlap_frames": right_overlap_frames,
+        "left_end_steps": lend,
+        "left_end_frames": resolved_left_end_frames,
+        "original_clip_id": None,
+        "rejoin_clip_id": rejoin_id,
+        "left_clip_id": left_id,
+        "project": project_name,
+    }
+
+
 def load_clip_bin_lineage_latents(
     project_name: str,
     end_clip_id: str,
@@ -523,7 +606,8 @@ def load_clip_bin_lineage_latents(
         if entry["clip_id"] in choices:
             take = chain[idx - 1]
             entry.update(bridge_rejoin=True, minimax_prefix_frames=take["bridge_rejoin_overlap_frames"],
-                         bridge_original_clip_id=by_id[entry["clip_id"]]["parent_clip_id"])
+                         bridge_original_clip_id=by_id[entry["clip_id"]].get("parent_clip_id"),
+                         link_type="continue")
     return chain
 
 

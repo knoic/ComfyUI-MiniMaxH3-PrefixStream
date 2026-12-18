@@ -1144,5 +1144,104 @@ class Element {
     assert.ok(/\.minimax-project-pills\s*\{[^}]*flex-wrap:\s*wrap/s.test(pickerCssSrc), 'project pills wrap inside the popover');
     assert.ok(elements.some(e => e.className === 'minimax-project-add-btn'), 'add-project button uses the styled class');
 
+    // Test 14: Head-to-Tail (Tail Context) ghost port hit-test, sidebar arming, loop badge, and clear
+    const origFetchTail = context.api.fetchApi;
+    context.api.fetchApi = async (url) => {
+        if (url.startsWith('/minimax/clip_bin/list')) {
+            return {
+                ok: true,
+                async json() {
+                    return {
+                        project: 'TailProj',
+                        available_projects: ['TailProj'],
+                        clips: [
+                            { clip_id: 'clip_201', shot_tag: 'Shot 201', rating: 4, duration_seconds: 6.6, created_at: '2026-04-10 12:00:00', parent_clip_id: null, frames: 158 },
+                            { clip_id: 'clip_17', shot_tag: 'Shot 17', rating: 4, duration_seconds: 4.3, created_at: '2026-04-10 11:00:00', parent_clip_id: null, frames: 103 },
+                        ],
+                    };
+                },
+            };
+        }
+        return origFetchTail(url);
+    };
+    const tailWidgets = [
+        { name: 'project_name', value: 'TailProj', type: 'text' },
+        { name: 'mode', value: 'Auto (首段全新 / 后续自动接力)', type: 'combo' },
+        { name: 'filter_rating', value: 'All (1-5 ⭐)', type: 'combo' },
+        { name: 'clip_selection', value: 'clip_201', type: 'text' },
+        { name: 'custom_clip_path', value: '', type: 'text' },
+        { name: 'export_start_clip_id', value: '', type: 'text' },
+        { name: 'branch_cut_frames', value: 0, type: 'number' },
+        { name: 'scene_cut_after_id', value: '', type: 'text' },
+        { name: 'view_mode', value: 'Tree (关系树)', type: 'combo' },
+        { name: 'export_replacement', value: '', type: 'text' },
+        { name: 'bridge_selection', value: '', type: 'text' },
+    ];
+    const tailNode = {
+        type: 'MiniMaxClipBinTreePicker',
+        comfyClass: 'MiniMaxClipBinTreePicker',
+        widgets: tailWidgets,
+        size: [840, 620],
+        properties: {},
+        addDOMWidget() {},
+        setSize() {},
+        setDirtyCanvas() {},
+    };
+    const beforeTailEls = elements.length;
+    context.setupClipBinPickerWidget(tailNode);
+    await drainTimers();
+    const tailEls = elements.slice(beforeTailEls);
+    const ghostBefore = tailNode._minimaxTreeScene.ghostNode;
+    assert.ok(ghostBefore, 'ghost node exists for continuation');
+    const portHit = tailNode._minimaxHitTestTree(ghostBefore.x + 224, ghostBefore.y + 86);
+    assert.equal(portHit?.kind, 'ghost_tail_port', 'right edge of ghost card exposes draggable/clickable tail-context port');
+    const tailCard = tailEls.find(e => e.className?.includes('minimax-tail-connect-card'));
+    assert.ok(tailCard && tailCard.style.display !== 'none', 'sidebar tail-context selector is visible in continuation mode');
+    const tailSelect = tailCard.children[1].children[0];
+    tailSelect.value = 'clip_17';
+    tailSelect.onchange();
+    await drainTimers();
+    const bridgeVal = JSON.parse(tailWidgets.find(w => w.name === 'bridge_selection').value);
+    assert.deepEqual(bridgeVal, { mode: 'tail_connect', project: 'TailProj', left_clip_id: 'clip_201', rejoin_clip_id: 'clip_17' });
+    assert.equal(tailNode._minimaxTreeScene.ghostSpec.kind, 'tail_connect', 'ghost card switches to tail_connect mode');
+    assert.equal(tailNode._minimaxTreeScene.ghostRejoinEdge?.toId, 'clip_17', 'ghost rejoin edge connects to Shot 17');
+    const ghostArmed = tailNode._minimaxTreeScene.ghostNode;
+    const clearHit = tailNode._minimaxHitTestTree(ghostArmed.x + 224 - 18, ghostArmed.y + 18);
+    assert.equal(clearHit?.kind, 'ghost_tail_clear', 'armed tail_connect ghost exposes top-right clear button');
+    const tailClearBtn = tailCard.children[1].children[1];
+    tailClearBtn.onclick({ stopPropagation() {} });
+    await drainTimers();
+    assert.equal(tailWidgets.find(w => w.name === 'bridge_selection').value, '', 'clearing tail context resets bridge_selection');
+    assert.equal(tailNode._minimaxTreeScene.ghostSpec.kind, 'continue', 'clearing tail context restores normal continue ghost');
+
+    // Fresh Initial mode also exposes right-edge tail-context port and arms left_clip_id: ""
+    const tailInitBtn = tailEls.find(e => e.className?.includes('minimax-seg-btn') && e.dataset?.modeKey === 'initial');
+    tailInitBtn.onclick({ stopPropagation() {} });
+    await drainTimers();
+    const initGhost = tailNode._minimaxTreeScene.ghostNode;
+    assert.equal(initGhost?.spec?.kind, 'initial', 'initial mode shows standalone root ghost');
+    const initPortHit = tailNode._minimaxHitTestTree(initGhost.x + 224, initGhost.y + 86);
+    assert.equal(initPortHit?.kind, 'ghost_tail_port', 'initial root ghost also exposes right-edge tail-context port');
+    tailSelect.value = 'clip_17';
+    tailSelect.onchange();
+    await drainTimers();
+    const initBridgeVal = JSON.parse(tailWidgets.find(w => w.name === 'bridge_selection').value);
+    assert.deepEqual(initBridgeVal, { mode: 'tail_connect', project: 'TailProj', left_clip_id: '', rejoin_clip_id: 'clip_17' });
+    assert.equal(tailNode._minimaxTreeScene.ghostSpec.kind, 'tail_connect', 'initial ghost switches to tail-locked opening');
+    assert.equal(tailNode._minimaxTreeScene.ghostRejoinEdge?.toId, 'clip_17', 'initial ghost draws rejoin edge to Shot 17');
+    const placedShot17 = tailNode._minimaxTreeScene.placed.find(p => p.item.id === 'clip_17');
+    assert.equal(tailNode._minimaxTreeScene.ghostRejoinEdge?.toY, placedShot17.y, 'initial ghost rejoin edge uses post-shift target Y (not ghost own row)');
+    // Also verify connecting to the topmost root (clip_201, shifted from row 0 to row 1) points to clip_201, not ghost itself
+    tailSelect.value = 'clip_201';
+    tailSelect.onchange();
+    await drainTimers();
+    const placedShot201 = tailNode._minimaxTreeScene.placed.find(p => p.item.id === 'clip_201');
+    assert.equal(tailNode._minimaxTreeScene.ghostRejoinEdge?.toY, placedShot201.y, 'initial ghost rejoin edge to row-0 root points to shifted row 1');
+    assert.notEqual(tailNode._minimaxTreeScene.ghostRejoinEdge?.toY, tailNode._minimaxTreeScene.ghostNode.y, 'initial ghost rejoin edge must never point back to ghost own Y');
+
+    tailNode.onRemoved();
+    await drainTimers();
+    context.api.fetchApi = origFetchTail;
+
     console.log('PASS: inline rename, metadata escaping, node subscription cleanup, export-only isolation, saver context sync, and zh/en locale switching');
 })().catch(error => { console.error(error); process.exitCode = 1; });

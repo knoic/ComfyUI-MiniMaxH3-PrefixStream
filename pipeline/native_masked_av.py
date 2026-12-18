@@ -165,24 +165,32 @@ def apply_native_masked_av(
 
 def apply_native_masked_bridge(target_video, target_audio, left_video, left_audio, right_video, right_audio,
                                body_steps, body_ticks):
-    """Build one sampling window with frozen AV on both sides of the new body."""
+    """Build one sampling window with frozen AV on both sides (or right side only) of the new body."""
     if target_video is None or target_audio is None:
         raise ValueError("Two-sided regeneration requires a target with both H3 latent streams.")
+    has_left = left_video is not None or left_audio is not None
+    if has_left and (left_video is None or left_audio is None):
+        raise ValueError("Two-sided regeneration requires both video and audio on the left context.")
+    v_refs = (left_video, right_video) if has_left else (right_video,)
+    a_refs = (left_audio, right_audio) if has_left else (right_audio,)
     if (target_video.shape[0] != 1 or target_audio.shape[0] != 1
-            or any(z.shape[:2] + z.shape[3:] != target_video.shape[:2] + target_video.shape[3:]
-                   for z in (left_video, right_video))
-            or any(z.shape[:-1] != target_audio.shape[:-1] for z in (left_audio, right_audio))):
+            or any(z.shape[:2] + z.shape[3:] != target_video.shape[:2] + target_video.shape[3:] for z in v_refs)
+            or any(z.shape[:-1] != target_audio.shape[:-1] for z in a_refs)):
         raise ValueError("Two-sided regeneration requires batch size 1 and matching archived AV geometry.")
 
+    body_v = target_video.new_zeros((*target_video.shape[:2], body_steps, *target_video.shape[3:]))
+    body_a = target_audio.new_zeros((*target_audio.shape[:-1], body_ticks))
     # The archived cut points set the length. The target supplies the sampling format and device.
-    video = torch.cat((left_video.to(target_video),
-                       target_video.new_zeros((*target_video.shape[:2], body_steps, *target_video.shape[3:])),
-                       right_video.to(target_video)), dim=2)
-    audio = torch.cat((left_audio.to(target_audio), target_audio.new_zeros((*target_audio.shape[:-1], body_ticks)),
-                       right_audio.to(target_audio)), dim=-1)
+    if has_left:
+        video = torch.cat((left_video.to(target_video), body_v, right_video.to(target_video)), dim=2)
+        audio = torch.cat((left_audio.to(target_audio), body_a, right_audio.to(target_audio)), dim=-1)
+        lead_steps, lead_ticks = left_video.shape[2], left_audio.shape[-1]
+    else:
+        video = torch.cat((body_v, right_video.to(target_video)), dim=2)
+        audio = torch.cat((body_a, right_audio.to(target_audio)), dim=-1)
+        lead_steps, lead_ticks = 0, 0
     video_mask = video.new_zeros((1, 1, *video.shape[2:]), dtype=torch.float32)
     audio_mask = audio.new_zeros((1, 1, *audio.shape[2:]), dtype=torch.float32)
-    lead_steps, lead_ticks = left_video.shape[2], left_audio.shape[-1]
     video_mask[:, :, lead_steps:lead_steps + body_steps] = 1
     audio_mask[..., lead_ticks:lead_ticks + body_ticks] = 1
     return video, audio, video_mask, audio_mask

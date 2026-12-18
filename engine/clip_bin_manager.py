@@ -565,14 +565,18 @@ def save_clip_asset(
         (ClipMeta, clip_dir_path, preview_pil_image)
     """
     if bridge_links:
-        original_id = bridge_links["original_clip_id"]
+        original_id = bridge_links.get("original_clip_id")
         rejoin_id = bridge_links["rejoin_clip_id"]
         by_id = {c["clip_id"]: c for c in load_project_index(project_name).get("clips", [])}
-        original, rejoin = by_id.get(original_id, {}), by_id.get(rejoin_id, {})
-        if (parent_clip_id not in by_id or original.get("parent_clip_id") != parent_clip_id
-                or rejoin.get("parent_clip_id") != original_id
-                or original.get("link_type") == "scene_cut" or rejoin.get("link_type") == "scene_cut"):
-            raise ValueError("Two-sided regeneration route changed during sampling.")
+        if original_id:
+            original, rejoin = by_id.get(original_id, {}), by_id.get(rejoin_id, {})
+            if (parent_clip_id not in by_id or original.get("parent_clip_id") != parent_clip_id
+                    or rejoin.get("parent_clip_id") != original_id
+                    or original.get("link_type") == "scene_cut" or rejoin.get("link_type") == "scene_cut"):
+                raise ValueError("Two-sided regeneration route changed during sampling.")
+        else:
+            if (parent_clip_id and parent_clip_id not in by_id) or rejoin_id not in by_id:
+                raise ValueError("Tail-context continuation route changed during sampling.")
 
     now_dt = datetime.now()
     timestamp_str = now_dt.strftime("%Y%m%d_%H%M%S_%f")
@@ -985,11 +989,26 @@ def get_merge_parents(by_id: Dict[str, Any]) -> Dict[str, List[str]]:
         if not rejoin_id or candidate.get("bridge_rejoin_overlap_frames") is None:
             continue
         original_id = candidate.get("bridge_original_clip_id")
-        rejoin, original = by_id.get(rejoin_id, {}), by_id.get(original_id, {})
-        fork_id = original.get("parent_clip_id")
-        if (candidate_id not in (original_id, rejoin_id)
-                and fork_id in by_id and candidate.get("parent_clip_id") == fork_id
-                and rejoin.get("parent_clip_id") == original_id
-                and all(c.get("link_type") != "scene_cut" for c in (rejoin, original, candidate))):
-            parents.setdefault(rejoin_id, []).append(candidate_id)
+        if original_id:
+            rejoin, original = by_id.get(rejoin_id, {}), by_id.get(original_id, {})
+            fork_id = original.get("parent_clip_id")
+            if (candidate_id not in (original_id, rejoin_id)
+                    and fork_id in by_id and candidate.get("parent_clip_id") == fork_id
+                    and rejoin.get("parent_clip_id") == original_id
+                    and all(c.get("link_type") != "scene_cut" for c in (rejoin, original, candidate))):
+                parents.setdefault(rejoin_id, []).append(candidate_id)
+        else:
+            if rejoin_id in by_id and candidate_id != rejoin_id:
+                # Avoid lineage export cycles when a clip loops back to its own ancestor.
+                anc = candidate.get("parent_clip_id")
+                seen_anc = {candidate_id}
+                is_ancestor = False
+                while anc and anc not in seen_anc and anc in by_id:
+                    if anc == rejoin_id:
+                        is_ancestor = True
+                        break
+                    seen_anc.add(anc)
+                    anc = by_id[anc].get("parent_clip_id")
+                if not is_ancestor:
+                    parents.setdefault(rejoin_id, []).append(candidate_id)
     return parents

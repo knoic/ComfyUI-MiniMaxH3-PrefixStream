@@ -785,6 +785,212 @@ class TestLatentStitcher(unittest.TestCase):
                 sys.modules["folder_paths"] = old_fp
             shutil.rmtree(temp_dir, ignore_errors=True)
 
+    def test_tail_context_continuation_cross_branch_root_loop_and_cut(self):
+        import json
+        import types
+        from unittest.mock import patch
+        import nodes
+        from engine.clip_bin_api import get_project_clips_api
+        from engine.clip_bin_manager import load_clip_asset, rebuild_project_index, save_clip_asset
+        from engine.h3_grid import KVCacheConfig, latent_steps_to_pixel_frames
+
+        class TokenVideoVAE:
+            def __init__(self):
+                self.calls = []
+
+            def decode(self, samples):
+                self.calls.append(tuple(samples.shape))
+                frames = []
+                for step in range(samples.shape[2]):
+                    count = 1 if step % 5 == 0 else 4
+                    frame = samples[0, 0, step, :, :].unsqueeze(0).unsqueeze(-1).repeat(count, 1, 1, 3)
+                    frames.append(frame)
+                return torch.cat(frames, dim=0)
+
+        class CapturingAudioVAE:
+            def __init__(self, samples_per_tick=800):
+                self.samples_per_tick = samples_per_tick
+                self.latent = None
+
+            def decode(self, latent):
+                self.latent = latent.clone()
+                ticks = latent.shape[-1]
+                return torch.ones((1, 2, ticks * self.samples_per_tick), dtype=torch.float32)
+
+        with tempfile.TemporaryDirectory() as temp_dir, patch.dict(sys.modules, {
+            "folder_paths": types.SimpleNamespace(get_output_directory=lambda: temp_dir),
+        }), patch.dict(os.environ, {"MINIMAX_CLIP_BIN_DIR": temp_dir}):
+            project = "TailConnectProj"
+
+            def save(tag, value, steps, parent=None):
+                frames = latent_steps_to_pixel_frames(steps)
+                v = torch.full((1, 24, steps, 2, 2), value)
+                a = torch.full((1, 32, 2, round(frames * 40 / 24)), value)
+                meta, _, _ = save_clip_asset(
+                    v, a, None, project_name=project, shot_tag=tag, parent_clip_id=parent, save_video=False,
+                    continuation_state={"minimax_prefix_frames": 22} if parent else None,
+                )
+                return meta.clip_id
+
+            branch_a = save("Shot 201", 0.11, 22)
+            root_b = save("Root B", 0.21, 22)
+            shot_17 = save("Shot 17", 0.31, 22, root_b)
+            shot_18 = save("Shot 18", 0.41, 22, shot_17)
+
+            picker = nodes.MiniMaxClipBinTreePickerNode()
+            cfg = KVCacheConfig(rolling_frames=22)
+
+            # 1. Cross-branch head-to-tail into a continuation clip (Shot 201 -> Bridge -> Shot 17)
+            tc_req = {"mode": "tail_connect", "project": project, "left_clip_id": branch_a, "rejoin_clip_id": shot_17}
+            source, _, _, _, _, _, context = picker.pick_clip(
+                project_name=project, clip_selection=branch_a, bridge_selection=json.dumps(tc_req),
+            )["result"]
+            target = nodes.pack_av_latent(torch.zeros(1, 24, 17, 2, 2), torch.zeros(1, 32, 2, 93))
+            with patch.object(nodes, "_require_native_masked_av_support"):
+                _, _, _, masked = nodes.MiniMaxPrefixCacheApplierNode().apply_cache(
+                    object(), [], cache_config=cfg, context_latent=source, target_latent=target,
+                )
+            v, a = nodes._unpack_latent(masked)
+            vm, am = nodes._unpack_latent({"samples": masked["noise_mask"]})
+            # Left = 7 steps (22f), body = 10 steps (34f) -> keep_steps = 17 (phase 2 == Shot 17 post-prefix phase), right = 6 steps
+            self.assertEqual(v.shape[2], 23)
+            self.assertEqual(vm[0, 0, :, 0, 0].tolist(), [0] * 7 + [1] * 10 + [0] * 6)
+            self.assertTrue(torch.all(v[:, :, :7] == 0.11))
+            self.assertTrue(torch.all(v[:, :, 17:] == 0.31))
+
+            sampled = nodes.pack_av_latent(torch.where(vm == 1, 0.77, v), torch.where(am == 1, 0.77, a), masked)
+            preview, _, preview_frames = nodes.MiniMaxContextAVVAEDecodeNode().decode_with_context(
+                TokenVideoVAE(), sampled, audio_vae=CapturingAudioVAE(800), clip_context=context,
+            )
+            self.assertEqual(preview_frames, 34)
+            self.assertTrue(torch.all(preview == 0.77))
+
+            bridge_id = nodes.MiniMaxClipBinSaverNode().save_clip(
+                sampled, clip_context=context, shot_tag="Bridge 17", save_video=False,
+            )["result"][0]
+            rebuild_project_index(project)
+            clips = {c["clip_id"]: c for c in get_project_clips_api(project)["clips"]}
+            self.assertEqual(clips[shot_17]["merge_parent_clip_ids"], [bridge_id])
+            self.assertIsNone(clips[bridge_id]["bridge_original_clip_id"])
+            self.assertEqual(clips[bridge_id]["bridge_rejoin_clip_id"], shot_17)
+
+            # Export stitched cross-branch timeline: Shot 201 -> Bridge 17 -> Shot 17 -> Shot 18
+            route = {"project": project, "replacements": {shot_17: bridge_id}}
+            payload = picker.pick_clip(
+                project_name=project, clip_selection=shot_18, export_replacement=json.dumps(route),
+            )["result"][5]
+            vae_cross = TokenVideoVAE()
+            stitched, _, total_f, report = nodes.MiniMaxClipBinLineageDecodeNode().export_lineage(
+                vae_cross, payload, audio_vae=CapturingAudioVAE(800), audio_chunk_core_ticks=9999,
+            )
+            self.assertEqual(len(vae_cross.calls), 1)
+            self.assertIn("4 clip(s)", report)
+            self.assertTrue(torch.any(stitched == 0.11))
+            self.assertTrue(torch.any(stitched == 0.77))
+            self.assertTrue(torch.any(stitched == 0.31))
+            self.assertTrue(torch.any(stitched == 0.41))
+            self.assertFalse(torch.any(stitched == 0.21))
+
+            # 2. Head-to-tail into a ROOT clip (Shot 201 -> Bridge Root -> Root B, right_phase == 0, overlap == 0)
+            root_req = {"mode": "tail_connect", "project": project, "left_clip_id": branch_a, "rejoin_clip_id": root_b}
+            src_r, _, _, _, _, _, ctx_r = picker.pick_clip(
+                project_name=project, clip_selection=branch_a, bridge_selection=json.dumps(root_req),
+            )["result"]
+            with patch.object(nodes, "_require_native_masked_av_support"):
+                _, _, _, masked_r = nodes.MiniMaxPrefixCacheApplierNode().apply_cache(
+                    object(), [], cache_config=cfg, context_latent=src_r, target_latent=target,
+                )
+            vr, ar = nodes._unpack_latent(masked_r)
+            vmr, amr = nodes._unpack_latent({"samples": masked_r["noise_mask"]})
+            # target=17 snaps down to keep_steps=15 (phase 0 == Root B phase 0!), right_steps=7 (22f from phase 0)
+            self.assertEqual(masked_r["minimax_bridge"]["keep_steps"], 15)
+            self.assertEqual(masked_r["minimax_bridge"]["bridge_rejoin_overlap_frames"], 0)
+            self.assertEqual(vr.shape[2], 22)
+            self.assertEqual(vmr[0, 0, :, 0, 0].tolist(), [0] * 7 + [1] * 8 + [0] * 7)
+            sampled_r = nodes.pack_av_latent(torch.where(vmr == 1, 0.66, vr), torch.where(amr == 1, 0.66, ar), masked_r)
+            bridge_root_id = nodes.MiniMaxClipBinSaverNode().save_clip(
+                sampled_r, clip_context=ctx_r, shot_tag="Bridge RootB", save_video=False,
+            )["result"][0]
+            route_r = {"project": project, "replacements": {root_b: bridge_root_id}}
+            payload_r = picker.pick_clip(
+                project_name=project, clip_selection=root_b, export_replacement=json.dumps(route_r),
+            )["result"][5]
+            vae_root = TokenVideoVAE()
+            stitched_r, _, _, _ = nodes.MiniMaxClipBinLineageDecodeNode().export_lineage(
+                vae_root, payload_r, audio_vae=CapturingAudioVAE(800), audio_chunk_core_ticks=9999,
+            )
+            self.assertEqual(len(vae_root.calls), 1)
+            self.assertTrue(torch.any(stitched_r == 0.11))
+            self.assertTrue(torch.any(stitched_r == 0.66))
+            self.assertTrue(torch.any(stitched_r == 0.21))
+
+            # 3. Seamless self-loop (Shot 201 -> Loop -> Shot 201) + branch_cut_frames allowed
+            loop_req = {"mode": "tail_connect", "project": project, "left_clip_id": branch_a, "rejoin_clip_id": branch_a}
+            src_l, _, _, _, _, _, ctx_l = picker.pick_clip(
+                project_name=project, clip_selection=branch_a, branch_cut_frames=56, bridge_selection=json.dumps(loop_req),
+            )["result"]
+            with patch.object(nodes, "_require_native_masked_av_support"):
+                _, _, _, masked_l = nodes.MiniMaxPrefixCacheApplierNode().apply_cache(
+                    object(), [], cache_config=cfg, context_latent=src_l, target_latent=target,
+                )
+            vl, al = nodes._unpack_latent(masked_l)
+            vml, aml = nodes._unpack_latent({"samples": masked_l["noise_mask"]})
+            sampled_l = nodes.pack_av_latent(torch.where(vml == 1, 0.55, vl), torch.where(aml == 1, 0.55, al), masked_l)
+            loop_id = nodes.MiniMaxClipBinSaverNode().save_clip(
+                sampled_l, clip_context=ctx_l, shot_tag="Loop 201", save_video=False,
+            )["result"][0]
+            clips_after = {c["clip_id"]: c for c in get_project_clips_api(project)["clips"]}
+            self.assertEqual(clips_after[loop_id]["bridge_rejoin_clip_id"], branch_a)
+            # Self-loop must NOT create a cyclic merge_parent_clip_ids entry on branch_a
+            self.assertNotIn(loop_id, clips_after[branch_a].get("merge_parent_clip_ids", []))
+
+            # 4. Tail-only opening (Fresh Initial -> Root B, zero left context, frozen right tail)
+            init_req = {"mode": "tail_connect", "project": project, "left_clip_id": "", "rejoin_clip_id": root_b}
+            src_i, _, _, _, cid_i, _, ctx_i = picker.pick_clip(
+                project_name=project, mode="Force Initial (强制全新首段)", bridge_selection=json.dumps(init_req),
+            )["result"]
+            self.assertEqual(cid_i, "[INITIAL_GENERATION]")
+            self.assertTrue(ctx_i.get("bridge_requested"))
+            with patch.object(nodes, "_require_native_masked_av_support"):
+                _, _, _, masked_i = nodes.MiniMaxPrefixCacheApplierNode().apply_cache(
+                    object(), [], cache_config=cfg, context_latent=src_i, target_latent=target,
+                )
+            vi, ai = nodes._unpack_latent(masked_i)
+            vmi, ami = nodes._unpack_latent({"samples": masked_i["noise_mask"]})
+            # Zero left context, 15 trainable body steps (phase 0 == Root B phase 0), 7 frozen right steps
+            self.assertEqual(masked_i["minimax_bridge"]["keep_steps"], 15)
+            self.assertEqual(masked_i["minimax_bridge"]["prefix_frames"], 0)
+            self.assertEqual(vi.shape[2], 22)
+            self.assertEqual(vmi[0, 0, :, 0, 0].tolist(), [1] * 15 + [0] * 7)
+            self.assertTrue(torch.all(vi[:, :, 15:] == 0.21))
+            sampled_i = nodes.pack_av_latent(torch.where(vmi == 1, 0.88, vi), torch.where(ami == 1, 0.88, ai), masked_i)
+            prev_i, _, prev_i_frames = nodes.MiniMaxContextAVVAEDecodeNode().decode_with_context(
+                TokenVideoVAE(), sampled_i, audio_vae=CapturingAudioVAE(800), clip_context=ctx_i,
+            )
+            self.assertEqual(prev_i_frames, latent_steps_to_pixel_frames(15))
+            self.assertTrue(torch.all(prev_i == 0.88))
+            opening_id = nodes.MiniMaxClipBinSaverNode().save_clip(
+                sampled_i, clip_context=ctx_i, shot_tag="Prequel Root", save_video=False,
+            )["result"][0]
+            saved_opening_meta = load_clip_asset(project, opening_id)[-1]
+            self.assertIsNone(saved_opening_meta["parent_clip_id"])
+            self.assertEqual(saved_opening_meta["bridge_rejoin_clip_id"], root_b)
+            # Export stitched timeline: Prequel Root -> Root B -> Shot 17 -> Shot 18
+            route_i = {"project": project, "replacements": {root_b: opening_id}}
+            payload_i = picker.pick_clip(
+                project_name=project, clip_selection=shot_18, export_replacement=json.dumps(route_i),
+            )["result"][5]
+            vae_init = TokenVideoVAE()
+            stitched_i, _, _, report_i = nodes.MiniMaxClipBinLineageDecodeNode().export_lineage(
+                vae_init, payload_i, audio_vae=CapturingAudioVAE(800), audio_chunk_core_ticks=9999,
+            )
+            self.assertEqual(len(vae_init.calls), 1)
+            self.assertIn("4 clip(s)", report_i)
+            self.assertTrue(torch.any(stitched_i == 0.88))
+            self.assertTrue(torch.any(stitched_i == 0.21))
+            self.assertTrue(torch.any(stitched_i == 0.31))
+            self.assertTrue(torch.any(stitched_i == 0.41))
+
 
 if __name__ == "__main__":
     unittest.main()

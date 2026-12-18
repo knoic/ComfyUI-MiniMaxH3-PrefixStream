@@ -7,7 +7,7 @@
 Low-intrusion **Native Masked AV** continuation with a **2D Canvas Storyboard Tree** and **combined multi-window continuous AV VAE decoding** — solving long-form continuation degradation at the root.
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.3.1-blue.svg)]()
+[![Version](https://img.shields.io/badge/version-2.4.0-blue.svg)]()
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-green.svg)]()
 [![Model](https://img.shields.io/badge/model-MiniMax--H3-orange.svg)]()
 
@@ -33,13 +33,26 @@ https://github.com/user-attachments/assets/6366a7d1-8607-4f9c-bf29-95c7ac4cd92b
 
 | ⚡ One-Take 60s+ | 🌿 2D Canvas Storyboard |
 | :--- | :--- |
-| Out-of-the-box anti-degradation engine: shift-invariant spectral clamp, 3D RGB white-point/shadow anchoring, lighting-block attention tilt, and DiT feature guard — ~6× lower seam jump vs external anchoring, zero cut risk, zero extra NFE. | Tree and card-deck views with scene cuts, mid-clip branching, virtual next-shot placeholders, and two-sided regeneration. |
+| Out-of-the-box anti-degradation engine: shift-invariant spectral clamp, 3D RGB white-point/shadow anchoring, lighting-block attention tilt, and DiT feature guard — ~6× lower seam jump vs external anchoring, zero cut risk, zero extra NFE. | Tree and card-deck views with scene cuts, mid-clip branching, virtual next-shot placeholders, two-sided regeneration, and tail-context continuation (head-to-tail, loops, and tail-locked openings). |
 | **🧩 Combined Latent Continuous Decoding** | **🎛️ Studio Continuation Config** |
 | Stitch in AV latent space first, then run a single continuous Video VAE pass + chunked BigVGAN audio decoding with Halo — no cold-start blur, luminance jumps, detail drift, or audio clicks. | Compact `MiniMax H3 Continuation Config` card: preset pills, frame-count chips, and a collapsible AV drawer with automatic ComfyUI zh / en localization. |
 
 ---
 
 ## 📦 Latest Updates
+
+### v2.4.0 · Tail-Context Continuation (Head-to-Tail, Loops & Tail-Locked Openings)
+
+While continuing, branching, or starting a standalone opening shot, you can now **lock the tail of the next clip to the head of any archived clip** in the library and sample seamlessly under **Native Masked AV**:
+
+![Tail-Context Continuation: cross-branch head-to-tail bridge, seamless loop, and tail-locked opening](assets/readme/tail-context-en.gif)
+
+- **Practical Use Cases**:
+  1. **Seamless Looping Videos**: Drag the right port back to the head of the same clip so the generated segment flows smoothly back into frame 1 — ideal for **live wallpapers, stream/stage loops, product turntables, and ambient visuals** (keep `VHS_VideoCombine`'s `loop_count = 0` when exporting the base loop).
+  2. **Bridge Two Great Shots Across Branches**: Already have two favorite clips on separate branches (e.g. Shot 201 and Shot 17)? Link the pending continuation to Shot 17 to generate a natural camera/motion transition between them, then export the full joined storyline in one continuous pass.
+  3. **Generate Prequels & Openings (Tail-Locked Root / Scene Cut)**: Already nailed a climactic shot and want a build-up opening before it? Switch to **Standalone Opening** or **Scene Cut** and link its right port to that clip's head to generate a fresh opening that lands seamlessly on the existing shot.
+  4. **Mid-Clip Shortcut**: Combines with **Mid-Clip Branch Cut** — cut out the second half of a shot and bridge directly into another clip's head.
+- **Flexible Interaction**: Drag a magnetic wire directly on the tree canvas (with edge auto-pan), click the port for **click-to-pick mode** (`Esc` to cancel), or choose/clear the target from the sidebar **🔗 Tail Context (Head-to-Tail)** selector in either Tree or Deck view.
 
 ### v2.3.1 · Clip names and timeline order
 

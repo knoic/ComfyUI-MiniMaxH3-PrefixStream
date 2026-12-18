@@ -210,6 +210,36 @@ const I18N = {
         bridgeSaved: "新版本已归档并接回原路线",
         versionOriginal: "原版",
         versionRetake: "新版",
+        versionTailConnect: "接续",
+        tailConnectBadge: "⏳ 即将生成 · 首尾接续",
+        tailConnectLoopBadge: "⏳ 即将生成 · 闭环接续",
+        tailConnectTitle: "首尾接续",
+        tailConnectLoopTitle: "首尾闭环",
+        tailConnectInitBadge: "⏳ 即将生成 · 尾接新片头",
+        tailConnectInitTitle: "尾部固定新片头",
+        tailConnectInitSub: "零上文 · 另起新主线",
+        tailConnectCutBadge: "⏳ 即将生成 · 尾接切镜",
+        tailConnectCutTitle: "尾部固定新场景",
+        tailConnectLeft: "片头接「{tag}」片尾",
+        tailConnectLeftCut: "片头接「{tag}」{sec}s",
+        tailConnectRight: "片尾接「{tag}」片头",
+        tailConnectHint: "拖右端可改连 · 排队生成",
+        tailConnectPortHint: "拖动连线或点击，指定尾部上下文镜头",
+        tailConnectClearTitle: "取消尾部上下文",
+        tailConnectPickBanner: "🎯 请点击任意镜头作为尾部接续目标（Esc 取消）",
+        tailConnectPickCancel: "取消",
+        tailConnectSidebarLabel: "🔗 尾部上下文 (首尾接续)",
+        tailConnectSidebarNone: "无（普通续写）",
+        tailConnectSidebarPick: "🎯 点选",
+        tailConnectSidebarPickActive: "取消点选",
+        tailConnectLoopTag: "闭环",
+        tailConnectArmedToast: "已指定尾部上下文 · 接续至「{tag}」片头",
+        tailConnectLoopToast: "已设为闭环接续 · 片尾接回「{tag}」片头",
+        tailConnectClearedToast: "已取消尾部上下文，恢复普通续写",
+        tailConnectSaved: "首尾接续已归档",
+        tailConnectSnapBadge: "🎯 接续至「{tag}」片头",
+        tailConnectLoopSnapBadge: "🔁 闭环接回「{tag}」片头",
+        tailConnectCancelBtn: "取消尾接",
         modalEditOrderLabel: "剪辑串联",
         modalOrderStandalone: "🌱 独立开篇 (不接在前镜头后)",
         modalOrderAfterClip: "✂️ 切镜接在 [{tag}] 之后",
@@ -382,6 +412,36 @@ const I18N = {
         bridgeSaved: "New take saved and linked to the original route",
         versionOriginal: "Original",
         versionRetake: "Retake",
+        versionTailConnect: "Bridge",
+        tailConnectBadge: "⏳ Next · Head-to-Tail",
+        tailConnectLoopBadge: "⏳ Next · Seamless Loop",
+        tailConnectTitle: "Head-to-Tail Bridge",
+        tailConnectLoopTitle: "Seamless Loop",
+        tailConnectInitBadge: "⏳ Next · Tail-Locked Root",
+        tailConnectInitTitle: "Tail-Locked Opening",
+        tailConnectInitSub: "Fresh start · Tail locked",
+        tailConnectCutBadge: "⏳ Next · Tail-Locked Cut",
+        tailConnectCutTitle: "Tail-Locked Scene Cut",
+        tailConnectLeft: "Head ← {tag} tail",
+        tailConnectLeftCut: "Head ← {tag} @ {sec}s",
+        tailConnectRight: "Tail → {tag} head",
+        tailConnectHint: "Drag port to re-link · Queue",
+        tailConnectPortHint: "Drag wire or click to pick tail-context clip",
+        tailConnectClearTitle: "Clear tail context",
+        tailConnectPickBanner: "🎯 Click any clip as the tail-context target (Esc to cancel)",
+        tailConnectPickCancel: "Cancel",
+        tailConnectSidebarLabel: "🔗 Tail Context (Head-to-Tail)",
+        tailConnectSidebarNone: "None (Normal Continue)",
+        tailConnectSidebarPick: "🎯 Pick",
+        tailConnectSidebarPickActive: "Cancel",
+        tailConnectLoopTag: "Loop",
+        tailConnectArmedToast: "Tail context locked → {tag} head",
+        tailConnectLoopToast: "Loop armed → tail connects back to {tag} head",
+        tailConnectClearedToast: "Tail context cleared",
+        tailConnectSaved: "Head-to-tail clip saved",
+        tailConnectSnapBadge: "🎯 Join {tag} head",
+        tailConnectLoopSnapBadge: "🔁 Loop to {tag} head",
+        tailConnectCancelBtn: "Clear Tail",
         modalEditOrderLabel: "Timeline order",
         modalOrderStandalone: "🌱 Standalone Root (No Preceding Clip)",
         modalOrderAfterClip: "✂️ Cut after [{tag}]",
@@ -914,7 +974,14 @@ function setupClipBinPickerWidget(node) {
 
     function setBranchCutFrames(framesVal) {
         const cleanVal = Math.max(0, Math.round(Number(framesVal || 0)));
-        if (cleanVal && bridgeWidget) bridgeWidget.value = "";
+        if (cleanVal && bridgeWidget) {
+            try {
+                const cur = JSON.parse(bridgeWidget.value || "null");
+                if (cur && cur.mode !== "tail_connect") bridgeWidget.value = "";
+            } catch {
+                bridgeWidget.value = "";
+            }
+        }
         if (branchCutWidget) {
             branchCutWidget.value = cleanVal;
             branchCutWidget.callback?.(cleanVal);
@@ -1248,6 +1315,37 @@ function setupClipBinPickerWidget(node) {
     bridgeCard.appendChild(bridgeCancel);
     studioRail.appendChild(bridgeCard);
 
+    const tailConnectCard = document.createElement("div");
+    tailConnectCard.className = "minimax-studio-export-card minimax-tail-connect-card";
+    tailConnectCard.style.display = "none";
+    const tailConnectHead = document.createElement("div");
+    tailConnectHead.className = "minimax-tail-connect-head";
+    const tailConnectLabel = document.createElement("span");
+    tailConnectLabel.innerText = t("tailConnectSidebarLabel");
+    const tailConnectPickBtn = document.createElement("button");
+    tailConnectPickBtn.type = "button";
+    tailConnectPickBtn.className = "minimax-tail-pick-btn";
+    tailConnectPickBtn.innerText = t("tailConnectSidebarPick");
+    tailConnectHead.appendChild(tailConnectLabel);
+    tailConnectHead.appendChild(tailConnectPickBtn);
+    const tailConnectRow = document.createElement("div");
+    tailConnectRow.className = "minimax-tail-connect-actions";
+    const tailConnectSelect = document.createElement("select");
+    tailConnectSelect.className = "minimax-modal-reparent-select";
+    tailConnectSelect.style.flex = "1";
+    tailConnectSelect.style.minWidth = "0";
+    tailConnectSelect.setAttribute("aria-label", t("tailConnectSidebarLabel"));
+    const tailConnectClearBtn = document.createElement("button");
+    tailConnectClearBtn.type = "button";
+    tailConnectClearBtn.className = "minimax-modal-branch-btn";
+    tailConnectClearBtn.style.display = "none";
+    tailConnectClearBtn.innerText = t("tailConnectCancelBtn");
+    tailConnectRow.appendChild(tailConnectSelect);
+    tailConnectRow.appendChild(tailConnectClearBtn);
+    tailConnectCard.appendChild(tailConnectHead);
+    tailConnectCard.appendChild(tailConnectRow);
+    studioRail.appendChild(tailConnectCard);
+
     // 5. Collapsible Custom Path Input + Utility Row (Refresh / Rescan / Path)
     const advDrawer = document.createElement("div");
     advDrawer.className = "minimax-rail-adv-box";
@@ -1323,6 +1421,9 @@ function setupClipBinPickerWidget(node) {
 
     let hudControlsReady = false;
     let footerControlsReady = false;
+    let isPickingTailTarget = false;
+    let tailPickBannerText = null;
+    let tailPickBannerCancel = null;
 
     function applyLocaleTexts() {
         projTriggerBtn.title = t("projTriggerTitle");
@@ -1367,6 +1468,11 @@ function setupClipBinPickerWidget(node) {
             clearStartBtn.innerText = t("clearStartBtn");
             clearStartBtn.title = t("clearStartTitle");
         }
+        tailConnectLabel.innerText = t("tailConnectSidebarLabel");
+        tailConnectClearBtn.innerText = t("tailConnectCancelBtn");
+        tailConnectPickBtn.innerText = t(isPickingTailTarget ? "tailConnectSidebarPickActive" : "tailConnectSidebarPick");
+        if (tailPickBannerText) tailPickBannerText.textContent = t("tailConnectPickBanner");
+        if (tailPickBannerCancel) tailPickBannerCancel.textContent = t("tailConnectPickCancel");
     }
 
     function syncToolbarState() {
@@ -1525,6 +1631,244 @@ function setupClipBinPickerWidget(node) {
     let pulseStartTime = 0;
     let pulseTargetId = null;
     let pendingFocusGhost = false;
+
+    // Interactive Head-to-Tail (Tail Context) Wire & Pick State
+    let isDraggingTailWire = false;
+    let tailWireWorldX = 0;
+    let tailWireWorldY = 0;
+    let tailWireSnapEntry = null;
+    let tailDragStartClientX = 0;
+    let tailDragStartClientY = 0;
+    let tailDragMoved = 0;
+    let tailEdgePanRaf = null;
+    let tailLastLocalX = 0;
+    let tailLastLocalY = 0;
+
+    const tailPickBanner = document.createElement("div");
+    tailPickBanner.className = "minimax-tail-pick-banner";
+    tailPickBanner.style.display = "none";
+    tailPickBannerText = document.createElement("span");
+    tailPickBannerText.textContent = t("tailConnectPickBanner");
+    tailPickBannerCancel = document.createElement("button");
+    tailPickBannerCancel.type = "button";
+    tailPickBannerCancel.className = "minimax-tail-pick-cancel";
+    tailPickBannerCancel.textContent = t("tailConnectPickCancel");
+    tailPickBanner.appendChild(tailPickBannerText);
+    tailPickBanner.appendChild(tailPickBannerCancel);
+    ["pointerdown", "mousedown", "wheel"].forEach(evtName => {
+        tailPickBanner.addEventListener(evtName, (e) => e?.stopPropagation?.());
+    });
+    canvasStage.appendChild(tailPickBanner);
+
+    function setTailPickMode(active) {
+        const next = Boolean(active);
+        if (isPickingTailTarget === next) return;
+        isPickingTailTarget = next;
+        tailWireSnapEntry = null;
+        tailPickBanner.style.display = next ? "flex" : "none";
+        tailConnectPickBtn.className = "minimax-tail-pick-btn" + (next ? " active" : "");
+        tailConnectPickBtn.innerText = t(next ? "tailConnectSidebarPickActive" : "tailConnectSidebarPick");
+        treeCanvas.style.cursor = next ? "crosshair" : "grab";
+        if (next) {
+            stopCanvasHoverVideo();
+            if (treeScene?.ghostNode) {
+                tailWireWorldX = treeScene.ghostNode.x + TREE_CARD_W + 48;
+                tailWireWorldY = treeScene.ghostNode.y + TREE_CARD_H / 2;
+            }
+        }
+        requestCanvasDraw();
+    }
+
+    tailPickBannerCancel.onclick = (e) => {
+        e?.stopPropagation?.();
+        setTailPickMode(false);
+    };
+
+    function stopTailEdgePan() {
+        if (tailEdgePanRaf != null) {
+            cancelAnimationFrame(tailEdgePanRaf);
+            tailEdgePanRaf = null;
+        }
+    }
+
+    function updateTailEdgePan() {
+        if (!isDraggingTailWire) {
+            stopTailEdgePan();
+            return;
+        }
+        const { w: cssW, h: cssH } = getCanvasCssSize();
+        const edgeMargin = 52;
+        let dx = 0;
+        let dy = 0;
+        if (tailLastLocalX < edgeMargin) dx = ((edgeMargin - tailLastLocalX) / edgeMargin) * 14;
+        else if (tailLastLocalX > cssW - edgeMargin) dx = -((tailLastLocalX - (cssW - edgeMargin)) / edgeMargin) * 14;
+        if (tailLastLocalY < edgeMargin) dy = ((edgeMargin - tailLastLocalY) / edgeMargin) * 14;
+        else if (tailLastLocalY > cssH - edgeMargin) dy = -((tailLastLocalY - (cssH - edgeMargin)) / edgeMargin) * 14;
+        if (dx !== 0 || dy !== 0) {
+            camX += dx;
+            camY += dy;
+            tailWireWorldX = (tailLastLocalX - camX) / treeZoom;
+            tailWireWorldY = (tailLastLocalY - camY) / treeZoom;
+            tailWireSnapEntry = findTailSnapEntry(tailWireWorldX, tailWireWorldY);
+            requestCanvasDraw();
+            tailEdgePanRaf = requestAnimationFrame(updateTailEdgePan);
+        } else {
+            tailEdgePanRaf = null;
+        }
+    }
+
+    function computeGhostTailPort(ghost) {
+        if (!ghost || !ghost.spec || !lastLoadedClips.length) return null;
+        if (!["continue", "branch", "initial", "scene_cut", "tail_connect"].includes(ghost.spec.kind)) return null;
+        return {
+            cx: ghost.x + TREE_CARD_W,
+            cy: ghost.y + TREE_CARD_H / 2,
+            r: 12,
+            hitR: 19,
+        };
+    }
+
+    function computeGhostTailClearBtn(ghost) {
+        if (!ghost || ghost.spec?.kind !== "tail_connect") return null;
+        return {
+            x: ghost.x + TREE_CARD_W - 28,
+            y: ghost.y + 10,
+            w: 20,
+            h: 20,
+        };
+    }
+
+    function findTailSnapEntry(worldX, worldY) {
+        const cards = cardsInPaintOrder();
+        for (let i = cards.length - 1; i >= 0; i--) {
+            const entry = cards[i];
+            if (worldX >= entry.x - 22 && worldX <= entry.x + TREE_CARD_W && worldY >= entry.y - 8 && worldY <= entry.y + TREE_CARD_H + 8) {
+                return entry;
+            }
+        }
+        let best = null;
+        let bestDist = 34;
+        for (const entry of cards) {
+            const d = Math.hypot(worldX - entry.x, worldY - (entry.y + TREE_CARD_H / 2));
+            if (d < bestDist) {
+                bestDist = d;
+                best = entry;
+            }
+        }
+        return best;
+    }
+
+    function drawSmartEdgePath(ctx, x1, y1, x2, y2) {
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        if (x2 > x1 + 24) {
+            const mx = (x1 + x2) / 2;
+            ctx.bezierCurveTo(mx, y1, mx, y2, x2, y2);
+        } else {
+            const dist = Math.hypot(x2 - x1, y2 - y1);
+            const arcOut = Math.max(78, Math.min(170, dist * 0.34 + 62));
+            const sameRow = Math.abs(y2 - y1) < TREE_CARD_H * 0.65;
+            const loopY = sameRow
+                ? Math.max(y1, y2) + TREE_CARD_H * 0.78
+                : (y1 + y2) / 2 + (y2 >= y1 ? 42 : -42);
+            ctx.bezierCurveTo(x1 + arcOut, loopY, x2 - arcOut, loopY, x2, y2);
+        }
+    }
+
+    function drawEdgeArrowHead(ctx, x2, y2, color, size = 7) {
+        ctx.save();
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.moveTo(x2, y2);
+        ctx.lineTo(x2 - size * 1.25, y2 - size * 0.65);
+        ctx.lineTo(x2 - size * 1.25, y2 + size * 0.65);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+    }
+
+    function armTailConnect(rejoinClip) {
+        if (!rejoinClip || !bridgeWidget) return;
+        const currentProject = (projectWidget?.value || "Default_Project").trim();
+        const liveSel = (selectionWidget?.value || "latest").trim();
+        const spec = treeScene?.ghostNode?.spec || computeNextGhostSpec(lastLoadedClips, liveSel);
+        if (!spec || spec.kind === "blocked") return;
+        const isTailOnly = spec.kind === "initial" || spec.kind === "scene_cut" || (spec.kind === "tail_connect" && (!spec.parentClip || spec.isSceneCut));
+        if (customPathWidget) customPathWidget.value = "";
+        advInput.value = "";
+        let isLoop = false;
+        if (isTailOnly) {
+            bridgeWidget.value = JSON.stringify({
+                mode: "tail_connect",
+                project: currentProject,
+                left_clip_id: "",
+                rejoin_clip_id: rejoinClip.clip_id,
+            });
+        } else {
+            const parentClip = spec.parentClip;
+            if (!parentClip) return;
+            const preservedCut = Number(branchCutWidget?.value || 0);
+            if (modeWidget && String(modeWidget.value).startsWith("Force Initial")) {
+                modeWidget.value = MODE_OPTIONS[0].value;
+                modeWidget.callback?.(modeWidget.value);
+            }
+            setSceneCutAfter("");
+            if (selectionWidget) {
+                selectionWidget.value = parentClip.clip_id;
+                selectionWidget.callback?.(parentClip.clip_id);
+            }
+            if (branchCutWidget && preservedCut > 0) {
+                branchCutWidget.value = preservedCut;
+            }
+            bridgeWidget.value = JSON.stringify({
+                mode: "tail_connect",
+                project: currentProject,
+                left_clip_id: parentClip.clip_id,
+                rejoin_clip_id: rejoinClip.clip_id,
+            });
+            isLoop = rejoinClip.clip_id === parentClip.clip_id;
+        }
+        isDraggingTailWire = false;
+        stopTailEdgePan();
+        setTailPickMode(false);
+        showCanvasToast(t(isLoop ? "tailConnectLoopToast" : "tailConnectArmedToast", {
+            tag: clipName(rejoinClip) || rejoinClip.clip_id.slice(-6),
+        }));
+        loadClips();
+    }
+
+    function clearTailConnect(silent = false) {
+        if (bridgeWidget) bridgeWidget.value = "";
+        isDraggingTailWire = false;
+        stopTailEdgePan();
+        setTailPickMode(false);
+        if (!silent) showCanvasToast(t("tailConnectClearedToast"));
+        loadClips();
+    }
+
+    tailConnectPickBtn.onclick = (e) => {
+        e?.stopPropagation?.();
+        if (currentView !== "tree") {
+            currentView = "tree";
+            syncToolbarState();
+        }
+        setTailPickMode(!isPickingTailTarget);
+    };
+
+    tailConnectClearBtn.onclick = (e) => {
+        e?.stopPropagation?.();
+        clearTailConnect(false);
+    };
+
+    tailConnectSelect.onchange = () => {
+        const targetId = String(tailConnectSelect.value || "").trim();
+        if (!targetId) {
+            clearTailConnect(false);
+            return;
+        }
+        const targetClip = lastLoadedClips.find(c => c.clip_id === targetId);
+        if (targetClip) armTailConnect(targetClip);
+    };
     let keepRouteInView = false;
     const GHOST_PULSE_ID = "__minimax_ghost_next__";
     const PULSE_DURATION_MS = 650;
@@ -1807,6 +2151,17 @@ function setupClipBinPickerWidget(node) {
     }
 
     function hitTestCanvas(worldX, worldY) {
+        const gNode = treeScene?.ghostNode;
+        if (gNode) {
+            const gClear = computeGhostTailClearBtn(gNode);
+            if (gClear && worldX >= gClear.x && worldX <= gClear.x + gClear.w && worldY >= gClear.y && worldY <= gClear.y + gClear.h) {
+                return { kind: "ghost_tail_clear", ghost: gNode };
+            }
+            const gPort = computeGhostTailPort(gNode);
+            if (gPort && Math.hypot(worldX - gPort.cx, worldY - gPort.cy) <= gPort.hitR) {
+                return { kind: "ghost_tail_port", ghost: gNode, port: gPort };
+            }
+        }
         function hitTestEntry(entry, worldX, worldY) {
             const clip = entry.item.clip;
             const scale = cardLifts.get(entry.item.id)?.scale || 1;
@@ -1858,7 +2213,7 @@ function setupClipBinPickerWidget(node) {
         if (!ghost || !ghost.spec) return;
         const { x, y, spec } = ghost;
         const R = 13;
-        const isBridge = spec.kind === "bridge";
+        const isTwoSided = spec.kind === "bridge" || spec.kind === "tail_connect";
 
         ctx.save();
         // Soft tinted translucent base
@@ -1873,29 +2228,47 @@ function setupClipBinPickerWidget(node) {
 
         // Top badge pill
         ctx.font = "700 11.5px 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif";
-        const badgeW = Math.min(TREE_CARD_W - 20, ctx.measureText(spec.badge).width + 18);
+        const badgeMaxW = spec.kind === "tail_connect" ? TREE_CARD_W - 44 : TREE_CARD_W - 20;
+        const badgeW = Math.min(badgeMaxW, ctx.measureText(spec.badge).width + 18);
         roundRectPath(ctx, x + 10, y + 10, badgeW, 24, 6);
         ctx.fillStyle = spec.pillBg;
         ctx.fill();
         ctx.fillStyle = spec.pillText;
         ctx.textAlign = "left";
         ctx.textBaseline = "middle";
-        ctx.fillText(spec.badge, x + 19, y + 22.5);
+        ctx.fillText(spec.badge, x + 19, y + 22.5, badgeW - 14);
+
+        // Top-right clear button when tail_connect is armed
+        const gClear = computeGhostTailClearBtn(ghost);
+        if (gClear) {
+            const isClearHot = hoveredAction?.kind === "ghost_tail_clear";
+            roundRectPath(ctx, gClear.x, gClear.y, gClear.w, gClear.h, 6);
+            ctx.fillStyle = isClearHot ? "rgba(239, 68, 68, 0.85)" : "rgba(15, 23, 42, 0.78)";
+            ctx.fill();
+            ctx.strokeStyle = isClearHot ? "#fca5a5" : "rgba(94, 234, 212, 0.45)";
+            ctx.lineWidth = 1;
+            ctx.stroke();
+            ctx.fillStyle = "#f8fafc";
+            ctx.font = "700 12px system-ui, sans-serif";
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.fillText("×", gClear.x + gClear.w / 2, gClear.y + gClear.h / 2 + 0.5);
+        }
 
         // Center icon & title inside virtual poster region
         ctx.fillStyle = spec.accent;
         ctx.font = "700 26px system-ui, sans-serif";
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
-        ctx.fillText(spec.icon, x + TREE_CARD_W / 2, y + TREE_POSTER_H * (isBridge ? 0.40 : 0.46));
+        ctx.fillText(spec.icon, x + TREE_CARD_W / 2, y + TREE_POSTER_H * (isTwoSided ? 0.40 : 0.46));
 
         ctx.fillStyle = "#f8fafc";
         ctx.font = "700 14px 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif";
-        ctx.fillText(spec.title, x + TREE_CARD_W / 2, y + TREE_POSTER_H * (isBridge ? 0.59 : 0.67), TREE_CARD_W - 24);
+        ctx.fillText(spec.title, x + TREE_CARD_W / 2, y + TREE_POSTER_H * (isTwoSided ? 0.59 : 0.67), TREE_CARD_W - 24);
 
         ctx.fillStyle = "#cbd5e1";
         ctx.font = "500 11.5px 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif";
-        if (isBridge) {
+        if (isTwoSided) {
             ctx.fillText(spec.subtitle, x + TREE_CARD_W / 2, y + TREE_POSTER_H * 0.76, TREE_CARD_W - 24);
             ctx.fillText(spec.rejoinSubtitle, x + TREE_CARD_W / 2, y + TREE_POSTER_H * 0.90, TREE_CARD_W - 24);
         } else {
@@ -1923,7 +2296,7 @@ function setupClipBinPickerWidget(node) {
         ctx.font = "600 11px 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif";
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
-        ctx.fillText(spec.hint, x + TREE_CARD_W / 2, y + TREE_POSTER_H + (TREE_CARD_H - TREE_POSTER_H) / 2);
+        ctx.fillText(spec.hint, x + TREE_CARD_W / 2, y + TREE_POSTER_H + (TREE_CARD_H - TREE_POSTER_H) / 2, TREE_CARD_W - 18);
         ctx.restore();
 
         // Outer crisp dashed frame
@@ -1932,6 +2305,35 @@ function setupClipBinPickerWidget(node) {
         ctx.strokeStyle = spec.accent;
         ctx.lineWidth = (pulseActive && pulseTargetId === GHOST_PULSE_ID) ? 2.8 : 2;
         ctx.stroke();
+
+        // Right-edge interactive Tail-Context connector port
+        const gPort = computeGhostTailPort(ghost);
+        if (gPort) {
+            const isPortHot = hoveredAction?.kind === "ghost_tail_port" || isDraggingTailWire || isPickingTailTarget;
+            const isArmed = spec.kind === "tail_connect";
+            const pr = isPortHot ? gPort.r + 2.5 : gPort.r;
+            ctx.save();
+            ctx.setLineDash([]);
+            if (isPortHot || isArmed) {
+                ctx.beginPath();
+                ctx.arc(gPort.cx, gPort.cy, pr + 5, 0, Math.PI * 2);
+                ctx.fillStyle = isArmed ? "rgba(45, 212, 191, 0.24)" : "rgba(56, 189, 248, 0.24)";
+                ctx.fill();
+            }
+            ctx.beginPath();
+            ctx.arc(gPort.cx, gPort.cy, pr, 0, Math.PI * 2);
+            ctx.fillStyle = isArmed ? "#0f766e" : (isPortHot ? "#0284c7" : "#152238");
+            ctx.fill();
+            ctx.strokeStyle = isArmed ? "#5eead4" : (isPortHot ? "#7dd3fc" : "#60a5fa");
+            ctx.lineWidth = isPortHot ? 2.2 : 1.7;
+            ctx.stroke();
+            ctx.fillStyle = "#f8fafc";
+            ctx.font = "700 13px system-ui, sans-serif";
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.fillText(isArmed ? "⇢" : "+", gPort.cx, gPort.cy + 0.5);
+            ctx.restore();
+        }
 
         if (pulseActive && pulseTargetId === GHOST_PULSE_ID) {
             const expand = pulseT * 12;
@@ -2022,10 +2424,12 @@ function setupClipBinPickerWidget(node) {
             const isHoverPreviewEdge = !edge.inPath && hoverBranchIds.has(edge.from.item.id) && hoverBranchIds.has(edge.toId);
 
             ctx.save();
-            ctx.beginPath();
-            ctx.moveTo(x1, y1);
-            ctx.bezierCurveTo(mx, y1, mx, y2, x2, y2);
-            if (edge.isMerge) {
+            drawSmartEdgePath(ctx, x1, y1, x2, y2);
+            if (edge.isTailLink) {
+                ctx.setLineDash([5, 4]);
+                ctx.strokeStyle = isHoverPreviewEdge ? "#5eead4" : "rgba(45, 212, 191, 0.55)";
+                ctx.lineWidth = isHoverPreviewEdge ? 2.4 : 1.8;
+            } else if (edge.isMerge) {
                 if (!edge.inPath) ctx.setLineDash([3, 4]);
                 ctx.strokeStyle = edge.inPath ? "#3b82f6" : "#475569";
                 ctx.lineWidth = edge.inPath ? 3 : 1.8;
@@ -2045,12 +2449,13 @@ function setupClipBinPickerWidget(node) {
             }
             ctx.lineCap = "round";
             ctx.stroke();
+            if (edge.isTailLink) {
+                drawEdgeArrowHead(ctx, x2, y2, isHoverPreviewEdge ? "#5eead4" : "rgba(45, 212, 191, 0.72)", 6.5);
+            }
 
             // Traveling luminous confirmation flash along the newly selected storyline!
             if (edge.inPath && pulseActive && pulseIntensity > 0.02) {
-                ctx.beginPath();
-                ctx.moveTo(x1, y1);
-                ctx.bezierCurveTo(mx, y1, mx, y2, x2, y2);
+                drawSmartEdgePath(ctx, x1, y1, x2, y2);
                 ctx.strokeStyle = `rgba(191, 219, 254, ${Math.min(1, pulseIntensity * 1.15).toFixed(3)})`;
                 ctx.lineWidth = 3 + pulseIntensity * 3.5;
                 ctx.stroke();
@@ -2304,7 +2709,7 @@ function setupClipBinPickerWidget(node) {
             if (versionRejoins.has(clip.clip_id)) {
                 const versionX = x + 94;
                 ctx.textAlign = "left";
-                ctx.fillText(t(clip.bridge_rejoin_clip_id ? "versionRetake" : "versionOriginal"),
+                ctx.fillText(t(clip.bridge_rejoin_clip_id ? (clip.bridge_original_clip_id ? "versionRetake" : "versionTailConnect") : "versionOriginal"),
                     versionX, metaY, durationRight - durationWidth - versionX - 10);
             }
             ctx.restore(); // end clip
@@ -2363,6 +2768,7 @@ function setupClipBinPickerWidget(node) {
         // 3.5 Pending shot and its context edges
         for (const ge of [treeScene.ghostEdge, treeScene.ghostRejoinEdge]) {
             if (!ge) continue;
+            const isRejoin = ge === treeScene.ghostRejoinEdge;
             const x1 = ge.from.x + TREE_CARD_W;
             const y1 = ge.from.y + TREE_CARD_H / 2;
             const x2 = ge.toX;
@@ -2370,18 +2776,19 @@ function setupClipBinPickerWidget(node) {
             const mx = (x1 + x2) / 2;
             ctx.save();
             ctx.setLineDash([7, 5]);
-            ctx.beginPath();
-            ctx.moveTo(x1, y1);
-            ctx.bezierCurveTo(mx, y1, mx, y2, x2, y2);
+            drawSmartEdgePath(ctx, x1, y1, x2, y2);
             ctx.strokeStyle = ge.accent;
-            ctx.lineWidth = 2.4;
+            ctx.lineWidth = isRejoin ? 2.6 : 2.4;
             ctx.lineCap = "round";
             ctx.stroke();
             ctx.fillStyle = ge.accent;
             ctx.beginPath();
             ctx.arc(x1, y1, 3.5, 0, Math.PI * 2);
-            ctx.arc(x2, y2, 3.5, 0, Math.PI * 2);
+            if (!isRejoin) ctx.arc(x2, y2, 3.5, 0, Math.PI * 2);
             ctx.fill();
+            if (isRejoin) {
+                drawEdgeArrowHead(ctx, x2, y2, ge.accent, 8);
+            }
             if (ge.isSceneCut || ge.cutSec != null) {
                 const badgeTxt = ge.isSceneCut ? t("treeEdgeSceneCutBadge") : `✂️ ${ge.cutSec.toFixed(1)}s`;
                 ctx.setLineDash([]);
@@ -2403,6 +2810,73 @@ function setupClipBinPickerWidget(node) {
         }
         if (treeScene.ghostNode) {
             drawGhostCanvasNode(ctx, treeScene.ghostNode, pulseActive, pulseT);
+        }
+
+        // 3.6 Live Tail-Context Drag / Pick Wire & Magnetic Snap Targets
+        if ((isDraggingTailWire || isPickingTailTarget) && treeScene.ghostNode) {
+            const gPort = computeGhostTailPort(treeScene.ghostNode);
+            if (gPort) {
+                for (const entry of treeScene.placed) {
+                    const isSnapped = tailWireSnapEntry === entry;
+                    const tx = entry.x;
+                    const ty = entry.y + TREE_CARD_H / 2;
+                    ctx.save();
+                    if (isSnapped) {
+                        roundRectPath(ctx, entry.x - 3, entry.y - 3, TREE_CARD_W + 6, TREE_CARD_H + 6, 15);
+                        ctx.strokeStyle = "#2dd4bf";
+                        ctx.lineWidth = 2.8;
+                        ctx.shadowColor = "rgba(45, 212, 191, 0.55)";
+                        ctx.shadowBlur = 14;
+                        ctx.stroke();
+                    }
+                    ctx.shadowBlur = 0;
+                    ctx.beginPath();
+                    ctx.arc(tx, ty, isSnapped ? 8.5 : 5.5, 0, Math.PI * 2);
+                    ctx.fillStyle = isSnapped ? "#14b8a6" : "rgba(15, 23, 42, 0.85)";
+                    ctx.fill();
+                    ctx.strokeStyle = isSnapped ? "#ccfbf1" : "rgba(45, 212, 191, 0.7)";
+                    ctx.lineWidth = isSnapped ? 2.4 : 1.6;
+                    ctx.stroke();
+                    if (isSnapped) {
+                        const clip = entry.item.clip;
+                        const isLoop = treeScene.ghostNode.spec?.parentClip?.clip_id === clip.clip_id;
+                        const snapTxt = t(isLoop ? "tailConnectLoopSnapBadge" : "tailConnectSnapBadge", {
+                            tag: clipName(clip) || clip.clip_id.slice(-6),
+                        });
+                        ctx.font = "700 11.5px 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif";
+                        const bw = ctx.measureText(snapTxt).width + 18;
+                        const bh = 24;
+                        const bx = entry.x + TREE_CARD_W / 2 - bw / 2;
+                        const by = entry.y - bh - 10;
+                        roundRectPath(ctx, bx, by, bw, bh, 999);
+                        ctx.fillStyle = "rgba(13, 52, 56, 0.96)";
+                        ctx.fill();
+                        ctx.strokeStyle = "#2dd4bf";
+                        ctx.lineWidth = 1.4;
+                        ctx.stroke();
+                        ctx.fillStyle = "#ccfbf1";
+                        ctx.textAlign = "center";
+                        ctx.textBaseline = "middle";
+                        ctx.fillText(snapTxt, bx + bw / 2, by + bh / 2 + 0.5);
+                    }
+                    ctx.restore();
+                }
+
+                const destX = tailWireSnapEntry ? tailWireSnapEntry.x : tailWireWorldX;
+                const destY = tailWireSnapEntry ? (tailWireSnapEntry.y + TREE_CARD_H / 2) : tailWireWorldY;
+                ctx.save();
+                ctx.setLineDash([8, 5]);
+                drawSmartEdgePath(ctx, gPort.cx, gPort.cy, destX, destY);
+                ctx.strokeStyle = tailWireSnapEntry ? "#2dd4bf" : "#38bdf8";
+                ctx.lineWidth = tailWireSnapEntry ? 3.2 : 2.5;
+                ctx.lineCap = "round";
+                ctx.shadowColor = tailWireSnapEntry ? "rgba(45, 212, 191, 0.5)" : "rgba(56, 189, 248, 0.4)";
+                ctx.shadowBlur = 10;
+                ctx.stroke();
+                ctx.shadowBlur = 0;
+                drawEdgeArrowHead(ctx, destX, destY, tailWireSnapEntry ? "#2dd4bf" : "#38bdf8", 8.5);
+                ctx.restore();
+            }
         }
 
         ctx.restore();
@@ -2962,13 +3436,35 @@ function setupClipBinPickerWidget(node) {
         }
         if (e.button !== 0 && e.button !== 1) return;
         stopCameraPhysics();
-        const { localX, localY } = eventToCanvasCoords(e);
+        const { localX, localY, worldX, worldY } = eventToCanvasCoords(e);
         if (isInsideMinimap(localX, localY)) {
             isDraggingMinimap = true;
             stopCanvasHoverVideo();
             jumpCameraFromMinimap(localX, localY);
             treeCanvas.style.cursor = "crosshair";
             return;
+        }
+        if (e.button === 0) {
+            const downHit = hitTestCanvas(worldX, worldY);
+            if (downHit?.kind === "ghost_tail_clear") {
+                clearTailConnect(false);
+                return;
+            }
+            if (downHit?.kind === "ghost_tail_port") {
+                stopCanvasHoverVideo();
+                isDraggingTailWire = true;
+                tailDragStartClientX = e.clientX;
+                tailDragStartClientY = e.clientY;
+                tailDragMoved = 0;
+                tailLastLocalX = localX;
+                tailLastLocalY = localY;
+                tailWireWorldX = worldX;
+                tailWireWorldY = worldY;
+                tailWireSnapEntry = null;
+                treeCanvas.style.cursor = "crosshair";
+                requestCanvasDraw();
+                return;
+            }
         }
         isPanningCanvas = true;
         pointerMovedDist = 0;
@@ -2987,6 +3483,24 @@ function setupClipBinPickerWidget(node) {
         if (isDraggingMinimap) {
             const { localX, localY } = eventToCanvasCoords(e);
             jumpCameraFromMinimap(localX, localY);
+            return;
+        }
+        if (isDraggingTailWire) {
+            const { localX, localY, worldX, worldY } = eventToCanvasCoords(e);
+            tailDragMoved = Math.hypot(e.clientX - tailDragStartClientX, e.clientY - tailDragStartClientY);
+            tailLastLocalX = localX;
+            tailLastLocalY = localY;
+            tailWireWorldX = worldX;
+            tailWireWorldY = worldY;
+            tailWireSnapEntry = findTailSnapEntry(worldX, worldY);
+            treeCanvas.style.cursor = tailWireSnapEntry ? "pointer" : "crosshair";
+            if (tailEdgePanRaf == null) {
+                const { w: cssW, h: cssH } = getCanvasCssSize();
+                if (localX < 52 || localX > cssW - 52 || localY < 52 || localY > cssH - 52) {
+                    tailEdgePanRaf = requestAnimationFrame(updateTailEdgePan);
+                }
+            }
+            requestCanvasDraw();
             return;
         }
         if (isPanningCanvas) {
@@ -3033,6 +3547,15 @@ function setupClipBinPickerWidget(node) {
             return;
         }
         const { localX, localY, worldX, worldY } = eventToCanvasCoords(e);
+        if (isPickingTailTarget) {
+            tailWireWorldX = worldX;
+            tailWireWorldY = worldY;
+            tailWireSnapEntry = isInsideMinimap(localX, localY) ? null : findTailSnapEntry(worldX, worldY);
+            treeCanvas.style.cursor = tailWireSnapEntry ? "pointer" : "crosshair";
+            treeCanvas.title = "";
+            requestCanvasDraw();
+            return;
+        }
         if (isInsideMinimap(localX, localY)) {
             const hadHover = hoveredCardId !== null || hoveredAction !== null;
             hoveredCardId = null;
@@ -3048,10 +3571,13 @@ function setupClipBinPickerWidget(node) {
         const prevKey = `${hoveredCardId}|${hoveredAction?.kind}`;
         hoveredCardId = nextCardId;
         hoveredAction = hit;
-        treeCanvas.style.cursor = hit ? "pointer" : "grab";
+        treeCanvas.style.cursor = hit?.kind === "ghost_tail_port" ? "crosshair" : (hit ? "pointer" : "grab");
         treeCanvas.title = hit?.kind === "rename"
-            ? `${clipName(hit.entry.item.clip) || t("shotFallback")}\n${t("renameClip")}` : "";
-        if (hit) {
+            ? `${clipName(hit.entry.item.clip) || t("shotFallback")}\n${t("renameClip")}`
+            : (hit?.kind === "ghost_tail_port"
+                ? t("tailConnectPortHint")
+                : (hit?.kind === "ghost_tail_clear" ? t("tailConnectClearTitle") : ""));
+        if (hit && hit.entry) {
             scheduleCanvasHoverVideo(hit.entry);
         } else {
             stopCanvasHoverVideo();
@@ -3072,8 +3598,17 @@ function setupClipBinPickerWidget(node) {
 
         const { localX, localY, worldX, worldY } = eventToCanvasCoords(e);
         if (isInsideMinimap(localX, localY)) return;
+        if (isPickingTailTarget) {
+            const targetEntry = findTailSnapEntry(worldX, worldY);
+            if (targetEntry) {
+                armTailConnect(targetEntry.item.clip);
+            } else {
+                setTailPickMode(false);
+            }
+            return;
+        }
         const hit = hitTestCanvas(worldX, worldY);
-        if (!hit) return;
+        if (!hit || !hit.entry) return;
 
         const clip = hit.entry.item.clip;
         if (e.button === 0 && hit.kind === "rename") {
@@ -3143,7 +3678,28 @@ function setupClipBinPickerWidget(node) {
         }
     };
 
+    const finishTailWireDrag = () => {
+        stopTailEdgePan();
+        isDraggingTailWire = false;
+        const snapped = tailWireSnapEntry;
+        tailWireSnapEntry = null;
+        if (tailDragMoved < 6) {
+            setTailPickMode(!isPickingTailTarget);
+            return;
+        }
+        if (snapped) {
+            armTailConnect(snapped.item.clip);
+            return;
+        }
+        treeCanvas.style.cursor = isPickingTailTarget ? "crosshair" : "grab";
+        requestCanvasDraw();
+    };
+
     const onWindowMouseUp = () => {
+        if (isDraggingTailWire) {
+            finishTailWireDrag();
+            return;
+        }
         if (isDraggingMinimap) {
             isDraggingMinimap = false;
             treeCanvas.style.cursor = "grab";
@@ -3151,13 +3707,17 @@ function setupClipBinPickerWidget(node) {
         }
         if (!isPanningCanvas) return;
         isPanningCanvas = false;
-        treeCanvas.style.cursor = "grab";
+        treeCanvas.style.cursor = isPickingTailTarget ? "crosshair" : "grab";
         startInertiaAndMagneticSnap();
     };
     window.addEventListener("mouseup", onWindowMouseUp);
 
     treeCanvas.addEventListener("mouseup", (e) => {
         e?.stopPropagation?.();
+        if (isDraggingTailWire) {
+            finishTailWireDrag();
+            return;
+        }
         if (isDraggingMinimap) {
             isDraggingMinimap = false;
             treeCanvas.style.cursor = "grab";
@@ -3171,6 +3731,14 @@ function setupClipBinPickerWidget(node) {
 
     // Keyboard navigation when canvas is focused: arrows navigate, Space opens details, F2 renames.
     treeCanvas.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && (isPickingTailTarget || isDraggingTailWire)) {
+            e.preventDefault?.();
+            e.stopPropagation?.();
+            isDraggingTailWire = false;
+            stopTailEdgePan();
+            setTailPickMode(false);
+            return;
+        }
         if (currentView !== "tree" || !treeScene.placed.length) return;
         const activeEntry = activeTreeEntry();
         if (!activeEntry) return;
@@ -3610,26 +4178,57 @@ function setupClipBinPickerWidget(node) {
     function computeNextGhostSpec(allClips, currentSelection) {
         const bridge = readBridgeSelection();
         if (bridge?.project === (projectWidget?.value || "Default_Project") && bridge.left_clip_id === currentSelection) {
-            const parentClip = lastLoadedClips.find(c => c.clip_id === bridge.left_clip_id);
-            const originalClip = lastLoadedClips.find(c => c.clip_id === bridge.original_clip_id);
-            const rejoinClip = lastLoadedClips.find(c => c.clip_id === bridge.rejoin_clip_id);
-            if (parentClip && originalClip && rejoinClip) {
-                return {
-                    kind: "bridge",
-                    parentClip,
-                    originalClip,
-                    rejoinClip,
-                    accent: "#60a5fa",
-                    bg: "rgba(18, 26, 45, 0.90)",
-                    pillBg: "#1d4ed8",
-                    pillText: "#dbeafe",
-                    icon: "⟳",
-                    badge: t("bridgeLabel"),
-                    title: t("bridgeTitle", { clip: clipName(originalClip) || originalClip.clip_id.slice(-8) }),
-                    subtitle: t("bridgeLeft", { tag: clipName(parentClip) || parentClip.clip_id.slice(-8) }),
-                    rejoinSubtitle: t("bridgeRight", { tag: clipName(rejoinClip) || rejoinClip.clip_id.slice(-8) }),
-                    hint: t("bridgeHint"),
-                };
+            if (bridge.mode === "tail_connect") {
+                const parentClip = lastLoadedClips.find(c => c.clip_id === bridge.left_clip_id);
+                const rejoinClip = lastLoadedClips.find(c => c.clip_id === bridge.rejoin_clip_id);
+                if (parentClip && rejoinClip) {
+                    const isLoop = parentClip.clip_id === rejoinClip.clip_id;
+                    const rawCut = Number(branchCutWidget?.value || 0);
+                    const fps = Number(parentClip.fps) > 0 ? Number(parentClip.fps) : 24;
+                    const cutSec = rawCut > 0 ? rawCut / fps : null;
+                    const pTag = clipName(parentClip) || parentClip.clip_id.slice(-8);
+                    const rTag = clipName(rejoinClip) || rejoinClip.clip_id.slice(-8);
+                    return {
+                        kind: "tail_connect",
+                        parentClip,
+                        rejoinClip,
+                        cutSec,
+                        accent: "#2dd4bf",
+                        bg: "rgba(11, 34, 42, 0.92)",
+                        pillBg: "#0f766e",
+                        pillText: "#ccfbf1",
+                        icon: isLoop ? "🔁" : "🔗",
+                        badge: t(isLoop ? "tailConnectLoopBadge" : "tailConnectBadge"),
+                        title: t(isLoop ? "tailConnectLoopTitle" : "tailConnectTitle"),
+                        subtitle: cutSec != null
+                            ? t("tailConnectLeftCut", { tag: pTag, sec: cutSec.toFixed(1) })
+                            : t("tailConnectLeft", { tag: pTag }),
+                        rejoinSubtitle: t("tailConnectRight", { tag: rTag }),
+                        hint: t("tailConnectHint"),
+                    };
+                }
+            } else {
+                const parentClip = lastLoadedClips.find(c => c.clip_id === bridge.left_clip_id);
+                const originalClip = lastLoadedClips.find(c => c.clip_id === bridge.original_clip_id);
+                const rejoinClip = lastLoadedClips.find(c => c.clip_id === bridge.rejoin_clip_id);
+                if (parentClip && originalClip && rejoinClip) {
+                    return {
+                        kind: "bridge",
+                        parentClip,
+                        originalClip,
+                        rejoinClip,
+                        accent: "#60a5fa",
+                        bg: "rgba(18, 26, 45, 0.90)",
+                        pillBg: "#1d4ed8",
+                        pillText: "#dbeafe",
+                        icon: "⟳",
+                        badge: t("bridgeLabel"),
+                        title: t("bridgeTitle", { clip: clipName(originalClip) || originalClip.clip_id.slice(-8) }),
+                        subtitle: t("bridgeLeft", { tag: clipName(parentClip) || parentClip.clip_id.slice(-8) }),
+                        rejoinSubtitle: t("bridgeRight", { tag: clipName(rejoinClip) || rejoinClip.clip_id.slice(-8) }),
+                        hint: t("bridgeHint"),
+                    };
+                }
             }
         }
         const list = allClips || [];
@@ -3647,6 +4246,29 @@ function setupClipBinPickerWidget(node) {
 
         if (isInitialSel && cutParent) {
             const pTag = clipName(cutParent) || cutParent.clip_id.slice(-6);
+            if (bridge?.project === (projectWidget?.value || "Default_Project") && bridge.mode === "tail_connect" && !bridge.left_clip_id) {
+                const rejoinClip = lastLoadedClips.find(c => c.clip_id === bridge.rejoin_clip_id);
+                if (rejoinClip) {
+                    const rTag = clipName(rejoinClip) || rejoinClip.clip_id.slice(-8);
+                    return {
+                        kind: "tail_connect",
+                        parentClip: cutParent,
+                        rejoinClip,
+                        isSceneCut: true,
+                        cutSec: null,
+                        accent: "#2dd4bf",
+                        bg: "rgba(11, 34, 42, 0.92)",
+                        pillBg: "#0f766e",
+                        pillText: "#ccfbf1",
+                        icon: "🔗",
+                        badge: t("tailConnectCutBadge"),
+                        title: t("tailConnectCutTitle"),
+                        subtitle: t("ghostSubCut", { tag: pTag }),
+                        rejoinSubtitle: t("tailConnectRight", { tag: rTag }),
+                        hint: t("tailConnectHint"),
+                    };
+                }
+            }
             return {
                 kind: "scene_cut",
                 parentClip: cutParent,
@@ -3664,6 +4286,29 @@ function setupClipBinPickerWidget(node) {
             };
         }
         if (isInitialSel || (list.length === 0 && !isStrict)) {
+            if (bridge?.project === (projectWidget?.value || "Default_Project") && bridge.mode === "tail_connect" && !bridge.left_clip_id) {
+                const rejoinClip = lastLoadedClips.find(c => c.clip_id === bridge.rejoin_clip_id);
+                if (rejoinClip) {
+                    const rTag = clipName(rejoinClip) || rejoinClip.clip_id.slice(-8);
+                    return {
+                        kind: "tail_connect",
+                        parentClip: null,
+                        rejoinClip,
+                        isSceneCut: false,
+                        cutSec: null,
+                        accent: "#2dd4bf",
+                        bg: "rgba(11, 34, 42, 0.92)",
+                        pillBg: "#0f766e",
+                        pillText: "#ccfbf1",
+                        icon: "✨",
+                        badge: t("tailConnectInitBadge"),
+                        title: t("tailConnectInitTitle"),
+                        subtitle: t("tailConnectInitSub"),
+                        rejoinSubtitle: t("tailConnectRight", { tag: rTag }),
+                        hint: t("tailConnectHint"),
+                    };
+                }
+            }
             return {
                 kind: "initial",
                 parentClip: null,
@@ -3749,7 +4394,6 @@ function setupClipBinPickerWidget(node) {
             parentEntry = placed.find(p => p.item.id === spec.parentClip.clip_id) || null;
         }
         const originalEntry = spec.originalClip && placed.find(p => p.item.id === spec.originalClip.clip_id);
-        const rejoinEntry = spec.rejoinClip && placed.find(p => p.item.id === spec.rejoinClip.clip_id);
         if (parentEntry) {
             col = originalEntry?.col ?? parentEntry.col + 1;
             const occupiedRows = new Set(placed.filter(p => p.col === col).map(p => p.row));
@@ -3773,6 +4417,7 @@ function setupClipBinPickerWidget(node) {
             }));
             row = 0;
         }
+        const rejoinEntry = spec.rejoinClip && placed.find(p => p.item.id === spec.rejoinClip.clip_id);
         const gx = TREE_PAD_X + col * (TREE_CARD_W + TREE_COL_GAP);
         const gy = TREE_PAD_Y + row * (TREE_CARD_H + TREE_ROW_GAP);
         const ghostNode = { x: gx, y: gy, col, row, spec };
@@ -3811,6 +4456,37 @@ function setupClipBinPickerWidget(node) {
                 ${spec.rejoinSubtitle ? `<div class="minimax-clip-lineage">${escapeHTML(spec.rejoinSubtitle)}</div>` : ""}
             </div>
         `;
+    }
+
+    function syncTailConnectCard(clips, currentSelection, activeBridge) {
+        if (!tailConnectCard) return;
+        const isRetake = Boolean(activeBridge && activeBridge.mode !== "tail_connect");
+        const spec = computeNextGhostSpec(clips, currentSelection);
+        const canTailConnect = !isRetake && ["continue", "branch", "initial", "scene_cut", "tail_connect"].includes(spec?.kind);
+        if (!canTailConnect || !clips?.length) {
+            tailConnectCard.style.display = "none";
+            if (isPickingTailTarget) setTailPickMode(false);
+            return;
+        }
+        tailConnectCard.style.display = "flex";
+        tailConnectPickBtn.style.display = currentView === "tree" ? "" : "none";
+        const armedRejoinId = activeBridge?.mode === "tail_connect" ? activeBridge.rejoin_clip_id : "";
+        tailConnectClearBtn.style.display = armedRejoinId ? "" : "none";
+        tailConnectSelect.innerHTML = "";
+        const noneOpt = document.createElement("option");
+        noneOpt.value = "";
+        noneOpt.textContent = t("tailConnectSidebarNone");
+        tailConnectSelect.appendChild(noneOpt);
+        const loopSourceId = (spec?.parentClip && !spec?.isSceneCut) ? spec.parentClip.clip_id : "";
+        for (const c of clips) {
+            const opt = document.createElement("option");
+            opt.value = c.clip_id;
+            const isLoop = Boolean(loopSourceId) && c.clip_id === loopSourceId;
+            const suffix = isLoop ? ` (${t("tailConnectLoopTag")})` : "";
+            opt.textContent = `${clipName(c) || t("shotFallback")}${suffix} · ${c.clip_id.slice(-6)}`;
+            tailConnectSelect.appendChild(opt);
+        }
+        tailConnectSelect.value = armedRejoinId || "";
     }
 
     function refreshGhostPreview() {
@@ -4666,8 +5342,9 @@ function setupClipBinPickerWidget(node) {
             if (exportReplacementWidget && selectionWidget) {
                 for (const shared of clips) {
                     const alternatives = shared.merge_parent_clip_ids?.filter(id => byId.has(id));
-                    if (!alternatives?.length || !byId.has(shared.parent_clip_id)) continue;
-                    for (const id of [shared.parent_clip_id, ...alternatives]) {
+                    if (!alternatives?.length) continue;
+                    const ids = byId.has(shared.parent_clip_id) ? [shared.parent_clip_id, ...alternatives] : [...alternatives];
+                    for (const id of ids) {
                         if (!versionRejoins.has(id)) versionRejoins.set(id, []);
                         versionRejoins.get(id).push(shared);
                     }
@@ -4685,7 +5362,47 @@ function setupClipBinPickerWidget(node) {
 
             let bridge = readBridgeSelection();
             if (bridge?.project !== currentProject) bridge = null;
-            if (bridge) {
+            if (bridge && bridge.mode === "tail_connect") {
+                const isTailOnlyBridge = !bridge.left_clip_id;
+                const isInitialSelNow = String(modeWidget?.value || "").startsWith("Force Initial") ||
+                    String(currentSelection || "").trim().toLowerCase() === "initial";
+                const leftClip = isTailOnlyBridge ? null : byId.get(bridge.left_clip_id);
+                const rejoinClip = byId.get(bridge.rejoin_clip_id);
+                const completed = seenClipIds.size > 0 && clips.find(c =>
+                    !seenClipIds.has(c.clip_id) &&
+                    !c.bridge_original_clip_id &&
+                    c.bridge_rejoin_clip_id === bridge.rejoin_clip_id &&
+                    (isTailOnlyBridge ? true : c.parent_clip_id === bridge.left_clip_id)
+                );
+                const sourceMismatch = isTailOnlyBridge
+                    ? !isInitialSelNow
+                    : (!leftClip || currentSelection !== bridge.left_clip_id);
+                if (completed || !rejoinClip || sourceMismatch) {
+                    bridgeWidget.value = "";
+                    if (completed) {
+                        if (isTailOnlyBridge && modeWidget && String(modeWidget.value).startsWith("Force Initial")) {
+                            modeWidget.value = MODE_OPTIONS[0].value;
+                            modeWidget.callback?.(modeWidget.value);
+                        }
+                        if (rejoinClip?.merge_parent_clip_ids?.includes(completed.clip_id)) {
+                            currentSelection = findRejoinEndpoint(byId, rejoinClip.clip_id, rejoinClip.clip_id);
+                            selectionWidget.value = currentSelection;
+                            updateSelectionDisplay(currentSelection);
+                            if (exportReplacementWidget) {
+                                const choices = readMergeChoices(byId, currentProject);
+                                choices.set(rejoinClip.clip_id, completed.clip_id);
+                                exportReplacementWidget.value = serializeMergeChoices(currentProject, choices);
+                            }
+                        } else {
+                            currentSelection = completed.clip_id;
+                            selectionWidget.value = currentSelection;
+                            updateSelectionDisplay(currentSelection);
+                        }
+                        showCanvasToast(t("tailConnectSaved"));
+                    }
+                    bridge = null;
+                }
+            } else if (bridge) {
                 const original = clips.find(c => c.clip_id === bridge.original_clip_id);
                 const next = bridgeSuccessors.get(bridge.original_clip_id)?.find(c => c.clip_id === bridge.rejoin_clip_id);
                 const completed = seenClipIds.size > 0 && clips.find(c =>
@@ -4714,7 +5431,8 @@ function setupClipBinPickerWidget(node) {
             bridgeChoice.style.display = "none";
             bridgePrepare.style.display = "none";
             bridgePrepare.onclick = null;
-            bridgeCard.style.display = bridge ? "" : "none";
+            bridgeCard.style.display = (bridge && bridge.mode !== "tail_connect") ? "" : "none";
+            syncTailConnectCard(clips, currentSelection, bridge);
 
             // Auto-resume Auto Continue right after generating a armed Scene-Cut clip
             const armedCutParent = String(sceneCutAfterWidget?.value || "").trim();
@@ -5004,7 +5722,7 @@ function setupClipBinPickerWidget(node) {
             shotName.className = "minimax-clip-shot-name";
             shotName.innerText = clipName(clip) || t("shotFallback");
             if (versionRejoins.has(clip.clip_id)) {
-                shotName.innerText += ` · ${t(clip.bridge_rejoin_clip_id ? "versionRetake" : "versionOriginal")}`;
+                shotName.innerText += ` · ${t(clip.bridge_rejoin_clip_id ? (clip.bridge_original_clip_id ? "versionRetake" : "versionTailConnect") : "versionOriginal")}`;
             }
             titleButton.title = `${shotName.innerText}\n${t("renameClip")}`;
             const pencil = document.createElement("span");
@@ -5297,15 +6015,27 @@ function setupClipBinPickerWidget(node) {
         });
 
         const placedById = new Map(placed.map(entry => [entry.item.id, entry]));
+        const mergeEdgeKeys = new Set();
         for (const to of placed) {
             for (const parentId of to.item.clip.merge_parent_clip_ids || []) {
                 const from = placedById.get(parentId);
                 if (!from) continue;
+                mergeEdgeKeys.add(`${parentId}->${to.item.id}`);
                 edges.push({
                     from, toId: to.item.id, toX: to.x, toY: to.y, isMerge: true,
                     inPath: selectedParents.get(to.item.id) === parentId && exportRangeIds.has(parentId) && exportRangeIds.has(to.item.id),
                 });
             }
+        }
+        for (const from of placed) {
+            const rejoinId = from.item.clip.bridge_rejoin_clip_id;
+            if (!rejoinId || from.item.clip.bridge_original_clip_id) continue;
+            if (mergeEdgeKeys.has(`${from.item.id}->${rejoinId}`)) continue;
+            const to = placedById.get(rejoinId);
+            if (!to) continue;
+            edges.push({
+                from, toId: to.item.id, toX: to.x, toY: to.y, isTailLink: true, inPath: false,
+            });
         }
 
         const exportOrderMap = new Map();
@@ -5451,6 +6181,7 @@ function setupClipBinPickerWidget(node) {
         disposed = true;
         closeClipNameEditor();
         stopCameraPhysics();
+        stopTailEdgePan();
         clearHoverPreview();
         window.removeEventListener("mouseup", onWindowMouseUp);
         resizeObserver?.disconnect?.();

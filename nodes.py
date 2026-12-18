@@ -45,7 +45,14 @@ try:
     )
     from .pipeline.long_video_director import LongVideoSession
     from .pipeline.disk_stream import MiniMaxDiskVideoStreamNode
-    from .pipeline.native_masked_av import apply_native_masked_av, apply_native_masked_bridge, latent_boundaries
+    from .pipeline.native_masked_av import (
+        AUDIO_HZ,
+        FPS,
+        apply_native_masked_av,
+        apply_native_masked_bridge,
+        latent_boundaries,
+        masked_av_tail_slice,
+    )
     from .pipeline.anchor_sink import (
         ANCHOR_SINK_MODES,
         DEEP_SINK_GAP_FRAMES,
@@ -66,6 +73,7 @@ try:
     from .pipeline.latent_stitcher import (
         stitch_latent_chain,
         load_bridge_context,
+        load_tail_connect_context,
         load_clip_bin_lineage_latents,
         decode_clip_bin_lineage_range,
         decode_single_clip_with_context,
@@ -127,7 +135,14 @@ except (ImportError, ValueError):
     )
     from pipeline.long_video_director import LongVideoSession
     from pipeline.disk_stream import MiniMaxDiskVideoStreamNode
-    from pipeline.native_masked_av import apply_native_masked_av, apply_native_masked_bridge, latent_boundaries
+    from pipeline.native_masked_av import (
+        AUDIO_HZ,
+        FPS,
+        apply_native_masked_av,
+        apply_native_masked_bridge,
+        latent_boundaries,
+        masked_av_tail_slice,
+    )
     from pipeline.anchor_sink import (
         ANCHOR_SINK_MODES,
         DEEP_SINK_GAP_FRAMES,
@@ -148,6 +163,7 @@ except (ImportError, ValueError):
     from pipeline.latent_stitcher import (
         stitch_latent_chain,
         load_bridge_context,
+        load_tail_connect_context,
         load_clip_bin_lineage_latents,
         decode_clip_bin_lineage_range,
         decode_single_clip_with_context,
@@ -511,11 +527,10 @@ class MiniMaxPrefixCacheApplierNode:
         cfg = cache_config or KVCacheConfig()
         sess = LongVideoSession(cfg)
         ctx_target = context_latent
-        if ctx_target is not None and continuation_model is not None:
-            model = continuation_model
-
         # Unpack video and audio from latents (supports ComfyUI NestedTensor from H3ContinuousLoadLatent)
         v_ctx, a_ctx_from_latent = _unpack_latent(ctx_target)
+        if v_ctx is not None and continuation_model is not None:
+            model = continuation_model
         a_ctx = a_ctx_from_latent
         anchor = None
         if identity_latent is not None:
@@ -564,27 +579,87 @@ class MiniMaxPrefixCacheApplierNode:
                 raise ValueError("Two-sided regeneration requires Native Masked AV mode.")
             _require_native_masked_av_support()
             target_v, target_a = _unpack_latent(target_latent)
-            left_v, left_a = bridge["left_video"], bridge["left_audio"]
-            lead_steps, lead_ticks = left_v.shape[2], left_a.shape[-1]
+            if bridge.get("mode") == "tail_connect":
+                if target_v is None or target_a is None:
+                    raise ValueError("Tail-context continuation requires a target latent with both video and audio streams.")
+                right_phase = int(bridge["right_phase"])
+                if not bridge.get("left_clip_id"):
+                    left_v, left_a = None, None
+                    lead_steps, lead_ticks, prefix_frames = 0, 0, 0
+                    desired_keep = int(target_v.shape[2])
+                    keep_steps = desired_keep - ((desired_keep - right_phase) % 5)
+                    if keep_steps <= 0:
+                        keep_steps = right_phase or 5
+                    keep_frames = latent_boundaries(keep_steps)[-1]
+                    keep_ticks = round(keep_frames * AUDIO_HZ / FPS)
+                    body_steps, body_ticks = keep_steps, keep_ticks
+                    left_end_steps, left_end_frames = 0, 0
+                else:
+                    if v_ctx is None or a_ctx_from_latent is None:
+                        raise ValueError("Tail-context continuation requires a source latent with both video and audio streams.")
+                    lstart = int(ctx_target.get("minimax_video_start_step", 0))
+                    l_audio_start = int(ctx_target.get("minimax_audio_start_tick", 0))
+                    plan = masked_av_tail_slice(v_ctx.shape[2], cfg.rolling_frames, target_v.shape[2], source_start_step=lstart)
+                    left_v = v_ctx[:, :, plan["start_t"]:plan["end_t"]].clone()
+                    lead_steps = int(plan["context_steps"])
+                    prefix_frames = int(plan["actual_context_frames"])
+                    origin_frame = latent_boundaries(lstart)[-1]
+                    a1 = min(
+                        a_ctx_from_latent.shape[-1],
+                        round((origin_frame + plan["source_end_frame"]) * AUDIO_HZ / FPS) - l_audio_start,
+                    )
+                    req_lead_ticks = round(prefix_frames * AUDIO_HZ / FPS)
+                    a0 = max(0, a1 - req_lead_ticks)
+                    if a1 <= a0:
+                        raise ValueError("Tail-context continuation left audio context is empty.")
+                    left_a = a_ctx_from_latent[..., a0:a1].clone()
+                    lead_ticks = int(left_a.shape[-1])
+                    desired_keep = int(target_v.shape[2])
+                    keep_steps = desired_keep - ((desired_keep - right_phase) % 5)
+                    if keep_steps <= lead_steps:
+                        keep_steps = lead_steps + ((right_phase - lead_steps) % 5 or 5)
+                    keep_frames = latent_boundaries(keep_steps)[-1]
+                    keep_ticks = round(keep_frames * AUDIO_HZ / FPS)
+                    body_steps = keep_steps - lead_steps
+                    body_ticks = keep_ticks - lead_ticks
+                    if body_steps <= 0 or body_ticks <= 0:
+                        raise ValueError("Tail-context continuation requires a target longer than the prefix context.")
+                    left_end_steps = int(plan["end_t"])
+                    left_end_frames = int(plan["source_end_frame"])
+                resolved_bridge = dict(
+                    bridge,
+                    keep_steps=keep_steps,
+                    keep_ticks=keep_ticks,
+                    keep_frames=keep_frames,
+                    prefix_frames=prefix_frames,
+                    left_end_steps=left_end_steps,
+                    left_end_frames=left_end_frames,
+                )
+            else:
+                left_v, left_a = bridge["left_video"], bridge["left_audio"]
+                lead_steps, lead_ticks = left_v.shape[2], left_a.shape[-1]
+                body_steps = bridge["keep_steps"] - lead_steps
+                body_ticks = bridge["keep_ticks"] - lead_ticks
+                resolved_bridge = bridge
             out_v, out_a, vm, am = apply_native_masked_bridge(
-                target_v, target_a, left_v, left_a, bridge["right_video"], bridge["right_audio"],
-                bridge["keep_steps"] - lead_steps, bridge["keep_ticks"] - lead_ticks,
+                target_v, target_a, left_v, left_a, resolved_bridge["right_video"], resolved_bridge["right_audio"],
+                body_steps, body_ticks,
             )
             # Guides outside the generated interval would compete with the frozen context.
-            out_cond = _keep_window_keyframes(conditioning, bridge["prefix_frames"], bridge["keep_frames"])
+            out_cond = _keep_window_keyframes(conditioning, resolved_bridge["prefix_frames"], resolved_bridge["keep_frames"])
             masked = pack_av_latent(out_v, out_a, target_latent)
             masked["noise_mask"] = _pack_nested_streams(vm, am)
-            masked["minimax_prefix_frames"] = bridge["prefix_frames"]
+            masked["minimax_prefix_frames"] = resolved_bridge["prefix_frames"]
             masked["minimax_global_origin_frame"] = (
                 int(ctx_target.get("minimax_global_origin_frame", 0))
-                + bridge["left_end_frames"] - bridge["prefix_frames"]
+                + resolved_bridge["left_end_frames"] - resolved_bridge["prefix_frames"]
             )
             for key in (SINK_ANCHORS_KEY, ROOT_SPECTRAL_BASELINE_KEY):
                 if key in ctx_target:
                     masked[key] = ctx_target[key]
-            masked["minimax_bridge"] = {key: value for key, value in bridge.items() if not torch.is_tensor(value)}
+            masked["minimax_bridge"] = {key: value for key, value in resolved_bridge.items() if not torch.is_tensor(value)}
             sess.last_rolling_steps = lead_steps
-            sess.last_rolling_frames = bridge["prefix_frames"]
+            sess.last_rolling_frames = resolved_bridge["prefix_frames"]
             sess.is_current_clip_trimmed = False
             return model, out_cond, sess, masked
 
@@ -1368,15 +1443,19 @@ class MiniMaxClipBinSaverNode:
         if isinstance(clip_context, dict) and clip_context.get("bridge_requested") and not bridge:
             raise ValueError("Pass the two-sided masked latent through the sampler to Clip Bin Saver.")
         if bridge:
-            if ((parent_clip_id and parent_clip_id != bridge["left_clip_id"])
+            has_left_bridge = bool(bridge.get("left_clip_id"))
+            if ((has_left_bridge and parent_clip_id and parent_clip_id != bridge["left_clip_id"])
                     or (clip_context and ctx_proj and project_name != bridge["project"])):
                 raise ValueError("The saver project and parent must match the two-sided regeneration source.")
             if (audio_lat is None or video.shape[2] <= bridge["keep_steps"]
                     or audio_lat.shape[-1] <= bridge["keep_ticks"]):
                 raise ValueError("The sampled latent is missing the protected right-side context.")
             project_name = bridge["project"]
-            parent_clip_id = bridge["left_clip_id"]
-            parent_end_steps, parent_end_frames = bridge["left_end_steps"], bridge["left_end_frames"]
+            if has_left_bridge:
+                parent_clip_id = bridge["left_clip_id"]
+                parent_end_steps, parent_end_frames = bridge["left_end_steps"], bridge["left_end_frames"]
+            else:
+                parent_end_steps, parent_end_frames = None, None
             video = video[:, :, :bridge["keep_steps"]].contiguous()
             audio_lat = audio_lat[..., :bridge["keep_ticks"]].contiguous()
 
@@ -1644,8 +1723,19 @@ class MiniMaxClipBinPickerNode:
         p_name = (project_name or "Default_Project").strip()
         custom_p = (custom_clip_path or "").strip().strip('"').strip("'")
 
-        if bridge_selection and (custom_p or branch_cut_frames or scene_cut_after_id or mode.startswith("Force Initial")):
-            raise ValueError("Two-sided regeneration needs the original predecessor selected with no custom cut.")
+        bridge_req_preview = None
+        if bridge_selection:
+            import json as _json_check
+            try:
+                bridge_req_preview = _json_check.loads(bridge_selection)
+            except Exception:
+                bridge_req_preview = {}
+            is_tail_connect = isinstance(bridge_req_preview, dict) and bridge_req_preview.get("mode") == "tail_connect"
+            if is_tail_connect:
+                if custom_p:
+                    raise ValueError("Tail-context generation cannot be combined with a custom clip path.")
+            elif custom_p or branch_cut_frames or scene_cut_after_id or mode.startswith("Force Initial"):
+                raise ValueError("Two-sided regeneration needs the original predecessor selected with no custom cut.")
         # Only honor custom_clip_path when it is an actual Clip Bin clip folder inside the media library.
         # Any other existing directory (e.g. a stale path to a LoRA folder) used to be mistaken for a clip
         # and failed later with "Asset directory not found".
@@ -1687,8 +1777,18 @@ class MiniMaxClipBinPickerNode:
             )
 
             if is_initial_mode:
+                initial_bridge_latent = None
+                initial_bridge_requested = False
                 if bridge_selection:
-                    raise ValueError("Two-sided regeneration needs an archived predecessor.")
+                    import json as _json
+                    request = _json.loads(bridge_selection)
+                    if request.get("mode") != "tail_connect":
+                        raise ValueError("Two-sided regeneration needs an archived predecessor.")
+                    if request.get("project") != p_name or request.get("left_clip_id"):
+                        raise ValueError("Tail-context opening mode source changed. Re-select the tail target clip.")
+                    bridge = load_tail_connect_context(p_name, None, request["rejoin_clip_id"], "")
+                    initial_bridge_latent = {"minimax_bridge_context": bridge}
+                    initial_bridge_requested = True
                 cut_req = (scene_cut_after_id or "").strip()
                 resolved_cut_parent = ""
                 if cut_req and clips:
@@ -1722,9 +1822,11 @@ class MiniMaxClipBinPickerNode:
                         "prev_latent": None,
                         "lineage": cut_lineage,
                     }
+                    if initial_bridge_requested:
+                        initial_ctx["bridge_requested"] = True
                     return {
                         "ui": {"images": []},
-                        "result": (None, placeholder_tensor, placeholder_tensor, "", "[INITIAL_GENERATION]", cut_lineage, initial_ctx),
+                        "result": (initial_bridge_latent, placeholder_tensor, placeholder_tensor, "", "[INITIAL_GENERATION]", cut_lineage, initial_ctx),
                     }
                 logger.info("[Clip Bin Picker] Operating in Initial Generation mode for project '%s' (Zero prior context).", p_name)
                 card = create_placeholder_card("✨ Initial Clip Mode", f"Project: {p_name} | Ready for First Clip (No Context)")
@@ -1735,9 +1837,11 @@ class MiniMaxClipBinPickerNode:
                     "prev_latent": None,
                     "lineage": "",
                 }
+                if initial_bridge_requested:
+                    initial_ctx["bridge_requested"] = True
                 return {
                     "ui": {"images": []},
-                    "result": (None, placeholder_tensor, placeholder_tensor, "", "[INITIAL_GENERATION]", "", initial_ctx)
+                    "result": (initial_bridge_latent, placeholder_tensor, placeholder_tensor, "", "[INITIAL_GENERATION]", "", initial_ctx)
                 }
 
             if not clips:
@@ -1904,11 +2008,23 @@ class MiniMaxClipBinPickerNode:
         }
         if bridge_selection:
             request = _json.loads(bridge_selection)
-            if request["project"] != p_name or request["left_clip_id"] != target_clip_id:
-                raise ValueError("Two-sided regeneration source changed. Reopen the original clip to set it again.")
-            bridge = load_bridge_context(
-                p_name, out_latent, request["original_clip_id"], request["rejoin_clip_id"], target_clip_id,
-            )
+            if request.get("mode") == "tail_connect":
+                if request["project"] != p_name or request["left_clip_id"] != target_clip_id:
+                    raise ValueError("Tail-context continuation source changed. Re-select the tail target clip.")
+                bridge = load_tail_connect_context(
+                    p_name,
+                    out_latent,
+                    request["rejoin_clip_id"],
+                    target_clip_id,
+                    left_end_steps=parent_end_steps,
+                    left_end_frames=parent_end_frames,
+                )
+            else:
+                if request["project"] != p_name or request["left_clip_id"] != target_clip_id:
+                    raise ValueError("Two-sided regeneration source changed. Reopen the original clip to set it again.")
+                bridge = load_bridge_context(
+                    p_name, out_latent, request["original_clip_id"], request["rejoin_clip_id"], target_clip_id,
+                )
             out_latent["minimax_bridge_context"] = bridge
             clip_context["bridge_requested"] = True
         if parent_end_steps is not None:
