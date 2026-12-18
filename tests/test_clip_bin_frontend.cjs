@@ -4,6 +4,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
+const TREE_POSTER_HEIGHT = 118;
+const TREE_TITLE_HEIGHT = 28;
+const TREE_CARD_WIDTH = 224;
+const TREE_CARD_HEIGHT = 172;
 const elements = [];
 const htmlWrites = [];
 class Element {
@@ -12,7 +16,12 @@ class Element {
         this.children = [];
         this.style = {};
         this._dataset = {};
-        this.classList = { add() {}, remove() {} };
+        const added = new Set();
+        this.classList = {
+            add: name => added.add(name),
+            remove: name => added.delete(name),
+            contains: name => added.has(name) || this.className?.split(/\s+/).includes(name),
+        };
         elements.push(this);
     }
     get dataset() { return this._dataset; }
@@ -26,10 +35,21 @@ class Element {
         for (const fn of (this._listeners?.[type] || [])) fn(evt);
     }
     setAttribute(name, value) { this[name] = value; }
+    contains(element) { return element === this || this.children.some(child => child.contains(element)); }
     querySelector() { return new Element('placeholder'); }
     querySelectorAll() { return []; }
-    remove() {}
-    pause() {}
+    remove() {
+        const siblings = this.parentNode?.children;
+        const index = siblings?.indexOf(this);
+        if (index >= 0) siblings.splice(index, 1);
+        this.parentNode = null;
+    }
+    play() {
+        this.paused = false;
+        this.dispatch('playing');
+        return Promise.resolve();
+    }
+    pause() { this.paused = true; }
 }
 
 (async () => {
@@ -40,7 +60,8 @@ class Element {
     const clip2 = { clip_id: hostile, shot_tag: hostile, prompt: hostile, parent_clip_id: 'shot1_id',
         created_at: hostile, frames: hostile, duration_seconds: hostile, fps: hostile,
         rating: 3, has_video: true, video_url: '/view?filename=video.mp4' };
-    let clips = [clip1, clip2];
+    let clips = [{ ...clip1, has_video: false, video_url: '' }, clip2];
+    let renameRequest;
     const timers = [];
     const listeners = new Map();
     let currentLocale = 'zh';
@@ -52,7 +73,15 @@ class Element {
             registerExtension() {},
             extensionManager: { setting: { get: (k) => (k === 'Comfy.Locale' ? currentLocale : null) } },
         },
-        api: { fetchApi: async () => ({ ok: true, json: async () => ({ clips }) }),
+        api: { fetchApi: async (url, opts) => {
+            if (url === '/minimax/clip_bin/rename') {
+                renameRequest = JSON.parse(opts.body);
+                const display_name = renameRequest.display_name.trim();
+                clips = clips.map(c => c.clip_id === renameRequest.clip_id ? { ...c, display_name } : c);
+                return { ok: true, json: async () => ({ success: true, display_name }) };
+            }
+            return { ok: true, json: async () => ({ clips }) };
+        },
             addEventListener: (key, fn) => listeners.set(key, fn),
             removeEventListener: key => listeners.delete(key) },
         setTimeout: fn => { timers.push(fn); return timers.length; }, clearTimeout() {},
@@ -62,6 +91,10 @@ class Element {
         .replace(/^import .*;\r?\n/gm, '')
         .replaceAll('import.meta.url', '"https://localhost/extensions/clip_bin_picker.js"');
     vm.runInContext(source, context);
+    const longTitle = 'S03_SH02 小巷深处的那扇门 · 第二版';
+    const textMetrics = { measureText: text => ({ width: Array.from(text).length * 8 }) };
+    assert.match(context.fitClipTitle(textMetrics, longTitle, 128), /^S03.*….*第二版$/,
+        'the compressed title preserves both the storyboard number and revision');
 
     async function drainTimers() {
         await new Promise(resolve => setImmediate(resolve));
@@ -94,10 +127,70 @@ class Element {
     const starAllBtn = elements.find(e => e.className?.includes('minimax-filter-chip') && e.dataset?.ratingKey === 'all');
     starAllBtn.onclick({ stopPropagation() {} });
     await drainTimers();
-    const play = elements.find(e => e.className === 'minimax-clip-play-overlay');
-    assert.ok(play, 'gallery renders the video card');
-    play.onclick({ stopPropagation() {} });
-    assert.ok(elements.find(e => e.className === 'minimax-modal-meta'), 'modal renders');
+    const cornerPlay = elements.find(e => e.className === 'minimax-clip-play-overlay');
+    assert.ok(cornerPlay, 'gallery renders the corner video control');
+    const videoCard = cornerPlay.parentNode.parentNode;
+    videoCard.dispatch('mouseenter');
+    await drainTimers();
+    assert.ok(videoCard.classList.contains('is-previewing'), 'gallery dims controls only when playback starts');
+    videoCard.dispatch('mouseleave');
+    await drainTimers();
+    assert.ok(!videoCard.classList.contains('is-previewing'), 'gallery returns controls to normal after playback');
+    const details = elements.find(e => e.className?.includes('minimax-clip-detail-btn'));
+    assert.ok(details, 'gallery details are available without a video preview');
+    const videoDetails = videoCard.children.flatMap(child => child.children).flatMap(row => row.children)
+        .find(button => button.className === 'minimax-clip-detail-btn');
+    assert.ok(videoDetails, 'a video card also offers direct details');
+    const stage = elements.find(e => e.className === 'minimax-canvas-stage');
+    stage.clientWidth = 780;
+    stage.clientHeight = 560;
+    stage.getBoundingClientRect = () => ({ left: 0, top: 0, width: 780, height: 560 });
+    const editGalleryTitle = (name) => {
+        const title = elements.findLast(e => e.className === 'minimax-clip-title-button' && e.children[0].innerText === name);
+        title.getBoundingClientRect = () => ({ left: 80, top: 80, width: 186 });
+        title.onclick({ stopPropagation() {} });
+        return stage.children.find(e => e.className === 'minimax-clip-name-editor');
+    };
+    const form = editGalleryTitle('Shot 1');
+    const nameInput = form.children.find(e => e.tag === 'input');
+    assert.equal(form.style.width, '186px', 'the gallery editor fits its title row');
+    assert.equal(nameInput.value, 'Shot 1', 'clicking the name edits the legacy shot tag in place');
+    assert.ok(!elements.some(e => e.className === 'minimax-modal-meta'), 'renaming does not open details');
+    const newName = `S03_SH02 ${hostile}`;
+    nameInput.value = ` ${newName} `;
+    await form.onsubmit({ preventDefault() {} });
+    await drainTimers();
+    assert.deepEqual(renameRequest, { project: hostile, clip_id: 'shot1_id', display_name: ` ${newName} ` });
+    assert.equal(node.widgets.find(w => w.name === 'clip_selection').value, hostile, 'renaming preserves the selected clip');
+    const gallerySearch = elements.find(e => e.className?.includes('minimax-rail-search'));
+    for (const query of ['s03_sh02', 'shot 1']) {
+        const before = elements.length;
+        gallerySearch.value = query;
+        gallerySearch.dispatch('input');
+        await drainTimers();
+        assert.ok(elements.slice(before).some(e => e.className === 'minimax-clip-shot-name' && e.innerText === newName),
+            'gallery shows the new name and can find the clip under either name');
+    }
+    const canceled = editGalleryTitle(newName);
+    canceled.children[0].value = 'Canceled name';
+    canceled.dispatch('keydown', { key: 'Escape', stopPropagation() {}, preventDefault() {} });
+    assert.equal(canceled.parentNode, null, 'Escape closes the editor');
+    assert.equal(renameRequest.display_name, ` ${newName} `, 'Escape does not submit the draft');
+    const resetForm = editGalleryTitle(newName);
+    resetForm.children[0].value = '';
+    const beforeReset = elements.length;
+    await resetForm.onsubmit({ preventDefault() {} });
+    await drainTimers();
+    assert.ok(elements.slice(beforeReset).some(e => e.className === 'minimax-clip-shot-name' && e.innerText === 'Shot 1'),
+        'clearing the custom name restores the original title');
+
+    const beforeDetails = htmlWrites.length;
+    videoDetails.onclick({ stopPropagation() {} });
+    assert.ok(elements.find(e => e.className === 'minimax-modal-video'), 'Details opens the video and information together');
+    const renderedDetails = htmlWrites.slice(beforeDetails).find(value => value.includes('prompt-content'));
+    assert.ok(renderedDetails, 'one Details click renders the prompt');
+    assert.ok(renderedDetails.indexOf('prompt-content') < renderedDetails.indexOf('minimax-modal-clip-id'),
+        'the prompt appears before technical metadata');
     for (const value of htmlWrites) {
         assert.ok(!value.includes('<img'), 'metadata must never become an HTML image element');
         assert.ok(!value.includes(hostile), 'metadata must be escaped in every HTML sink');
@@ -112,6 +205,7 @@ class Element {
     node.onRemoved();
     await drainTimers();
     assert.equal(listeners.size, 0, 'deleted nodes release API subscriptions');
+    clips = [clip1, clip2];
 
     // Test 2: Tree View with MiniMaxClipBinTreePicker
     const beforeCount = elements.length;
@@ -126,11 +220,25 @@ class Element {
     assert.ok(treeEls.some(e => e.className === 'minimax-tree-canvas'), 'tree renders on dedicated 2D canvas');
     assert.ok(treeNode._minimaxTreeScene && treeNode._minimaxTreeScene.placed.length === 2, 'canvas scene places both clips');
     const firstCard = treeNode._minimaxTreeScene.placed[0];
+    for (const x of [firstCard.x + 2, firstCard.x + TREE_CARD_WIDTH - 2]) {
+        const titleHit = treeNode._minimaxHitTestTree(x, firstCard.y + TREE_POSTER_HEIGHT + TREE_TITLE_HEIGHT / 2);
+        assert.equal(titleHit?.kind, 'rename', 'the full title row under the preview offers direct rename');
+    }
+    const topOfPoster = treeNode._minimaxHitTestTree(firstCard.x + 20, firstCard.y + 20);
+    assert.equal(topOfPoster?.kind, 'card', 'the preview no longer contains the rename target');
     const cardHit = treeNode._minimaxHitTestTree(firstCard.x + 50, firstCard.y + 40);
     assert.equal(cardHit?.kind, 'card', 'canvas hitTest detects card body');
-    const starHit = treeNode._minimaxHitTestTree(firstCard.x + 15, firstCard.y + 135);
+    const starHit = treeNode._minimaxHitTestTree(firstCard.x + 15, firstCard.y + TREE_CARD_HEIGHT - 18);
     assert.equal(starHit?.kind, 'star', 'canvas hitTest detects star rating');
     assert.equal(starHit?.star, 1, 'canvas hitTest identifies star index');
+    const treeCanvas = treeEls.find(e => e.className === 'minimax-tree-canvas');
+    treeCanvas.dispatch('keydown', { key: 'F2' });
+    const treeEditor = elements.findLast(e => e.className === 'minimax-clip-name-editor');
+    assert.equal(treeEditor.children[0].value, hostile, 'F2 starts editing the selected tree clip');
+    treeEditor.children[0].value = 'Tree take';
+    await treeEditor.onsubmit({ preventDefault() {} });
+    assert.ok(treeNode._minimaxTreeScene.placed.some(entry => entry.item.clip.display_name === 'Tree take'));
+    assert.equal(treeNode.widgets.find(w => w.name === 'clip_selection').value, hostile, 'tree rename preserves the source clip');
     const initSegBtn = treeEls.find(e => e.className?.includes('minimax-seg-btn') && e.dataset?.modeKey === 'initial');
     const autoSegBtn = treeEls.find(e => e.className?.includes('minimax-seg-btn') && e.dataset?.modeKey === 'auto');
     const exportBtn = treeEls.find(e => e.className === 'minimax-export-only-btn');
@@ -225,7 +333,8 @@ class Element {
     const bridgeEls = () => elements.slice(beforeBridgeCount);
     const bridgeButtons = bridgeEls().filter(e => e.className?.includes('minimax-clip-bridge-btn'));
     assert.equal(bridgeButtons.length, 3, 'only clips with two valid context clips offer a retake');
-    const bridgeButton = bridgeButtons.find(e => e.parentNode.children.some(child => child.innerText === 'Shot 2'));
+    const bridgeButton = bridgeButtons.find(e => e.parentNode.children.some(child =>
+        child.className === 'minimax-clip-title-button' && child.children[0].innerText === 'Shot 2'));
     assert.ok(bridgeButton, 'the original middle clip offers regeneration on its card');
     const promptCount = queuedSnapshots.length;
     bridgeButton.onclick({ stopPropagation() {} });
@@ -243,11 +352,21 @@ class Element {
     const bridgeCanvas = bridgeEls().find(e => e.className === 'minimax-tree-canvas');
     const drawnText = new Map();
     const curves = [];
+    const raisedScales = [];
+    const liftFrames = [];
     let camera, zoom, dash, start;
+    let keyboardFocused = false;
+    bridgeCanvas.matches = selector => selector === ':focus-visible' && keyboardFocused;
     bridgeCanvas.getContext = () => new Proxy({
-        clearRect() { drawnText.clear(); curves.length = 0; },
+        clearRect() {
+            drawnText.clear();
+            curves.length = 0;
+            if (raisedScales.length) liftFrames.push([...raisedScales]);
+            raisedScales.length = 0;
+        },
         translate(x, y) { camera = { x, y }; },
         scale(x) { zoom = x; },
+        transform(x) { raisedScales.push(x); },
         setLineDash(value) { dash = value; },
         moveTo(x, y) { start = [x, y]; },
         bezierCurveTo(...args) { curves.push({ start, end: args.slice(-2), dash: Array.from(dash || []) }); },
@@ -272,9 +391,9 @@ class Element {
         assert.equal(scene.ghostRejoinEdge.from, scene.ghostNode);
         assert.equal(scene.ghostRejoinEdge.toId, shared.clip_id);
         assert.ok(curves.some(c => c.dash.join(',') === '7,5' && c.start[0] === scene.ghostEdge.from.x + 224 &&
-            c.end[0] === scene.ghostNode.x && c.end[1] === scene.ghostNode.y + 81), 'draws a dashed line into the pending card');
+            c.end[0] === scene.ghostNode.x && c.end[1] === scene.ghostNode.y + TREE_CARD_HEIGHT / 2), 'draws a dashed line into the pending card');
         assert.ok(curves.some(c => c.dash.join(',') === '7,5' && c.start[0] === scene.ghostNode.x + 224 &&
-            c.end[0] === next.x && c.end[1] === next.y + 81), 'draws a dashed line back to Shot 3');
+            c.end[0] === next.x && c.end[1] === next.y + TREE_CARD_HEIGHT / 2), 'draws a dashed line back to Shot 3');
         for (const text of ['重生成 Shot 2', '锁定 Shot 1 片尾', '锁定 Shot 3 片头', '调整提示词后排队']) {
             assert.ok(drawnText.has(text), `pending card shows ${text}`);
         }
@@ -293,10 +412,54 @@ class Element {
     assert.equal(bridgePicker._minimaxTreeScene.ghostRejoinEdge, null, 'ordinary continuation keeps only its input edge');
     bridgeEls().find(e => e.innerText === '⛶ 全览').onclick();
     await drainTimers();
+    keyboardFocused = true;
+    bridgeCanvas.dispatch('focus');
+    await drainTimers();
+    assert.ok(raisedScales.some(scale => scale > 1), 'the selected tree card enlarges on keyboard focus');
+    keyboardFocused = false;
+    bridgeCanvas.dispatch('blur');
+    await drainTimers();
+    assert.equal(raisedScales.length, 0, 'the tree card returns to its normal size on blur');
     const originalCard = () => bridgePicker._minimaxTreeScene.placed.find(p => p.item.id === middle.clip_id);
+    const originalTitle = drawnText.get('Shot 2');
+    assert.ok(originalTitle, 'the tree draws the clip title');
+    assert.ok(!drawnText.has('✎'), 'the compact footer hides the pencil at rest');
+    let frameTime = 0;
+    context.requestAnimationFrame = (fn) => {
+        timers.push(() => fn(frameTime += 16));
+        return timers.length;
+    };
+    liftFrames.length = 0;
+    pointer('mousemove', originalTitle);
+    await drainTimers();
+    assert.ok(drawnText.has('✎'), 'the pencil appears when hovering the title');
+    assert.ok(raisedScales.some(scale => scale > 1), 'pointer hover enlarges the tree card');
+    assert.ok(liftFrames.flat().some(scale => scale > 1 && scale < 1.03), 'hover lift eases over several frames');
+    liftFrames.length = 0;
+    pointer('mousemove', drawnText.get('Shot 3'));
+    await drainTimers();
+    assert.ok(liftFrames.some(scales => scales.length === 2), 'the outgoing card settles while the next one lifts');
+    pointer('mousemove', originalTitle);
+    await drainTimers();
+    assert.equal(bridgePicker._minimaxHitTestTree(originalCard().x - 4, originalCard().y + 50)?.entry.item.id,
+        middle.clip_id, 'the enlarged card is clickable along its visible outer edge');
+    delete context.requestAnimationFrame;
+    const overviewZoom = zoom;
+    clickTree(originalTitle);
+    await drainTimers();
+    const clickedNameEditor = bridgeEls().findLast(e => e.className === 'minimax-clip-name-editor');
+    assert.equal(clickedNameEditor.children[0].value, 'Shot 2', 'clicking the drawn title edits that clip');
+    const posterBottom = camera.y + (originalCard().y + TREE_POSTER_HEIGHT) * zoom;
+    assert.ok(parseFloat(clickedNameEditor.style.top) >= posterBottom - 0.01, 'the editor starts below the preview');
+    assert.ok(parseFloat(clickedNameEditor.style.width) >= 160, 'the editor remains usable in overview');
+    assert.ok(parseFloat(clickedNameEditor.style.width) <= TREE_CARD_WIDTH * zoom, 'the editor fits the card width');
+    assert.equal(clipSelection.value, endpoint.clip_id, 'the direct edit leaves the active source selected');
+    clickedNameEditor.dispatch('keydown', { key: 'Escape', stopPropagation() {}, preventDefault() {} });
+    await drainTimers();
+    assert.equal(zoom, overviewZoom, 'canceling the edit restores the browsing zoom');
     function toggleOriginalCollapse() {
         const { x, y } = originalCard();
-        clickTree({ x: x + 224 + 6, y: y + 81 });
+        clickTree({ x: x + 224 + 6, y: y + TREE_CARD_HEIGHT / 2 });
     }
     toggleOriginalCollapse();
     await drainTimers();
@@ -464,7 +627,14 @@ class Element {
     };
     const beforeBranchCount = elements.length;
     const branchApiContext = {
-        fetchApi: async () => ({ ok: true, json: async () => ({ clips: [branchClip2, branchClip1] }) }),
+        fetchApi: async (url, opts) => {
+            if (url === '/minimax/clip_bin/rename') {
+                const { clip_id, display_name } = JSON.parse(opts.body);
+                assert.equal(clip_id, branchClip2.clip_id);
+                return { ok: true, json: async () => ({ success: true, display_name }) };
+            }
+            return { ok: true, json: async () => ({ clips: [branchClip2, branchClip1] }) };
+        },
         addEventListener: (key, fn) => listeners.set(key, fn),
         removeEventListener: key => listeners.delete(key),
     };
@@ -519,8 +689,35 @@ class Element {
     const modalVideo = modalEls.find(e => e.className === 'minimax-modal-video');
     const branchHereBtn = modalEls.find(e => e.className === 'minimax-modal-branch-btn');
     assert.ok(modalVideo && branchHereBtn, 'modal renders Continue from Here button');
+    const modal = modalEls.find(e => e.className === 'minimax-video-modal');
+    const metadata = modalEls.find(e => e.className === 'minimax-modal-meta');
+    const modalBody = modalEls.find(e => e.className === 'minimax-modal-body');
+    assert.equal(modalBody.children[0], modalVideo.parentNode, 'the preview is in the left column');
+    assert.equal(modalBody.children[1], metadata, 'details are in the right column from the first frame');
+    assert.ok(!metadata.hidden, 'the prompt and metadata are visible immediately');
+    assert.ok(!modalEls.some(e => e.className === 'minimax-modal-details-btn'), 'the preview does not require another Details click');
+    const continuationOrder = modalEls.find(e => e.id === 'minimax-modal-order-select');
+    const continuationHint = modalEls.find(e => e.id === 'minimax-modal-order-hint');
+    assert.equal(continuationOrder.disabled, true, 'a seamless continuation shows its order as read-only');
+    assert.deepEqual(continuationOrder.children.map(option => option.value), ['bclip_root']);
+    assert.match(continuationOrder.children[0].textContent, /无缝续写自「Shot 1」/);
+    assert.match(continuationHint.textContent, /生成时的前置镜头/);
+    await modalVideo.play();
+    assert.ok(modal.classList.contains('is-playing'), 'the modal tracks preview playback');
     modalVideo.currentTime = 2.83;
     modalVideo.dispatch('timeupdate');
+    modal.clientWidth = 1000;
+    modal.clientHeight = 600;
+    modal.getBoundingClientRect = () => ({ left: 30, top: 20, width: 1000, height: 600 });
+    const modalTitle = modalEls.find(e => e.className === 'minimax-modal-title');
+    modalTitle.getBoundingClientRect = () => ({ left: 40, top: 30, width: 180 });
+    modalTitle.onclick();
+    const modalEditor = modal.children.find(e => e.className === 'minimax-clip-name-editor');
+    modalEditor.children[0].value = 'Cut child preview';
+    await modalEditor.onsubmit({ preventDefault() {} });
+    assert.equal(modalTitle.children[0].textContent, 'Cut child preview', 'preview title updates after rename');
+    assert.equal(modalVideo.currentTime, 2.83, 'renaming keeps the preview playhead');
+    assert.equal(modalVideo.paused, false, 'renaming keeps playback running');
     assert.ok(branchHereBtn.innerText.includes('2.8s'), 'modal branch button shows snapped seconds');
     branchHereBtn.onclick();
     await drainTimers();
@@ -714,8 +911,14 @@ class Element {
         if (url.startsWith('/minimax/clip_bin/list')) {
             return { ok: true, json: async () => ({ clips: sceneClipsPayload }) };
         }
-        if (url === '/minimax/clip_bin/reparent') {
-            return { ok: true, json: async () => ({ ok: true }) };
+        if (url === '/minimax/clip_bin/reparent' || url === '/minimax/clip_bin/reparent/reset') {
+            const payload = JSON.parse(init.body);
+            const clip = sceneClipsPayload.find(c => c.clip_id === payload.clip_id);
+            const original = clip.original_order || { parent_clip_id: clip.parent_clip_id, link_type: clip.link_type };
+            const order = url.endsWith('/reset') ? { ...original, original_order: null }
+                : { parent_clip_id: payload.parent_clip_id, link_type: payload.link_type, original_order: original };
+            sceneClipsPayload = sceneClipsPayload.map(c => c === clip ? { ...clip, ...order } : c);
+            return { ok: true, json: async () => ({ success: true, order }) };
         }
         return origFetchApi(url, init);
     };
@@ -768,7 +971,8 @@ class Element {
     sceneClipsPayload = [
         sceneClipsPayload[0],
         { clip_id: 's2', shot_tag: 'Scene 2', prompt: 'scene2', parent_clip_id: 's1', link_type: 'scene_cut',
-          created_at: '2026-09-08 12:01:00', frames: 124, duration_seconds: 5.16, fps: 24, rating: 5, has_video: false },
+          created_at: '2026-09-08 12:01:00', frames: 124, duration_seconds: 5.16, fps: 24, rating: 5,
+          minimax_prefix_frames: 22, has_video: false },
     ];
     listeners.get('executed')?.({ detail: { node: '101', output: { clip_id: ['s2'] } } });
     await drainTimers();
@@ -777,6 +981,48 @@ class Element {
     assert.ok(sceneNode._minimaxTreeScene.edges.some(e => e.isSceneCut && e.from?.item?.id === 's1' && e.toId === 's2'), 'tree records dashed scene_cut edge between s1 and s2');
     assert.equal(sceneNode._minimaxTreeScene.ghostNode.spec.kind, 'continue', 'ghost updates to continue from new child s2');
     assert.equal(sceneNode._minimaxTreeScene.ghostEdge?.from?.item?.id, 's2', 'ghost edge moves cleanly to s2');
+
+    sceneClipsPayload.push({ clip_id: 's7', shot_tag: 'Scene 7', parent_clip_id: '', link_type: 'continue' });
+    await sceneNode._minimaxReloadClips();
+    const sceneCanvas = sceneEls.find(e => e.className === 'minimax-tree-canvas');
+    function openOrderEditor() {
+        const before = elements.length;
+        sceneCanvas.dispatch('keydown', { key: ' ' });
+        const modalEls = elements.slice(before);
+        const sidebar = modalEls.find(e => e.className === 'minimax-modal-meta');
+        const order = modalEls.find(e => e.className === 'minimax-modal-order');
+        assert.deepEqual(sidebar.children.map(e => e.className), ['minimax-modal-order', 'minimax-modal-meta-content'],
+            'timeline controls are above and outside the scrolling details');
+        return {
+            select: order.children.find(e => e.tag === 'select'),
+            reset: modalEls.find(e => e.className === 'minimax-modal-order-reset'),
+            parentRow: modalEls.find(e => e.children.some(child => child.className === 'value parent-link')),
+            close: modalEls.find(e => e.className === 'minimax-modal-close-btn'),
+        };
+    }
+    const editor = openOrderEditor();
+    assert.equal(editor.select.value, 's1');
+    assert.equal(editor.select.disabled, false, 'an already-linked scene cut remains editable');
+    assert.equal(editor.reset.disabled, true, 'reset is disabled before changing the order');
+    editor.select.value = 's7';
+    await editor.select.onchange();
+    assert.equal(editor.select.value, 's7');
+    editor.select.value = '';
+    await editor.select.onchange();
+    assert.equal(editor.select.value, '');
+    assert.equal(editor.select.disabled, false, 'detaching a scene cut does not lock its order');
+    assert.equal(editor.reset.disabled, false);
+    editor.close.onclick();
+    await drainTimers();
+    const reopened = openOrderEditor();
+    assert.equal(reopened.select.value, '');
+    await reopened.reset.onclick();
+    assert.ok(apiRequests.some(r => r.url === '/minimax/clip_bin/reparent/reset'), 'reset uses the stored original order');
+    assert.equal(reopened.select.value, 's1', 'reset restores the preceding clip from before editing');
+    assert.equal(reopened.parentRow.children[1].textContent, 's1', 'the details panel reflects the restored link');
+    assert.equal(reopened.reset.disabled, true);
+    await drainTimers();
+    assert.ok(sceneNode._minimaxTreeScene.edges.some(e => e.from?.item?.id === 's1' && e.toId === 's2'));
     sceneNode.onRemoved();
     await drainTimers();
     context.api.fetchApi = origFetchApi;
@@ -826,7 +1072,7 @@ class Element {
     const insets = tallNode._minimaxGetCanvasSafeInsets(1.0);
     assert.equal(insets.bottom, 116, 'tall tree with minimap reserves 116px bottom safe inset');
     const snapRange = tallNode._minimaxGetCanvasSnapRange(1.0);
-    const maxCardY = Math.max(...tallNode._minimaxTreeScene.placed.map(p => p.y + 162));
+    const maxCardY = Math.max(...tallNode._minimaxTreeScene.placed.map(p => p.y + TREE_CARD_HEIGHT));
     const bottomMostCardScreenY = snapRange.minY + maxCardY;
     assert.ok(bottomMostCardScreenY <= 560 - 96 - 16, `bottom-most card (${bottomMostCardScreenY}) must scroll cleanly above minimap (top=464)`);
     tallNode.onRemoved();
@@ -898,5 +1144,5 @@ class Element {
     assert.ok(/\.minimax-project-pills\s*\{[^}]*flex-wrap:\s*wrap/s.test(pickerCssSrc), 'project pills wrap inside the popover');
     assert.ok(elements.some(e => e.className === 'minimax-project-add-btn'), 'add-project button uses the styled class');
 
-    console.log('PASS: gallery/modal/tree metadata escaping, node subscription cleanup, export-only isolation, saver context sync, project pill layout, and zh/en locale switching');
+    console.log('PASS: inline rename, metadata escaping, node subscription cleanup, export-only isolation, saver context sync, and zh/en locale switching');
 })().catch(error => { console.error(error); process.exitCode = 1; });

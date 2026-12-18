@@ -873,7 +873,16 @@ def delete_clip_asset(project_name: str, clip_id: str) -> bool:
     return False
 
 
-@project_locked
+def can_edit_clip_order(clip: Dict[str, Any]) -> bool:
+    if not clip.get("parent_clip_id") or clip.get("link_type") == "scene_cut":
+        return True
+    try:
+        prefix_frames = float(clip.get("minimax_prefix_frames") or 0)
+    except (ValueError, TypeError):
+        return True
+    return not prefix_frames > 0
+
+
 def reparent_clip_asset(
     project_name: str,
     clip_id: str,
@@ -881,13 +890,23 @@ def reparent_clip_asset(
     link_type: str = "scene_cut",
 ) -> bool:
     """Safely attach or detach a clip as a scene-cut follower of another clip without cycles."""
+    return update_clip_order(project_name, clip_id, new_parent_clip_id, link_type) is not None
+
+
+@project_locked
+def update_clip_order(
+    project_name: str,
+    clip_id: str,
+    new_parent_clip_id: Optional[str],
+    link_type: str = "scene_cut",
+    *,
+    reset: bool = False,
+) -> Optional[Dict[str, Any]]:
+    """Update storyboard order or restore the link and cut point saved before editing."""
     p_name = (project_name or "Default_Project").strip()
     c_id = (clip_id or "").strip()
-    new_p = (new_parent_clip_id or "").strip() or None
     if not c_id:
         raise ValueError("Missing clip_id")
-    if new_p == c_id:
-        raise ValueError("A clip cannot follow itself")
 
     clip_dir = get_clip_dir(p_name, c_id)
     idx = load_project_index(p_name)
@@ -895,8 +914,33 @@ def reparent_clip_asset(
     by_id = {c.get("clip_id"): c for c in clips if c.get("clip_id")}
     target_entry = by_id.get(c_id)
     if target_entry is None:
-        return False
+        return None
 
+    current = {
+        "parent_clip_id": target_entry.get("parent_clip_id") or None,
+        "link_type": target_entry.get("link_type") or "continue",
+        "parent_end_steps": target_entry.get("parent_end_steps"),
+        "parent_end_frames": target_entry.get("parent_end_frames"),
+    }
+    saved_order = target_entry.get("original_order")
+    original = {key: saved_order[key] for key in current} if saved_order is not None else None
+    order_editable = can_edit_clip_order(target_entry)
+    if reset:
+        if original is None:
+            return {**current, "original_order": None, "order_editable": order_editable}
+        desired = original
+    else:
+        new_parent = (new_parent_clip_id or "").strip() or None
+        norm_link = "scene_cut" if new_parent and str(link_type or "").strip() == "scene_cut" else "continue"
+        desired = {**current, "parent_clip_id": new_parent, "link_type": norm_link}
+        if norm_link == "scene_cut" or new_parent is None:
+            desired.update(parent_end_steps=None, parent_end_frames=None)
+        if desired != current and not order_editable:
+            raise ValueError("This continuation uses its original preceding clip as generation context")
+
+    new_p = desired["parent_clip_id"]
+    if new_p == c_id:
+        raise ValueError("A clip cannot follow itself")
     if new_p is not None:
         if new_p not in by_id:
             raise ValueError(f"Target parent clip '{new_p}' does not exist in project '{p_name}'")
@@ -909,27 +953,28 @@ def reparent_clip_asset(
             seen.add(cur)
             cur = by_id[cur].get("parent_clip_id")
 
-    norm_link = "scene_cut" if (new_p and str(link_type or "").strip() == "scene_cut") else "continue"
-    target_entry["parent_clip_id"] = new_p
-    target_entry["link_type"] = norm_link
-    if norm_link == "scene_cut" or new_p is None:
-        target_entry["parent_end_steps"] = None
-        target_entry["parent_end_frames"] = None
+    if desired == current and not reset:
+        return {**current, "original_order": original, "order_editable": order_editable}
+
+    baseline = original if original is not None else current
+    updated = {**desired, "original_order": None if desired == baseline else baseline}
+    target_entry.update(updated)
 
     meta_path = os.path.join(clip_dir, "meta.json")
+    old_meta = None
     if os.path.isfile(meta_path):
         with open(meta_path, "r", encoding="utf-8") as f:
-            meta = json.load(f)
-        meta["parent_clip_id"] = new_p
-        meta["link_type"] = norm_link
-        if norm_link == "scene_cut" or new_p is None:
-            meta["parent_end_steps"] = None
-            meta["parent_end_frames"] = None
-        atomic_write_json(meta_path, meta)
+            old_meta = json.load(f)
+        atomic_write_json(meta_path, {**old_meta, **updated})
 
     idx["last_updated"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    save_project_index(p_name, idx)
-    return True
+    try:
+        save_project_index(p_name, idx)
+    except OSError:
+        if old_meta is not None:
+            atomic_write_json(meta_path, old_meta)
+        raise
+    return {**updated, "order_editable": can_edit_clip_order(target_entry)}
 
 
 def get_merge_parents(by_id: Dict[str, Any]) -> Dict[str, List[str]]:

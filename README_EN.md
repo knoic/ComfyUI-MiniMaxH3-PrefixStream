@@ -7,7 +7,7 @@
 Low-intrusion **Native Masked AV** continuation with a **2D Canvas Storyboard Tree** and **combined multi-window continuous AV VAE decoding** — solving long-form continuation degradation at the root.
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.3.0-blue.svg)]()
+[![Version](https://img.shields.io/badge/version-2.3.1-blue.svg)]()
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-green.svg)]()
 [![Model](https://img.shields.io/badge/model-MiniMax--H3-orange.svg)]()
 
@@ -38,6 +38,11 @@ https://github.com/user-attachments/assets/6366a7d1-8607-4f9c-bf29-95c7ac4cd92b
 ---
 
 ## 📦 Latest Updates
+
+### v2.3.1 · Clip names and timeline order
+
+- Click a clip name in the card deck or storyboard tree to rename it in place. Search accepts both names, and existing workflows can still find clips by their original tags.
+- Clip details show video on the left and the prompt and clip information on the right. Timeline order stays at the top of the right panel, with a reset action that restores the original scene-cut order. Seamless continuation clips show their original predecessor.
 
 ### v2.3.0 · Configurable Media Library Directory
 

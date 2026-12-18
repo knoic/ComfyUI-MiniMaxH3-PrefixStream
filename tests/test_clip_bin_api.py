@@ -129,6 +129,27 @@ class TestClipBinAPI(unittest.TestCase):
         # Should execute cleanly without raising exception even when server is absent
         register_clip_bin_routes()
 
+    def test_order_locks_generated_continuation_but_allows_linked_scene_cut(self):
+        common = dict(video_tensor=torch.zeros(1, 16, 7, 8, 8), audio_tensor=None, images=None,
+                      project_name=self.project_name, save_video=False)
+        root, *_ = save_clip_asset(**common, shot_tag="Root")
+        with_prefix = dict(continuation_state={"minimax_prefix_frames": 22})
+        continuation, *_ = save_clip_asset(**common, **with_prefix, shot_tag="Continuation", parent_clip_id=root.clip_id)
+        scene_cut, *_ = save_clip_asset(**common, **with_prefix, shot_tag="Scene cut", parent_clip_id=root.clip_id,
+                                        link_type="scene_cut")
+        standalone, *_ = save_clip_asset(**common, **with_prefix, shot_tag="Standalone")
+
+        clips = {c["clip_id"]: c for c in get_project_clips_api(self.project_name)["clips"]}
+        self.assertFalse(clips[continuation.clip_id]["order_editable"])
+        self.assertTrue(clips[scene_cut.clip_id]["order_editable"])
+        self.assertTrue(clips[standalone.clip_id]["order_editable"])
+        with self.assertRaisesRegex(ValueError, "generation context"):
+            reparent_clip_api(self.project_name, continuation.clip_id, scene_cut.clip_id)
+        self.assertTrue(reparent_clip_api(self.project_name, scene_cut.clip_id, standalone.clip_id))
+        clips = {c["clip_id"]: c for c in get_project_clips_api(self.project_name)["clips"]}
+        self.assertEqual(clips[continuation.clip_id]["parent_clip_id"], root.clip_id)
+        self.assertEqual(clips[scene_cut.clip_id]["parent_clip_id"], standalone.clip_id)
+
     def test_reparent_clip_api_attach_cycle_guard_and_detach(self):
         video = torch.randn(1, 16, 7, 32, 32)
         audio = torch.randn(1, 8, 2, 16)

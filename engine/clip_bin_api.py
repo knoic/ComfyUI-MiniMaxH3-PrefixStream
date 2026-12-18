@@ -25,7 +25,9 @@ from .clip_bin_manager import (
     save_project_index,
     rebuild_project_index,
     delete_clip_asset,
+    can_edit_clip_order,
     reparent_clip_asset,
+    update_clip_order,
     get_merge_parents,
     VIDEO_EXTENSIONS,
     resolve_source_video_path,
@@ -191,6 +193,7 @@ def _get_single_project_clips_locked(project_name: str) -> Dict[str, Any]:
         video_url = _clip_asset_url(p_name, clip_id, video_file) if has_video else ""
 
         enriched = dict(c)
+        enriched["order_editable"] = can_edit_clip_order(c)
         enriched["merge_parent_clip_ids"] = merge_parents.get(clip_id, [])
         enriched["thumbnail_file"] = preview_file
         enriched["subfolder"] = subfolder
@@ -258,6 +261,39 @@ def update_clip_rating_api(project_name: str, clip_id: str, new_rating: int) -> 
         save_project_index(p_name, idx)
 
     return updated
+
+
+@project_locked
+def rename_clip_api(project_name: str, clip_id: str, display_name: str) -> Optional[str]:
+    """Save a display name while preserving the clip's identity and original shot tag."""
+    if not isinstance(display_name, str):
+        raise ValueError("display_name must be a string")
+    name = display_name.strip()
+    if len(name) > 120 or any(char in name for char in "\r\n\0"):
+        raise ValueError("Clip names must be a single line of at most 120 characters")
+
+    p_name = (project_name or "Default_Project").strip()
+    clip_dir = get_clip_dir(p_name, clip_id)
+    idx = load_project_index(p_name)
+    entry = next((c for c in idx.get("clips", []) if c.get("clip_id") == clip_id), None)
+    if entry is None:
+        return None
+
+    meta_path = os.path.join(clip_dir, "meta.json")
+    old_meta = None
+    if os.path.isfile(meta_path):
+        with open(meta_path, "r", encoding="utf-8") as f:
+            old_meta = json.load(f)
+        atomic_write_json(meta_path, {**old_meta, "display_name": name})
+
+    entry["display_name"] = name
+    try:
+        save_project_index(p_name, idx)
+    except OSError:
+        if old_meta is not None:
+            atomic_write_json(meta_path, old_meta)
+        raise
+    return name
 
 
 
@@ -369,6 +405,23 @@ def register_clip_bin_routes() -> None:
             logger.exception("[Clip Bin API] Request failed")
             return web.json_response({"success": False, "error": "Storage operation failed; see server log"}, status=500)
 
+    @routes.post("/minimax/clip_bin/rename")
+    async def handle_rename_clip(request):
+        try:
+            body = await request.json()
+            if not isinstance(body, dict):
+                raise ValueError("Expected a JSON object")
+            project = body.get("project", "Default_Project")
+            name = await asyncio.to_thread(rename_clip_api, project, body.get("clip_id"), body.get("display_name"))
+            if name is None:
+                return web.json_response({"success": False, "error": "Clip not found"}, status=404)
+            return web.json_response({"success": True, "display_name": name})
+        except (ValueError, TypeError) as e:
+            return web.json_response({"success": False, "error": str(e)}, status=400)
+        except Exception:
+            logger.exception("[Clip Bin API] Request failed")
+            return web.json_response({"success": False, "error": "Storage operation failed; see server log"}, status=500)
+
     @routes.post("/minimax/clip_bin/delete")
     async def handle_delete_clip(request):
         try:
@@ -386,6 +439,7 @@ def register_clip_bin_routes() -> None:
             return web.json_response({"success": False, "error": "Storage operation failed; see server log"}, status=500)
 
     @routes.post("/minimax/clip_bin/reparent")
+    @routes.post("/minimax/clip_bin/reparent/reset")
     async def handle_reparent_clip(request):
         try:
             body = await request.json()
@@ -395,8 +449,9 @@ def register_clip_bin_routes() -> None:
             link_type = body.get("link_type", "scene_cut")
             if not clip_id:
                 return web.json_response({"success": False, "error": "Missing clip_id"}, status=400)
-            success = await asyncio.to_thread(reparent_clip_api, project, clip_id, parent_clip_id, link_type)
-            return web.json_response({"success": success})
+            reset = request.path.endswith("/reparent/reset")
+            order = await asyncio.to_thread(update_clip_order, project, clip_id, parent_clip_id, link_type, reset=reset)
+            return web.json_response({"success": order is not None, "order": order})
         except (ValueError, TypeError) as e:
             return web.json_response({"success": False, "error": str(e)}, status=400)
         except Exception as e:

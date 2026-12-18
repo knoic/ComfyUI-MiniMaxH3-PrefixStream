@@ -7,7 +7,7 @@
 用原生分流遮罩（Native Masked AV）低侵入接力生成，配合 **2D Canvas 故事板树谱** 与 **多窗口组合 Latent 连续解码**，从根源上解决分段续写的画质与音质劣化问题。
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.3.0-blue.svg)]()
+[![Version](https://img.shields.io/badge/version-2.3.1-blue.svg)]()
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-green.svg)]()
 [![Model](https://img.shields.io/badge/model-MiniMax--H3-orange.svg)]()
 
@@ -38,6 +38,11 @@ https://github.com/user-attachments/assets/6366a7d1-8607-4f9c-bf29-95c7ac4cd92b
 ---
 
 ## 📦 最新更新
+
+### v2.3.1 · 片段命名与剪辑串联
+
+- 在卡片流或关系树中点击片段名称即可改名。搜索支持新名称和原标签，旧工作流仍可沿用原标签定位片段。
+- 详情窗采用左侧视频、右侧信息的布局，提示词可直接查看和复制。「剪辑串联」固定在右栏顶部，切镜顺序支持重置到首次手动调整前的位置。无缝续写片段会显示生成时的前置镜头。
 
 ### v2.3.0 · 可配置媒体库目录
 

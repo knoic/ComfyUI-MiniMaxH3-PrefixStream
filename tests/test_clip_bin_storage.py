@@ -24,7 +24,7 @@ from engine.clip_bin_manager import (
     list_projects,
     save_clip_asset,
 )
-from engine.clip_bin_api import get_project_clips_api, register_clip_bin_routes
+from engine.clip_bin_api import get_project_clips_api, register_clip_bin_routes, rename_clip_api, rescan_project_api
 from engine.video_path_security import validate_video_path
 from engine import timeline_session_manager as timeline
 import nodes
@@ -211,6 +211,109 @@ class ClipBinStorageTests(unittest.TestCase):
         )
         self.assertTrue(delete_clip_asset("Project", meta.clip_id))
         self.assertFalse(Path(clip_dir).exists())
+
+    def test_reset_clip_order_restores_original_link_after_rescan(self):
+        project = "Storyboard"
+        video = torch.zeros(1, 16, 7, 8, 8)
+        common = dict(video_tensor=video, audio_tensor=None, images=None, project_name=project, save_video=False)
+        shot4, *_ = save_clip_asset(**common, shot_tag="Shot 4")
+        shot7, *_ = save_clip_asset(**common, shot_tag="Shot 7")
+        moved, *_ = save_clip_asset(
+            **common, shot_tag="Moved clip", parent_clip_id=shot4.clip_id, parent_end_steps=3, parent_end_frames=9,
+        )
+        original_order = {
+            "parent_clip_id": shot4.clip_id, "link_type": "continue", "parent_end_steps": 3, "parent_end_frames": 9,
+        }
+
+        async def check_http():
+            routes = web.RouteTableDef()
+            server = types.SimpleNamespace(PromptServer=types.SimpleNamespace(instance=types.SimpleNamespace(routes=routes)))
+            with patch.dict(sys.modules, {"server": server}):
+                register_clip_bin_routes()
+            app = web.Application()
+            app.add_routes(routes)
+            payload = {"project": project, "clip_id": moved.clip_id}
+
+            async with TestClient(TestServer(app)) as client:
+                for parent_id in (shot7.clip_id, ""):
+                    response = await client.post("/minimax/clip_bin/reparent", json={**payload, "parent_clip_id": parent_id})
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual((await response.json())["order"]["original_order"], original_order)
+
+                rescanned = rescan_project_api(project)["clips"]
+                moved_clip = next(c for c in rescanned if c["clip_id"] == moved.clip_id)
+                self.assertEqual(moved_clip["original_order"], original_order)
+                self.assertIsNone(moved_clip["parent_clip_id"])
+
+                # The recorded parent cannot be restored while it would form a cycle.
+                response = await client.post("/minimax/clip_bin/reparent", json={
+                    "project": project, "clip_id": shot4.clip_id, "parent_clip_id": moved.clip_id,
+                })
+                self.assertEqual(response.status, 200)
+                response = await client.post("/minimax/clip_bin/reparent/reset", json=payload)
+                self.assertEqual(response.status, 400)
+                response = await client.post("/minimax/clip_bin/reparent/reset", json={**payload, "clip_id": shot4.clip_id})
+                self.assertEqual(response.status, 200)
+
+                response = await client.post("/minimax/clip_bin/reparent/reset", json=payload)
+                self.assertEqual(response.status, 200)
+                self.assertEqual((await response.json())["order"], {
+                    **original_order, "original_order": None, "order_editable": True,
+                })
+                restored = next(c for c in rescan_project_api(project)["clips"] if c["clip_id"] == moved.clip_id)
+                self.assertEqual({k: restored[k] for k in original_order}, original_order)
+                self.assertIsNone(restored["original_order"])
+
+        asyncio.run(check_http())
+
+    def test_rename_legacy_clip_keeps_assets_and_workflow_lookup(self):
+        project = "Storyboard"
+        meta, clip_dir, _ = save_clip_asset(
+            video_tensor=torch.zeros(1, 16, 7, 8, 8), audio_tensor=None,
+            images=torch.zeros(4, 32, 32, 3), project_name=project,
+            shot_tag="Old shot", save_video=False,
+        )
+        clip_dir = Path(clip_dir)
+        (clip_dir / "video.mp4").write_bytes(b"original-video")
+        original = get_project_clips_api(project)["clips"][0]
+        self.assertNotIn("display_name", original)
+
+        async def check_http():
+            routes = web.RouteTableDef()
+            server = types.SimpleNamespace(PromptServer=types.SimpleNamespace(instance=types.SimpleNamespace(routes=routes)))
+            with patch.dict(sys.modules, {"server": server}):
+                register_clip_bin_routes()
+            app = web.Application()
+            app.add_routes(routes)
+
+            name = "S03_SH02 · 开门"
+            payload = {"project": project, "clip_id": meta.clip_id, "display_name": f"  {name}  "}
+            async with TestClient(TestServer(app)) as client:
+                response = await client.post("/minimax/clip_bin/rename", json=payload)
+                self.assertEqual(response.status, 200)
+                self.assertEqual(await response.json(), {"success": True, "display_name": name})
+                renamed = get_project_clips_api(project)["clips"][0]
+                self.assertEqual(renamed, {**original, "display_name": name})
+
+                with patch("engine.clip_bin_api.save_project_index", side_effect=OSError("write failed")):
+                    with self.assertRaises(OSError):
+                        rename_clip_api(project, meta.clip_id, "Failed name")
+                rescanned = rescan_project_api(project)["clips"][0]
+                self.assertEqual(rescanned["display_name"], name)
+                self.assertEqual(rescanned["video_url"], original["video_url"])
+                picked = nodes.MiniMaxClipBinPickerNode().pick_clip(project_name=project, clip_selection="Old shot")
+                self.assertEqual(picked["result"][4], meta.clip_id)
+
+                response = await client.post("/minimax/clip_bin/rename", json={**payload, "display_name": None})
+                self.assertEqual(response.status, 400)
+                response = await client.post("/minimax/clip_bin/rename", json={**payload, "clip_id": "unknown_clip"})
+                self.assertEqual(response.status, 404)
+                response = await client.post("/minimax/clip_bin/rename", json={**payload, "display_name": ""})
+                self.assertEqual(response.status, 200)
+                self.assertEqual(rescan_project_api(project)["clips"][0]["display_name"], "")
+                self.assertEqual((clip_dir / "video.mp4").read_bytes(), b"original-video")
+
+        asyncio.run(check_http())
 
     def test_asset_urls_and_custom_root_video_access(self):
         external = self.root / "external_media"
