@@ -1,0 +1,96 @@
+# MiniMax H3 visual guide · v2.3.1
+
+[简体中文](USER_GUIDE_CN.md) · [Install](../README_EN.md#-installation) · [First clip](#first-clip) · [Storyboard](#storyboard) · [Retake](#retake-a-middle-clip) · [Export](#export) · [Core nodes and wiring](#core-nodes-and-wiring)
+
+Use **Queue** in ComfyUI to generate a new clip. Use **Export Only** at the bottom left of the storyboard to turn saved clips into a movie.
+
+![Generation sends a new clip to preview and storage. Export Only joins saved clips without running the sampler.](../assets/readme/workflow-en.svg)
+
+## First clip
+
+Drag the [full workflow](../examples/MiniMaxH3_PrefixStream_v1.0.json) into ComfyUI. Select your H3 model, text encoder, video VAE and audio VAE. The example also uses VideoHelperSuite, KJNodes and LayerStyle.
+
+1. Open the project menu at the top left of **Clip Bin Tree Picker**. Click **+ New** and choose **Auto Continue**.
+2. In **Continuation Config**, choose **One-Take** and start with **39** overlap frames. Write your opening prompt and queue once.
+3. When the first card appears, select it. Describe the next action and queue again. You should see two linked cards.
+
+**Which preset fits the shot?** Start with **One-Take** for a moving camera or a reference image. Try **No-Ref 60s+** for a long shot without a reference image. Use **Fixed Shot** when the camera stays still.
+
+## Storyboard
+
+![The blue line connects Shot 2 to Shot 8. Export Only shows two clips at the bottom left.](../assets/readme/storyboard-tree-en.jpg)
+
+Here **Shot 8** is selected. The blue line shows what will play if you click **Export Only** now — **Shot 2 → Shot 8**. The dashed box shows where the next clip will appear if you queue again.
+
+| To do this | Try this |
+| --- | --- |
+| Try another ending | Select an earlier card, change the prompt and queue. The original branch stays available. |
+| Continue from partway through a clip | Double-click the card and scrub to the moment you want. Click **Continue from Here**. The button shows the nearest available cut time. |
+| Cut from a wide shot to a close-up | Select the wide shot, choose **New Scene Cut** and queue. The close-up follows it with fresh video and audio. |
+| Start a separate sequence | Choose **Independent Root** to start a new branch with no preceding clip. |
+| Rename a clip | Click its title, type `S02_SH03_A` and press **Enter**. Clear the name and save to restore the original. |
+| Reorder scene cuts | Double-click a card and choose **Cut after** under **Timeline order**. A seamless continuation keeps its original preceding clip. |
+
+## Retake a middle clip
+
+![The dashed lines show how a new Shot 9 connects the end of Shot 8 to the start of Shot 10.](../assets/readme/two-sided-retake.png)
+
+1. Hover over **Shot 9** and click **Retake** (the blue button on the middle card). If prompted, select **Shot 10** and click **Use Both Contexts**.
+2. Check that the dashed lines reach **Shot 8** and **Shot 10**. Use **Native Masked AV**, revise the prompt for Shot 9 and queue.
+3. Once saved, click **Original** or **Retake**. Check that the blue line runs through the version you want.
+
+## Export
+
+Pick the last clip first. You can stay in the full workflow or open the [export workflow](../examples/MiniMaxH3_LatentChain_ContinuousDecode.json) and select your project and both VAEs.
+
+| Clips to export | Select | Set the start |
+| --- | --- | --- |
+| Shot 2 → 8 → 9 → 10 | Shot 10 | Click **Full Chain** if you pinned a start earlier. |
+| Shot 8 → 9 → 10 | Shot 10 | Click **Start** on Shot 8. |
+| Shot 9 alone | Shot 9 | Click **Start** on Shot 9. |
+
+Check the clip count at the bottom left and click **Export Only**. Video Combine saves a 24 fps MP4 in the example without running the sampler again.
+
+<details>
+<summary>Change the media library folder</summary>
+
+The library defaults to `minimax_h3_bins` under ComfyUI’s output folder. To keep existing projects, copy the folder contents to the new location first. Edit [clip_bin_config.json](../clip_bin_config.json) in the custom node folder and refresh the library.
+
+```json
+{ "clip_bin_dir": "D:/MiniMaxMedia" }
+```
+
+Set the destination for the final movie in Video Combine.
+
+</details>
+
+## Core nodes and wiring
+
+Suppose Shot 10 has 124 frames and shares 39 with Shot 9. Send the full sampler output to **④ Context AV VAE Decode** and **⑤ Clip Bin Saver** in parallel. The decoder previews the 85 new frames. The Saver keeps all 124 for future clips and export.
+
+![Six core nodes and their main ports. Select Shot 9, set the overlap, preview and save Shot 10, then export Shots 8 through 10.](../assets/readme/core-nodes-en.svg)
+
+The diagram shows the main ports. The example is already wired. If you prefer Deck view, you can use **Clip Bin Picker** in place of ①. Both pickers have the same ports.
+
+<details>
+<summary>Show the port connections</summary>
+
+| From | Connect to |
+| --- | --- |
+| H3 model and `MiniMaxH3ReferenceToVideo` outputs `positive` and `LATENT` | Continuation Applier → `model`, `conditioning` and `target_latent` respectively |
+| Continuation Config → `cache_config` | Applier → `cache_config` |
+| Picker → `latent` | Applier → `context_latent` |
+| Applier → `model` and `conditioning` | BasicGuider → `model` and `conditioning`. Also feed the model to BasicScheduler. |
+| Applier → `masked_latent` | SamplerCustomAdvanced → `latent_image` |
+| Sampler → `output` | Context AV VAE Decode → `curr_latent` **and** Clip Bin Saver → `latent` |
+| Picker → `clip_context` | Context AV VAE Decode and Saver → `clip_context` |
+| Context AV VAE Decode → `images` and `audio` | Preview Video Combine. Also send `images` to Saver → `images`. |
+| Preview Video Combine → `Filenames` and the current prompt text | Saver → `video_file_name` and `prompt` respectively |
+| Picker → `lineage` | Clip Bin Lineage Decode → `lineage` |
+| Clip Bin Lineage Decode → `images` and `audio` | A separate Video Combine or other file output node |
+
+For sound in both preview and export, connect `video_vae` and `audio_vae` to both decoders. Feed the full sampler output directly to the Saver’s `latent` input.
+
+</details>
+
+[Credits and references](../README_EN.md#-acknowledgements--license)

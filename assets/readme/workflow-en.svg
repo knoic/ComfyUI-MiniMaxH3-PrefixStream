@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="390" viewBox="0 0 1080 390" role="img" aria-labelledby="title desc" lang="en">
+  <title id="title">Generate a new clip or export a sequence</title>
+  <desc id="desc">The sampler uses the selected clip and preset to generate a preview and save a new clip. Export Only decodes the selected route directly.</desc>
+  <rect width="1080" height="390" rx="16" fill="#0e1727"/>
+  <path d="M24 250H1056" stroke="#35445b"/>
+  <g font-family="Arial, 'Microsoft YaHei', 'PingFang SC', sans-serif" font-size="18">
+    <text x="24" y="36" font-size="21" font-weight="bold" fill="#80baff">Generate a new clip</text>
+    <g fill="none" stroke="#80baff" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M252 93H269Q278 93 278 102V132Q278 140 286 140H300 M252 187H269Q278 187 278 178V148Q278 140 286 140 M293 133L300 140 293 147"/>
+      <path d="M524 140H573 M566 133L573 140 566 147"/>
+      <path d="M748 140H765Q774 140 774 131V102Q774 93 783 93H797 M790 86L797 93 790 100 M765 140Q774 140 774 149V178Q774 187 783 187H797 M790 180L797 187 790 194"/>
+    </g>
+    <g transform="translate(24 56)">
+      <rect width="228" height="74" rx="10" fill="#19263b" stroke="#374b66"/>
+      <text x="16" y="30" font-weight="bold" fill="#f5f9ff">Clip Bin Tree Picker</text>
+      <text x="16" y="56" font-size="16" fill="#b8c9e0">Choose a source clip</text>
+    </g>
+    <g transform="translate(24 150)">
+      <rect width="228" height="74" rx="10" fill="#19263b" stroke="#374b66"/>
+      <text x="16" y="30" font-weight="bold" fill="#f5f9ff">Continuation Config</text>
+      <text x="16" y="56" font-size="16" fill="#b8c9e0">Set preset and overlap</text>
+    </g>
+    <g transform="translate(304 103)">
+      <rect width="220" height="74" rx="10" fill="#19263b" stroke="#374b66"/>
+      <text x="16" y="30" font-weight="bold" fill="#f5f9ff">Continuation Applier</text>
+      <text x="16" y="56" font-size="16" fill="#b8c9e0">Use the previous ending</text>
+    </g>
+    <g transform="translate(577 103)">
+      <rect width="171" height="74" rx="10" fill="#19263b" stroke="#374b66"/>
+      <text x="16" y="30" font-weight="bold" fill="#f5f9ff">H3 sampler</text>
+      <text x="16" y="56" font-size="16" fill="#b8c9e0">Generate a clip</text>
+    </g>
+    <g transform="translate(801 56)">
+      <rect width="255" height="74" rx="10" fill="#19263b" stroke="#374b66"/>
+      <text x="16" y="30" font-weight="bold" fill="#f5f9ff">Context AV VAE Decode</text>
+      <text x="16" y="56" font-size="16" fill="#b8c9e0">Preview video and audio</text>
+    </g>
+    <g transform="translate(801 150)">
+      <rect width="255" height="74" rx="10" fill="#19263b" stroke="#374b66"/>
+      <text x="16" y="30" font-weight="bold" fill="#f5f9ff">Clip Bin Saver</text>
+      <text x="16" y="56" font-size="16" fill="#b8c9e0">Save to the project</text>
+    </g>
+    <text x="24" y="286" font-size="21" font-weight="bold" fill="#58dec3">Export Only</text>
+    <path d="M252 343H300 M293 336L300 343 293 350 M748 343H797 M790 336L797 343 790 350" fill="none" stroke="#58dec3" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" transform="translate(0 -4)"/>
+    <g transform="translate(24 302)">
+      <rect width="228" height="74" rx="10" fill="#19263b" stroke="#374b66"/>
+      <text x="16" y="30" font-weight="bold" fill="#f5f9ff">Clip Bin Tree Picker</text>
+      <text x="16" y="56" font-size="16" fill="#b8c9e0">Choose a range</text>
+    </g>
+    <g transform="translate(304 302)">
+      <rect width="444" height="74" rx="10" fill="#19263b" stroke="#374b66"/>
+      <text x="16" y="30" font-weight="bold" fill="#f5f9ff">Clip Bin Lineage Decode</text>
+      <text x="16" y="56" font-size="16" fill="#b8c9e0">Join the selected clips and remove overlaps</text>
+    </g>
+    <g transform="translate(801 302)">
+      <rect width="255" height="74" rx="10" fill="#19263b" stroke="#374b66"/>
+      <text x="16" y="30" font-weight="bold" fill="#f5f9ff">Video Combine</text>
+      <text x="16" y="56" font-size="16" fill="#b8c9e0">Save the final MP4</text>
+    </g>
+  </g>
+</svg>

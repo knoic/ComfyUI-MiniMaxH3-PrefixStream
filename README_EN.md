@@ -11,7 +11,9 @@ Low-intrusion **Native Masked AV** continuation with a **2D Canvas Storyboard Tr
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-green.svg)]()
 [![Model](https://img.shields.io/badge/model-MiniMax--H3-orange.svg)]()
 
-[简体中文](README.md) · [Demo](#-demo-video) · [Features](#-features) · [Latest Updates](#-latest-updates) · [Core Nodes](#-core-nodes) · [Installation](#-installation)
+[简体中文](README.md) · **[English Node Guide](docs/USER_GUIDE_EN.md)** · [中文节点指南](docs/USER_GUIDE_CN.md)
+
+[Demo](#-demo-video) · [Features](#-features) · [Latest Updates](#-latest-updates) · [Core Nodes](#-core-nodes) · [Installation](#-installation)
 
 </div>
 
@@ -106,31 +108,31 @@ In traditional clip-by-clip video continuation, **most visible degradation (soft
 
 ## 🔀 Workflow Overview
 
-```text
-Clip Bin Tree Picker (2D Storyboard: project / branch / export range)
-   ├──► Continuation Config + Applier ──► Native H3 Sampler
-   │                                           │
-   │                                           ▼
-   ├──► Context AV VAE Decode (full-prev context decode) ──► VHS Preview & Clip Bin Saver
-   │
-   └──► [Click "Export Only"] ──► Clip Bin Lineage Decode (continuous AV decode) ──► Final MP4
-```
+![Generate a new clip or export saved clips](assets/readme/workflow-en.svg)
 
 ---
 
 ## 🧩 Core Nodes
 
+In this example, Shot 10 continues Shot 9. The **preview** shows the 85 new frames. The **Saver** keeps all 124 frames, including the 39 shared with Shot 9.
+
+![Inputs and outputs of the six core nodes, from selecting a clip and setting the overlap to preview, storage and export](assets/readme/core-nodes-en.svg)
+
+[See the wiring guide and port connections](docs/USER_GUIDE_EN.md#core-nodes-and-wiring)
+
+<details>
+<summary>Show node names and categories</summary>
+
 | Node | Category | Purpose |
 | :--- | :--- | :--- |
-| **`MiniMax H3 Continuation Config`** | `MiniMaxH3/PrefixStream` | Visual Studio card: one-click `One-Take ★ / No-Ref 60s+ / Fixed Shot` presets, `5~192f` overlap chips, spectral/white-point lock, lighting tilt, and AV settings. |
-| **`MiniMax H3 Continuation Applier`** | `MiniMaxH3/PrefixStream` | Injects clean previous AV prefix, builds native video/audio `noise_mask`, and preserves identity references & temporal state. |
-| **`MiniMax H3 Context AV VAE Decode`** | `MiniMaxH3/PrefixStream` | Live single-clip AV decoder that merges the full previous clip latent before decoding and crops out the new clip body. |
-| **`MiniMax H3 Clip Bin Tree Picker`** | `MiniMaxH3/ClipBin` | 2D Canvas storyboard tree / card-deck studio with mid-clip branching, scene cuts, virtual next-shot ghost preview, and **Export-Only**. |
-| **`MiniMax H3 Clip Bin Saver (PrefixStream)`** | `MiniMaxH3/ClipBin` | Minimal 5-port archiver that syncs project & parent lineage via `clip_context` and stores latents, tail frames, and MP4s. |
-| **`MiniMax H3 Clip Bin Lineage Decode`** | `MiniMaxH3/ClipBin` | One-click seamless exporter for full lineages, custom sub-ranges, or single clips (with automatic leading/trailing context Halo). |
-| **`MiniMax Video Chunk Slicer` / `Patch Reassembler`** | `MiniMaxH3/VideoEdit` | Zero-VRAM long-video chunk slicing and seamless timeline patch reassembly. |
+| **`MiniMax H3 Continuation Config`** | `MiniMaxH3/PrefixStream` | Choose a preset and how many frames to reuse. |
+| **`MiniMax H3 Continuation Applier`** | `MiniMaxH3/PrefixStream` | Use the previous clip’s ending to guide the next one. |
+| **`MiniMax H3 Context AV VAE Decode`** | `MiniMaxH3/PrefixStream` | Preview the new frames and audio. |
+| **`MiniMax H3 Clip Bin Tree Picker`** | `MiniMaxH3/ClipBin` | Pick a clip to continue, retake or export. |
+| **`MiniMax H3 Clip Bin Saver (PrefixStream)`** | `MiniMaxH3/ClipBin` | Save the clip and its place in the project. |
+| **`MiniMax H3 Clip Bin Lineage Decode`** | `MiniMaxH3/ClipBin` | Join the selected clips and send video and audio to the output node. |
 
-> Legacy nodes (`MiniMax Trim Prefix`, `MiniMax Long Video Stitcher`, `MiniMax Disk Video Stream`, and standalone `Save/Load AV Latent`) remain available for backward compatibility.
+</details>
 
 ### Custom Media Library Directory (config file)
 
@@ -158,8 +160,7 @@ Media library data (projects, latents, keyframes, videos and timeline state) def
 | :--- | :--- |
 | [`MiniMaxH3_PrefixStream_v1.0.json`](examples/MiniMaxH3_PrefixStream_v1.0.json) | **Full Continuation + One-Click Export (Recommended)** |
 | [`MiniMaxH3_LatentChain_ContinuousDecode.json`](examples/MiniMaxH3_LatentChain_ContinuousDecode.json) | Lightweight Continuous Export Only (No DiT) |
-| [`MiniMaxH3_LongVideo_Slicer_Reassembler_Template.json`](examples/MiniMaxH3_LongVideo_Slicer_Reassembler_Template.json) | Long-Video Slicer & Reassembler |
-| [`docs/USER_GUIDE_CN.md`](docs/USER_GUIDE_CN.md) | Detailed Guide (CN) |
+| [English Node Guide](docs/USER_GUIDE_EN.md) · [中文节点指南](docs/USER_GUIDE_CN.md) | Visual guide to continuation, retakes, export and wiring |
 
 ---
 

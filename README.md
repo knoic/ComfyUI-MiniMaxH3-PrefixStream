@@ -11,7 +11,9 @@
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-green.svg)]()
 [![Model](https://img.shields.io/badge/model-MiniMax--H3-orange.svg)]()
 
-[English](README_EN.md) · [演示视频](#-演示视频) · [核心特性](#-核心特性) · [最新更新](#-最新更新) · [核心节点](#-核心节点) · [安装与验证](#-安装与验证)
+[English](README_EN.md) · **[English Node Guide](docs/USER_GUIDE_EN.md)** · **[中文节点指南](docs/USER_GUIDE_CN.md)**
+
+[演示视频](#-演示视频) · [核心特性](#-核心特性) · [最新更新](#-最新更新) · [核心节点](#-核心节点) · [安装与验证](#-安装与验证)
 
 </div>
 
@@ -106,31 +108,31 @@ https://github.com/user-attachments/assets/6366a7d1-8607-4f9c-bf29-95c7ac4cd92b
 
 ## 🔀 工作流一览
 
-```text
-Clip Bin Tree Picker (2D 故事板：选项目 / 选分支 / 设导出起点)
-   ├──► Continuation Config + Applier ──► 原生 H3 采样器
-   │                                           │
-   │                                           ▼
-   ├──► Context AV VAE Decode (合并上一段无损解码) ──► VHS 预览 & Clip Bin Saver 自动归档
-   │
-   └──► [点「🎬 仅导出」] ──► Clip Bin Lineage Decode (整链/区间连续解码) ──► 无损成片 MP4
-```
+![生成与仅导出两条流程](assets/readme/workflow-zh.svg)
 
 ---
 
 ## 🧩 核心节点
 
+下图以从 Shot 9 续写 Shot 10 为例。**预览**只显示新增的 85 帧，**归档**保留含 39 帧重叠的完整采样结果。
+
+![六个核心节点的输入和输出，从选择上一段、设置重叠到预览、归档和导出](assets/readme/core-nodes-zh.svg)
+
+[查看接线图解与端口表](docs/USER_GUIDE_CN.md#核心节点与接线)
+
+<details>
+<summary>查看节点英文名称和分类</summary>
+
 | 节点 | 分类 | 用途 |
 | :--- | :--- | :--- |
-| **`MiniMax H3 Continuation Config`** | `MiniMaxH3/PrefixStream` | 可视化 Studio 卡片：一键切换「一镜到底 ★ / 无图60s+ / 固定机位」，配置 `5~192f` 重叠上下文、频谱白点锚定、光影倾斜与音画接续模式。 |
-| **`MiniMax H3 Continuation Applier`** | `MiniMaxH3/PrefixStream` | 写入上一段干净音视频前缀并生成原生双流 `noise_mask`，同时保留人物参考图与时序状态。 |
-| **`MiniMax H3 Context AV VAE Decode`** | `MiniMaxH3/PrefixStream` | 实时采样单段解码：自动合并完整上一段 Latent 连续解码并裁切出本段新增音画。 |
-| **`MiniMax H3 Clip Bin Tree Picker`** | `MiniMaxH3/ClipBin` | 2D Canvas 故事板树谱 / 卡片流工作台：支持中段分叉、切镜新场景、即将生成虚拟占位预览与「🎬 仅导出」。 |
-| **`MiniMax H3 Clip Bin Saver (PrefixStream)`** | `MiniMaxH3/ClipBin` | 极简 5 端口归档节点，接上 `clip_context` 自动同步项目与血缘，保存 Latent、高清尾帧与 MP4。 |
-| **`MiniMax H3 Clip Bin Lineage Decode`** | `MiniMaxH3/ClipBin` | 一键无缝导出整条故事线、自定义区间或单段（自动携带前后上下文 Halo）。 |
-| **`MiniMax Video Chunk Slicer` / `Patch Reassembler`** | `MiniMaxH3/VideoEdit` | 长视频零显存流式切片与生成片段无缝回填缝合。 |
+| **`MiniMax H3 Continuation Config`** | `MiniMaxH3/PrefixStream` | 选择续写预设，设置与上一段重叠的帧数。 |
+| **`MiniMax H3 Continuation Applier`** | `MiniMaxH3/PrefixStream` | 用上一段的结尾引导下一段生成。 |
+| **`MiniMax H3 Context AV VAE Decode`** | `MiniMaxH3/PrefixStream` | 预览本次新增的画面和声音。 |
+| **`MiniMax H3 Clip Bin Tree Picker`** | `MiniMaxH3/ClipBin` | 选择要续写、重拍或导出的片段。 |
+| **`MiniMax H3 Clip Bin Saver (PrefixStream)`** | `MiniMaxH3/ClipBin` | 将片段和它在故事板中的位置保存到项目。 |
+| **`MiniMax H3 Clip Bin Lineage Decode`** | `MiniMaxH3/ClipBin` | 按所选路线合并片段，将画面和声音送到视频输出节点。 |
 
-> 兼容旧工作流的 `MiniMax Trim Prefix`、`MiniMax Long Video Stitcher`、`MiniMax Disk Video Stream` 与独立 `Save/Load AV Latent` 节点均保持保留。
+</details>
 
 ### 自定义媒体库目录（配置文件）
 
@@ -158,8 +160,7 @@ Clip Bin Tree Picker (2D 故事板：选项目 / 选分支 / 设导出起点)
 | :--- | :--- |
 | [`MiniMaxH3_PrefixStream_v1.0.json`](examples/MiniMaxH3_PrefixStream_v1.0.json) | **完整续写 + 一键导出（推荐）** |
 | [`MiniMaxH3_LatentChain_ContinuousDecode.json`](examples/MiniMaxH3_LatentChain_ContinuousDecode.json) | 轻量独立全量导出（无 DiT） |
-| [`MiniMaxH3_LongVideo_Slicer_Reassembler_Template.json`](examples/MiniMaxH3_LongVideo_Slicer_Reassembler_Template.json) | 长视频切片与自动缝合 |
-| [`docs/USER_GUIDE_CN.md`](docs/USER_GUIDE_CN.md) | 详细中文指南 |
+| [中文节点指南](docs/USER_GUIDE_CN.md) · [English Node Guide](docs/USER_GUIDE_EN.md) | 图解续写、重拍、导出和节点接线 |
 
 ---
 

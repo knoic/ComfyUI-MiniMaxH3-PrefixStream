@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="968" viewBox="0 0 1080 968" lang="zh-CN" role="img" aria-labelledby="title desc">
+  <title id="title">六个核心节点的输入和输出</title>
+  <desc id="desc">从 Shot 9 续写 Shot 10。124 帧中有 39 帧重叠，预览新增的 85 帧，归档完整采样结果，再导出 Shot 8 到 10。</desc>
+  <rect width="1080" height="968" fill="#0d1524" rx="18"/>
+  <g font-family="Arial, 'Microsoft YaHei', 'PingFang SC', sans-serif">
+  <g transform="translate(20 20)">
+    <title>媒体库故事板树谱</title>
+    <rect x="0" y="0" width="510" height="296" rx="14" fill="#19263b" stroke="#344862"/>
+    <rect x="20" y="18" width="40" height="32" rx="8" fill="#81b6ff" stroke="none"/><text x="40" y="41" fill="#0c1525" font-size="19" font-weight="bold" text-anchor="middle">01</text>
+    <text x="73" y="42" fill="#f3f7ff" font-size="24" font-weight="bold">媒体库故事板树谱</text>
+    <text x="20" y="79" fill="#c4d0e1" font-size="19">选中 Shot 9，从它的结尾继续拍。</text>
+    <rect x="20" y="98" width="470" height="105" rx="9" fill="#0c1525" stroke="none"/>
+    <g transform="translate(20 98)">
+      <rect x="18" y="35" width="115" height="35" rx="7" fill="#1d304b" stroke="#334760"/><text x="75.5" y="59" fill="#c4d0e1" font-size="18" font-weight="bold" text-anchor="middle">Shot 8</text><path d="M133 52H163Q174 52 174 41V36Q174 29 182 29H206" stroke="#81b6ff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M174 52V68Q174 76 182 76H206" stroke="#465e7e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/><rect x="206" y="11" width="115" height="35" rx="7" fill="#23487c" stroke="#81b6ff"/><text x="263.5" y="35" fill="#f3f7ff" font-size="18" font-weight="bold" text-anchor="middle">Shot 9</text><rect x="206" y="58" width="115" height="35" rx="7" fill="#1d304b" stroke="#334760"/><text x="263.5" y="82" fill="#c4d0e1" font-size="18" font-weight="bold" text-anchor="middle">Shot 11</text><path d="M341 27l5 5 11-12" stroke="#81b6ff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/><text x="365" y="34" fill="#81b6ff" font-size="17" font-weight="bold">已选中</text>
+    </g>
+    <text x="21" y="240" fill="#81b6ff" font-size="17" font-weight="bold">输入</text><text x="79" y="240" fill="#f3f7ff" font-size="18">项目和选中的片段</text>
+    <text x="21" y="272" fill="#81b6ff" font-size="17" font-weight="bold">输出</text><text x="79" y="272" fill="#f3f7ff" font-size="18">latent → 续写应用器的 context_latent</text>
+  </g>
+  <g transform="translate(550 20)">
+    <title>续写配置</title>
+    <rect x="0" y="0" width="510" height="296" rx="14" fill="#19263b" stroke="#344862"/>
+    <rect x="20" y="18" width="40" height="32" rx="8" fill="#81b6ff" stroke="none"/><text x="40" y="41" fill="#0c1525" font-size="19" font-weight="bold" text-anchor="middle">02</text>
+    <text x="73" y="42" fill="#f3f7ff" font-size="24" font-weight="bold">续写配置</text>
+    <text x="20" y="79" fill="#c4d0e1" font-size="19">选择预设，决定沿用上一段的多少帧。</text>
+    <rect x="20" y="98" width="470" height="105" rx="9" fill="#0c1525" stroke="none"/>
+    <g transform="translate(20 98)">
+      <rect x="16" y="13" width="142" height="32" rx="7" fill="#81b6ff" stroke="none"/><text x="87" y="35" fill="#0c1525" font-size="17" font-weight="bold" text-anchor="middle">一镜到底</text><rect x="167" y="13" width="144" height="32" rx="7" fill="#21324b" stroke="none"/><text x="239" y="35" fill="#c4d0e1" font-size="17" font-weight="bold" text-anchor="middle">无图60s+</text><rect x="320" y="13" width="134" height="32" rx="7" fill="#21324b" stroke="none"/><text x="387" y="35" fill="#c4d0e1" font-size="17" font-weight="bold" text-anchor="middle">固定机位</text><text x="17" y="80" fill="#c4d0e1" font-size="17">重叠帧数</text><rect x="163" y="58" width="50" height="33" rx="6" fill="#19263b" stroke="none"/><text x="188" y="81" fill="#c4d0e1" font-size="18" font-weight="bold" text-anchor="middle">5</text><rect x="223" y="58" width="50" height="33" rx="6" fill="#19263b" stroke="none"/><text x="248" y="81" fill="#c4d0e1" font-size="18" font-weight="bold" text-anchor="middle">22</text><rect x="283" y="58" width="50" height="33" rx="6" fill="#23487c" stroke="#81b6ff"/><text x="308" y="81" fill="#f3f7ff" font-size="18" font-weight="bold" text-anchor="middle">39</text><rect x="343" y="58" width="50" height="33" rx="6" fill="#19263b" stroke="none"/><text x="368" y="81" fill="#c4d0e1" font-size="18" font-weight="bold" text-anchor="middle">56</text><rect x="403" y="58" width="50" height="33" rx="6" fill="#19263b" stroke="none"/><text x="428" y="81" fill="#c4d0e1" font-size="18" font-weight="bold" text-anchor="middle">73</text>
+    </g>
+    <text x="21" y="240" fill="#81b6ff" font-size="17" font-weight="bold">输入</text><text x="79" y="240" fill="#f3f7ff" font-size="18">一镜到底 · 重叠 39 帧</text>
+    <text x="21" y="272" fill="#81b6ff" font-size="17" font-weight="bold">输出</text><text x="79" y="272" fill="#f3f7ff" font-size="18">cache_config → 续写应用器</text>
+  </g>
+  <g transform="translate(20 336)">
+    <title>续写应用器</title>
+    <rect x="0" y="0" width="510" height="296" rx="14" fill="#19263b" stroke="#344862"/>
+    <rect x="20" y="18" width="40" height="32" rx="8" fill="#81b6ff" stroke="none"/><text x="40" y="41" fill="#0c1525" font-size="19" font-weight="bold" text-anchor="middle">03</text>
+    <text x="73" y="42" fill="#f3f7ff" font-size="24" font-weight="bold">续写应用器</text>
+    <text x="20" y="79" fill="#c4d0e1" font-size="19">把上一段的结尾放到新片段开头。</text>
+    <rect x="20" y="98" width="470" height="105" rx="9" fill="#0c1525" stroke="none"/>
+    <g transform="translate(20 98)">
+      <text x="235" y="29" fill="#c4d0e1" font-size="18" text-anchor="middle">采样目标共 124 帧</text><rect x="16" y="45" width="136" height="43" rx="6" fill="#534026" stroke="none"/><rect x="157" y="45" width="297" height="43" rx="6" fill="#1d4170" stroke="none"/><text x="84" y="73" fill="#ffc570" font-size="18" font-weight="bold" text-anchor="middle">锁定 39 帧</text><text x="305" y="73" fill="#81b6ff" font-size="18" font-weight="bold" text-anchor="middle">生成 85 帧</text>
+    </g>
+    <text x="21" y="240" fill="#81b6ff" font-size="17" font-weight="bold">输入</text><text x="79" y="240" fill="#f3f7ff" font-size="18">上一段、续写配置和 H3 模型与条件</text>
+    <text x="21" y="272" fill="#81b6ff" font-size="17" font-weight="bold">输出</text><text x="79" y="272" fill="#f3f7ff" font-size="18">masked_latent → 采样器的 latent_image</text>
+  </g>
+  <g transform="translate(550 336)">
+    <title>上下文音视频无损解码</title>
+    <rect x="0" y="0" width="510" height="296" rx="14" fill="#19263b" stroke="#344862"/>
+    <rect x="20" y="18" width="40" height="32" rx="8" fill="#56e4cb" stroke="none"/><text x="40" y="41" fill="#0c1525" font-size="19" font-weight="bold" text-anchor="middle">04</text>
+    <text x="73" y="42" fill="#f3f7ff" font-size="24" font-weight="bold">上下文音视频无损解码</text>
+    <text x="20" y="79" fill="#c4d0e1" font-size="19">借助上文解码，只播放 Shot 10 的新增部分。</text>
+    <rect x="20" y="98" width="470" height="105" rx="9" fill="#0c1525" stroke="none"/>
+    <g transform="translate(20 98)">
+      <rect x="16" y="14" width="136" height="43" rx="6" fill="none" stroke="#7891b4" stroke-dasharray="5 5"/><text x="84" y="42" fill="#c4d0e1" font-size="17" text-anchor="middle">重叠 39 帧</text><rect x="157" y="14" width="297" height="43" rx="6" fill="#154541" stroke="none"/><path d="M215 25l17 11-17 11z" fill="#56e4cb"/><text x="323" y="42" fill="#56e4cb" font-size="18" font-weight="bold" text-anchor="middle">预览 85 帧</text><path d="M16 68v7h136v-7" stroke="#7891b4" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M157 68v7h297v-7" stroke="#56e4cb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/><text x="84" y="96" fill="#c4d0e1" font-size="16" text-anchor="middle">裁掉</text><text x="305" y="96" fill="#56e4cb" font-size="16" text-anchor="middle">新增画面与声音</text>
+    </g>
+    <text x="21" y="240" fill="#56e4cb" font-size="17" font-weight="bold">输入</text><text x="79" y="240" fill="#f3f7ff" font-size="18">采样结果 → curr_latent，另接 clip_context</text>
+    <text x="21" y="272" fill="#56e4cb" font-size="17" font-weight="bold">输出</text><text x="79" y="272" fill="#f3f7ff" font-size="18">images + audio → 预览用 Video Combine</text>
+  </g>
+  <g transform="translate(20 652)">
+    <title>媒体库归档器</title>
+    <rect x="0" y="0" width="510" height="296" rx="14" fill="#19263b" stroke="#344862"/>
+    <rect x="20" y="18" width="40" height="32" rx="8" fill="#c1adff" stroke="none"/><text x="40" y="41" fill="#0c1525" font-size="19" font-weight="bold" text-anchor="middle">05</text>
+    <text x="73" y="42" fill="#f3f7ff" font-size="24" font-weight="bold">媒体库归档器</text>
+    <text x="20" y="79" fill="#c4d0e1" font-size="19">把 Shot 10 存进项目，以后可以接着拍。</text>
+    <rect x="20" y="98" width="470" height="105" rx="9" fill="#0c1525" stroke="none"/>
+    <g transform="translate(20 98)">
+      <path d="M18 34v-9q0-4 4-4h24l8 8h52q5 0 5 5v39q0 6-6 6H24q-6 0-6-6V34h93" stroke="#c1adff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/><text x="64" y="63" fill="#f3f7ff" font-size="18" font-weight="bold" text-anchor="middle">Shot 10</text><path d="M111 53h22m0-26v52m0-52h18m-18 26h18m-18 26h18" stroke="#7891b4" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/><text x="162" y="33" fill="#c1adff" font-size="17" font-weight="bold">完整 Latent（124 帧）</text><text x="162" y="59" fill="#f3f7ff" font-size="17">预览视频与缩略图</text><text x="162" y="85" fill="#f3f7ff" font-size="17">提示词与前一段的关联</text>
+    </g>
+    <text x="21" y="240" fill="#c1adff" font-size="17" font-weight="bold">输入</text><text x="79" y="240" fill="#f3f7ff" font-size="18">采样器完整输出 → latent，另接 clip_context</text>
+    <text x="21" y="272" fill="#c1adff" font-size="17" font-weight="bold">输出</text><text x="79" y="272" fill="#f3f7ff" font-size="18">clip_id 和 bin_path（片段编号与目录）</text>
+  </g>
+  <g transform="translate(550 652)">
+    <title>媒体库主线一键无缝导出</title>
+    <rect x="0" y="0" width="510" height="296" rx="14" fill="#19263b" stroke="#344862"/>
+    <rect x="20" y="18" width="40" height="32" rx="8" fill="#56e4cb" stroke="none"/><text x="40" y="41" fill="#0c1525" font-size="19" font-weight="bold" text-anchor="middle">06</text>
+    <text x="73" y="42" fill="#f3f7ff" font-size="24" font-weight="bold">媒体库主线一键无缝导出</text>
+    <text x="20" y="79" fill="#c4d0e1" font-size="19">去掉重叠，按所选顺序合并已保存的片段。</text>
+    <rect x="20" y="98" width="470" height="105" rx="9" fill="#0c1525" stroke="none"/>
+    <g transform="translate(20 98)">
+      <rect x="15" y="18" width="96" height="40" rx="5" fill="#154541" stroke="none"/><text x="63" y="44" fill="#56e4cb" font-size="17" font-weight="bold" text-anchor="middle">Shot 8</text><rect x="117" y="18" width="96" height="40" rx="5" fill="#154541" stroke="none"/><text x="165" y="44" fill="#56e4cb" font-size="17" font-weight="bold" text-anchor="middle">Shot 9</text><rect x="219" y="18" width="96" height="40" rx="5" fill="#154541" stroke="none"/><text x="267" y="44" fill="#56e4cb" font-size="17" font-weight="bold" text-anchor="middle">Shot 10</text><path d="M15 68v6h300v-6" stroke="#56e4cb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/><text x="165" y="95" fill="#c4d0e1" font-size="16" text-anchor="middle">合并所选路线</text><path d="M327 38h32m-6 -6l6 6-6 6" stroke="#56e4cb" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/><rect x="373" y="18" width="81" height="40" rx="6" fill="#56e4cb" stroke="none"/><text x="414" y="45" fill="#0c1525" font-size="18" font-weight="bold" text-anchor="middle">MP4</text>
+    </g>
+    <text x="21" y="240" fill="#56e4cb" font-size="17" font-weight="bold">输入</text><text x="79" y="240" fill="#f3f7ff" font-size="18">故事板的 lineage 和音视频 VAE</text>
+    <text x="21" y="272" fill="#56e4cb" font-size="17" font-weight="bold">输出</text><text x="79" y="272" fill="#f3f7ff" font-size="18">images + audio → 成片用 Video Combine</text>
+  </g>
+  </g>
+</svg>
