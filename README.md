@@ -97,7 +97,7 @@ https://github.com/user-attachments/assets/6366a7d1-8607-4f9c-bf29-95c7ac4cd92b
   - **🎯 固定机位 (`Fixed Shot Keystone`)**：适合三脚架固定机位长接力（Slot 0 替身 + 后半程 Late Lock Tail Capstone + 光影层平衡 + 5-step Join Match + `aug 0.08`）；`Origin 1f (Global RoPE)` 保留供 15s 内全局坐标运镜选用。
 - **2D Canvas 故事板工作台**：
   - **✂️ 切镜新场景（Scene Cut）**：点击即在前镜之后零画面继承开拍新场景，拍完自动切回「⚡ 自动续写」；详情弹窗支持事后调整前后串联顺序，一键导出全片时按 `scene_cut` 自动分场景连续 VAE 解码并执行 0 帧硬切 + 2ms 音频微淡入拼接；
-  - **🌿 中段截断分叉（Mid-Clip Branching）**：拖拽左栏滑块或弹窗指定时间点，按 H3 周期网格在任意位置截断旧片并分叉出新支线（导出自动按分支切点精准截断上一段）；
+  - **[从片段中间裁剪接续](docs/USER_GUIDE_CN.md#从片段中间裁剪接续)**。拖动左栏滑块或在预览中选切点，保留前半段，生成新结尾。原片完整保留。
   - **⏳ 即将生成虚拟占位**：关系树与卡片流同步显示虚线占位卡与连线（`续写 / 分叉 / 切镜 / 新片头 / 拦截` 五态），切换模式自动平滑居中聚焦。
 - **可视化 Studio 续写配置面板**：`MiniMax H3 续写配置` 重构为「场景预设胶囊 + 帧数筹码 + 折叠音画抽屉」紧凑卡片；全面支持 **简体中文 / English** 跟随 ComfyUI 自动切换。
 - **组合 Latent 连续解码（v2.0 基石）**：通过 `Clip Bin Lineage Decode`（整链/区间组合解码）与 `Context AV VAE Decode`（单段自带完整上文合并解码），消除冷启动边界模糊、亮度跳变、细节漂移与音频爆音。

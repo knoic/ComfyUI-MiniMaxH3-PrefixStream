@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="304" viewBox="0 0 1080 304" lang="en" role="img" aria-labelledby="title desc">
+  <title id="title">Continue from the middle of a clip</title>
+  <desc id="desc">The original keeps all 124 frames. The new branch uses the first 73 frames, then continues with new footage.</desc>
+  <rect width="1080" height="304" rx="16" fill="#0e1727"/>
+  <g font-family="Arial, 'Microsoft YaHei', 'PingFang SC', sans-serif" fill="#f3f7ff" font-size="21">
+    <text x="30" y="43" font-size="24" font-weight="bold">Continue Next Clip From</text>
+    <text x="1048" y="43" text-anchor="end" fill="#80baff">End</text>
+    <text x="30" y="93" fill="#ffc570" font-weight="bold">Cut point</text>
+    <path d="M202 86H1038" stroke="#465973" stroke-width="8" stroke-linecap="round"/>
+    <path d="M202 86H694" stroke="#80baff" stroke-width="8" stroke-linecap="round"/>
+    <path d="M694 87V278" stroke="#ffc570" stroke-width="2" stroke-dasharray="5 5"/>
+    <circle cx="694" cy="86" r="10" fill="#ffc570" stroke="#0e1727" stroke-width="3"/>
+    <g text-anchor="middle" font-size="19">
+      <text x="202" y="119" fill="#bbcbe1">0 s</text>
+      <text x="694" y="66" font-weight="bold" fill="#ffc570">3.0 s</text>
+      <text x="1038" y="119" fill="#bbcbe1">5.2 s</text>
+    </g>
+    <text x="30" y="177" font-weight="bold">Original</text>
+    <text x="30" y="256" font-weight="bold" fill="#56e4cb">New export</text>
+    <rect x="202" y="140" width="487" height="58" rx="8" fill="#214779"/>
+    <rect x="699" y="140" width="339" height="58" rx="8" fill="#2c3c54"/>
+    <rect x="202" y="219" width="487" height="58" rx="8" fill="#214779"/>
+    <rect x="699" y="219" width="339" height="58" rx="8" fill="#164841"/>
+    <g text-anchor="middle">
+      <text x="445" y="177">First 73 frames</text>
+      <text x="869" y="177" fill="#cfdbeb">Original ending · 51 frames</text>
+      <text x="445" y="256">Keep the first 73 frames</text>
+      <text x="869" y="256" fill="#6cebd3" font-weight="bold">Continue with new footage</text>
+    </g>
+  </g>
+</svg>

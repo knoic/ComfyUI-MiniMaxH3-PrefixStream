@@ -1,6 +1,6 @@
 # MiniMax H3 visual guide · v2.3.1
 
-[简体中文](USER_GUIDE_CN.md) · [Install](../README_EN.md#-installation) · [First clip](#first-clip) · [Storyboard](#storyboard) · [Retake](#retake-a-middle-clip) · [Export](#export) · [Core nodes and wiring](#core-nodes-and-wiring)
+[简体中文](USER_GUIDE_CN.md) · [Install](../README_EN.md#-installation) · [First clip](#first-clip) · [Storyboard](#storyboard) · [Trim and continue](#trim-and-continue) · [Retake](#retake-a-middle-clip) · [Export](#export) · [Core nodes and wiring](#core-nodes-and-wiring)
 
 Use **Queue** in ComfyUI to generate a new clip. Use **Export Only** at the bottom left of the storyboard to turn saved clips into a movie.
 
@@ -25,11 +25,21 @@ Here **Shot 8** is selected. The blue line shows what will play if you click **E
 | To do this | Try this |
 | --- | --- |
 | Try another ending | Select an earlier card, change the prompt and queue. The original branch stays available. |
-| Continue from partway through a clip | Double-click the card and scrub to the moment you want. Click **Continue from Here**. The button shows the nearest available cut time. |
+| Keep the opening and change the ending | [Trim and continue](#trim-and-continue) from a point inside the clip. The original stays intact. |
 | Cut from a wide shot to a close-up | Select the wide shot, choose **New Scene Cut** and queue. The close-up follows it with fresh video and audio. |
 | Start a separate sequence | Choose **Independent Root** to start a new branch with no preceding clip. |
 | Rename a clip | Click its title, type `S02_SH03_A` and press **Enter**. Clear the name and save to restore the original. |
 | Reorder scene cuts | Double-click a card and choose **Cut after** under **Timeline order**. A seamless continuation keeps its original preceding clip. |
+
+## Trim and continue
+
+If a character’s movement goes wrong during a turn, start a new take just before the turn. **The original clip stays intact. Only the new branch skips the old ending.**
+
+![Cut at about 3 seconds. The original keeps all 124 frames. The new branch keeps the first 73 frames and adds new footage.](../assets/readme/mid-clip-en.svg)
+
+1. **Pick a cut point.** Select the card and drag **Continue Next Clip From** in the left sidebar. You can also double-click the card, pause the preview and click **Continue from 3.0s**. The button shows the nearest available cut time.
+2. **Generate a new branch.** Check the time in the sidebar, revise the prompt and queue. To cancel the trim before queuing, click **End**.
+3. **Export the new ending.** Select the new card as the endpoint, include the original clip in the export range and click **Export Only**. Both video and audio switch to the new take at the cut.
 
 ## Retake a middle clip
 
