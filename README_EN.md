@@ -4,7 +4,7 @@
 
 **Long-video continuation & media-library studio for MiniMax H3**
 
-Low-intrusion **Native Masked AV** continuation with a **2D Canvas Storyboard Tree** and **combined multi-window continuous AV VAE decoding** — solving long-form continuation degradation at the root.
+Generate the first shot, then extend the video and audio one clip at a time. Branch mid-clip to try a different take while keeping the original. Select a route in the storyboard tree and export it in one continuous decode pass.
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Version](https://img.shields.io/badge/version-2.5.0-blue.svg)]()
@@ -14,6 +14,10 @@ Low-intrusion **Native Masked AV** continuation with a **2D Canvas Storyboard Tr
 [简体中文](README.md) · **[English Node Guide](docs/USER_GUIDE_EN.md)** · [中文节点指南](docs/USER_GUIDE_CN.md)
 
 [Demo](#-demo-video) · [Import video](#import-video) · [Features](#-features) · [Latest Updates](#-latest-updates) · [Core Nodes](#-core-nodes) · [Installation](#-installation)
+
+![PrefixStream overview showing first-shot generation, continuation settings, successive clips, a mid-clip branch and export of the selected route](assets/readme/overview-en.gif)
+
+*The GIF shows the plugin interface with a sample sailboat animation and storyboard. Generation and export are simulated. [Watch a real export](#-demo-video)*
 
 </div>
 

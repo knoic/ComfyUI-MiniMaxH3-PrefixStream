@@ -4,7 +4,7 @@
 
 **MiniMax H3 长视频续写与媒体库工作台套件**
 
-用原生分流遮罩（Native Masked AV）低侵入接力生成，配合 **2D Canvas 故事板树谱** 与 **多窗口组合 Latent 连续解码**，从根源上解决分段续写的画质与音质劣化问题。
+生成第一个镜头后，逐段续写画面和声音。想试试另一种走向时，可以从镜头中途分叉，保留原来的版本。最后在镜头树中选定路线，连续解码并导出。
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Version](https://img.shields.io/badge/version-2.5.0-blue.svg)]()
@@ -14,6 +14,10 @@
 [English](README_EN.md) · **[English Node Guide](docs/USER_GUIDE_EN.md)** · **[中文节点指南](docs/USER_GUIDE_CN.md)**
 
 [演示视频](#-演示视频) · [导入视频](#import-video) · [核心特性](#-核心特性) · [最新更新](#-最新更新) · [核心节点](#-核心节点) · [安装与验证](#-安装与验证)
+
+![PrefixStream 工作流总览：生成首个镜头、设置续写参数、逐段续写音画、从中途分叉并导出选中路线](assets/readme/overview-zh.gif)
+
+*动图展示插件实际界面。帆船动画与镜头分支为演示素材，生成及导出过程经过模拟。[查看实际导出视频](#-演示视频)*
 
 </div>
 
