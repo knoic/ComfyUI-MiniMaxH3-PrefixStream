@@ -45,7 +45,7 @@ https://github.com/user-attachments/assets/6366a7d1-8607-4f9c-bf29-95c7ac4cd92b
 
 ### v2.5.0 · Import an existing video as a clip
 
-Choose a video in **MiniMax H3 Clip Bin Tree Picker** and click **Import**. The full video is selected by default, with no fixed eight-second limit. The plugin encodes video and audio in chunks, saves them as **one clip**, and selects it for continuation.
+Choose a video in **MiniMax H3 Clip Bin Tree Picker** and click **Import**. The full video is selected by default. The plugin encodes video and audio in chunks, saves them as **one clip**, and selects it for continuation.
 
 ![Import a video from the left sidebar, drag IN to trim it, then double-click the new clip to check its resolution](assets/readme/import-video-en.gif)
 

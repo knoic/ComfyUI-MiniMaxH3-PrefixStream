@@ -45,7 +45,7 @@ https://github.com/user-attachments/assets/6366a7d1-8607-4f9c-bf29-95c7ac4cd92b
 
 ### v2.5.0 · 将已有视频导入为镜头
 
-在 **MiniMax H3 Clip Bin Tree Picker** 中选择视频，点击 **确认入库**。默认选择整段视频，没有固定的 8 秒上限。插件分块编码画面和声音，最终保存为**一个镜头**，自动选中后即可续写。
+在 **MiniMax H3 Clip Bin Tree Picker** 中选择视频，点击 **确认入库**。默认选择整段视频。插件分块编码画面和声音，最终保存为**一个镜头**，自动选中后即可续写。
 
 ![在镜头树左侧栏导入视频，拖动 IN 选择片段，入库后双击镜头查看分辨率](assets/readme/import-video-zh.gif)
 
