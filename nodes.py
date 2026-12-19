@@ -2051,6 +2051,8 @@ class MiniMaxClipBinTreePickerNode(MiniMaxClipBinPickerNode):
         types = super().INPUT_TYPES()
         import copy
         types = copy.deepcopy(types)
+        for port in ("video_vae", "audio_vae"):
+            types["optional"][port] = ("VAE", {"tooltip": "H3 VAE for video import (optional)"})
         types["optional"]["view_mode"] = ([
             "Tree (关系树)",
             "Deck (卡片流)"
@@ -2638,7 +2640,13 @@ class MiniMaxContextAVVAEDecodeNode:
         return (images, audio_out, out_frames)
 
 
+if __package__:
+    from .engine.video_import import ImportVideo
+else:
+    from engine.video_import import ImportVideo
+
 NODE_CLASS_MAPPINGS = {
+    "MiniMaxClipBinImportVideo": ImportVideo,
     "MiniMaxDiskVideoStream": MiniMaxDiskVideoStreamNode,
     "MiniMaxPrefixCacheConfig": MiniMaxPrefixCacheConfigNode,
     "MiniMaxPrefixCacheApplier": MiniMaxPrefixCacheApplierNode,

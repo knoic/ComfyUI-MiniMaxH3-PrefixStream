@@ -154,10 +154,27 @@
       "3": { "name": "Export Report", "tooltip": "Summary report detailing clips, overlap trims, and duration." }
     }
   },
+  "MiniMaxClipBinImportVideo": {
+    "display_name": "MiniMax H3 Clip Bin Video Import",
+    "description": "Encode an uploaded video as one Clip Bin shot from the Tree Picker.",
+    "inputs": {
+      "video_vae": { "name": "Video VAE", "tooltip": "H3 video VAE with an encoder." },
+      "audio_vae": { "name": "Audio VAE", "tooltip": "H3 audio VAE, also required for silent clips." },
+      "filename": { "name": "Video", "tooltip": "Uploaded filename in input/minimax_import." },
+      "project": { "name": "Project", "tooltip": "Destination Clip Bin project." },
+      "parent": { "name": "Previous clip", "tooltip": "Clip before the scene cut. Leave empty for a standalone clip." },
+      "name": { "name": "Shot name", "tooltip": "Defaults to the original filename without its extension." },
+      "start": { "name": "In point", "tooltip": "Start time in seconds." },
+      "end": { "name": "Out point", "tooltip": "End time in seconds. Zero reads through the end of the video." },
+      "keep_audio": { "name": "Keep audio", "tooltip": "Use the original soundtrack when available, or encode silence." }
+    }
+  },
   "MiniMaxClipBinTreePicker": {
     "display_name": "MiniMax H3 Clip Bin Tree Picker",
     "description": "2D Canvas storyboard tree studio: browse branches, pick continuation sources, set export ranges, and run Export-Only.",
     "inputs": {
+      "video_vae": { "name": "Video VAE", "tooltip": "Connect an H3 video VAE with an encoder for video import." },
+      "audio_vae": { "name": "Audio VAE", "tooltip": "Connect the H3 audio VAE for video import, including silent clips." },
       "project_name": { "name": "Project", "tooltip": "Clip Bin project folder name." },
       "mode": { "name": "Mode", "tooltip": "Auto creates fresh when empty and chains when populated; Force Initial ignores history; Strict Chaining requires an existing source." },
       "filter_rating": { "name": "Rating Filter", "tooltip": "Only show clips meeting the minimum star rating." },

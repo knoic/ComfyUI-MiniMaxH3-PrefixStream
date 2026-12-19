@@ -147,6 +147,12 @@ const I18N = {
         sortNewestRootsTitle: "切换独立片头排序：最新片头置顶 / 按时间顺序从上往下",
         advPathPlaceholder: "外部 Clip 目录路径...",
         btnRefresh: "刷新",
+        importVideo: "＋ 导入视频",
+        importAfter: "在此镜头后导入视频",
+        importVae: "请先将 H3 视频 VAE 和音频 VAE 接到镜头库的两个输入端口。",
+        importRunning: "正在排队或编码…",
+        importFailed: "导入失败或已中断，请检查 ComfyUI 队列。",
+        importTimeout: "等待超时，请先检查队列和镜头库，避免重复导入。",
         btnRefreshTitle: "刷新素材库",
         btnRescan: "索引",
         btnRescanBusy: "扫描…",
@@ -258,6 +264,7 @@ const I18N = {
         renameFailed: "重命名失败，请重试",
         modalProjectLabel: "归属项目:",
         modalSpecsLabel: "规格参数:",
+        modalResolutionLabel: "视频分辨率",
         modalSpecsValue: "{frames} 帧 | {sec} 秒 ({fps} fps)",
         modalCreatedLabel: "生成时间:",
         modalUnknown: "未知",
@@ -349,6 +356,12 @@ const I18N = {
         sortNewestRootsTitle: "Toggle standalone root order: newest roots at top vs chronological",
         advPathPlaceholder: "External clip folder path...",
         btnRefresh: "Refresh",
+        importVideo: "+ Import video",
+        importAfter: "Import video after this shot",
+        importVae: "Connect both H3 video and audio VAE loaders to the Clip Bin.",
+        importRunning: "Queued or encoding…",
+        importFailed: "Import failed or interrupted. Check the ComfyUI queue.",
+        importTimeout: "Check the queue and library before retrying.",
         btnRefreshTitle: "Refresh clip bin",
         btnRescan: "Rescan",
         btnRescanBusy: "Scan…",
@@ -460,6 +473,7 @@ const I18N = {
         renameFailed: "Rename failed. Try again.",
         modalProjectLabel: "Project:",
         modalSpecsLabel: "Specs:",
+        modalResolutionLabel: "Video resolution",
         modalSpecsValue: "{frames} frames | {sec}s ({fps} fps)",
         modalCreatedLabel: "Created:",
         modalUnknown: "Unknown",
@@ -942,6 +956,197 @@ function setupCompactProjectBarWidget(node, widgetName) {
     };
 }
 
+// Only include dependencies of the two VAE sockets. Never queue the picker,
+// sampler, saver or other output branches of the user's workflow.
+function buildImportPrompt(output, id, fields) {
+    const prompt = Object.create(null);
+    const inputs = output[id]?.inputs;
+    function include(link) {
+        const key = link[0];
+        if (prompt[key]) return;
+        const upstream = output[key];
+        if (!upstream || String(key) === String(id) || /sampler|ClipBinSaver/i.test(upstream.class_type)) {
+            throw Error(t("importVae"));
+        }
+        prompt[key] = upstream;
+        for (const arg of Object.values(upstream.inputs)) {
+            if (Array.isArray(arg) && arg.length === 2 && Number.isInteger(arg[1]) && output[arg[0]]) include(arg);
+        }
+    }
+    for (const port of ["video_vae", "audio_vae"]) {
+        if (!Array.isArray(inputs?.[port])) throw Error(t("importVae"));
+        include(inputs[port]);
+    }
+    prompt.minimax_import = { class_type: "MiniMaxClipBinImportVideo",
+        inputs: { ...fields, video_vae: inputs.video_vae, audio_vae: inputs.audio_vae } };
+    return prompt;
+}
+
+async function queueVideoImport(prompt, status) {
+    const res = await api.fetchApi("/prompt", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt, client_id: api.clientId }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.prompt_id) throw Error(data.error?.message || JSON.stringify(data));
+    const id = data.prompt_id;
+    const progress = ({ detail }) => {
+        if (detail.prompt_id === id && detail.node === "minimax_import" && detail.max > 0)
+            status.textContent = t("importRunning") + " " + Math.round(detail.value * 100 / detail.max) + "%";
+    };
+    api.addEventListener("progress", progress);
+    try {
+        for (let i = 0; i < 1200; i++) {
+            await new Promise(resolve => setTimeout(resolve, 1500));
+            const response = await api.fetchApi("/history/" + encodeURIComponent(id));
+            if (!response.ok) continue;
+            const job = (await response.json())[id];
+            if (!job) continue;
+            const clip = job.outputs?.minimax_import?.imported_clip?.[0];
+            if (clip) return clip;
+            const failure = job.status?.messages?.find(([type]) => type === "execution_error");
+            throw Error(failure?.[1]?.exception_message || t("importFailed"));
+        }
+        throw Error(t("importTimeout"));
+    } finally {
+        api.removeEventListener("progress", progress);
+    }
+}
+
+function openImportDialog(node, project, parent, onDone) {
+    const zh = getComfyLocale() === "zh";
+    const label = (cn, en) => zh ? cn : en;
+    if (["video_vae", "audio_vae"].some(port => node.inputs?.find(i => i.name === port)?.link == null)) {
+        alert(t("importVae"));
+        return;
+    }
+    const dialog = document.createElement("dialog");
+    dialog.className = "minimax-import";
+    const add = (tag, text = "", container = dialog) => {
+        const el = document.createElement(tag);
+        el.textContent = text;
+        container.appendChild(el);
+        return el;
+    };
+    add("strong", parent ? t("importAfter") + " · " + clipName(parent) : t("importVideo") + " · " + project);
+    const drop = add("label", label("点击选择或拖入视频", "Choose or drop a video"));
+    const file = add("input", "", drop);
+    file.type = "file";
+    file.accept = ".mp4,.mov,.webm,.mkv,.avi,.m4v";
+    file.hidden = true;
+    const preview = add("video");
+    preview.controls = true;
+    preview.hidden = true;
+    const range = add("section");
+    range.hidden = true;
+    const sliders = ["IN", "OUT"].map(title => {
+        const slider = add("input", "", add("label", title, range));
+        slider.type = "range";
+        slider.min = 0;
+        slider.step = "0.001";
+        return slider;
+    });
+    const [first, last] = sliders;
+    const summary = add("div", "", range);
+    const name = add("input", "", add("label", label("镜头名称", "Shot name")));
+    name.maxLength = 60;
+    const sound = add("input", "", add("label", label("保留原声", "Keep audio")));
+    sound.type = "checkbox";
+    sound.checked = true;
+    const status = add("small", label("默认选择整段，按 H3 帧数对齐并保留片尾。原片保存在 input/minimax_import。",
+        "Full range by default, aligned to the end. Original saved to input/minimax_import."));
+    const hint = status.textContent;
+    const actions = add("footer");
+    const cancel = add("button", label("关闭", "Close"), actions);
+    const submit = add("button", label("确认入库", "Import"), actions);
+    let source, url, busy = false;
+    submit.disabled = true;
+    const update = moved => {
+        let a = +first.value, b = +last.value;
+        if (moved === first) b = Math.max(a, b);
+        else a = Math.min(a, b);
+        first.value = a;
+        last.value = b;
+        const count = Math.round((b - a) * 24);
+        const frames = count < 5 ? 0 : 5 + 17 * Math.floor((count - 5) / 17);
+        submit.disabled = busy || !frames;
+        summary.textContent = frames ? label("预计入库 ", "Estimated ") +
+            Math.max(0, b - frames / 24).toFixed(3) + " – " + b.toFixed(3) + " s · " + frames + " f · 24 fps"
+            : label("请至少选择 5 帧", "Select at least 5 frames");
+        if (moved) preview.currentTime = +moved.value;
+    };
+    sliders.forEach(slider => slider.oninput = () => update(slider));
+    function choose(item) {
+        if (!item || busy) return;
+        source = item;
+        status.textContent = hint;
+        name.value = item.name.replace(/\.[^.]+$/, "").slice(0, 60);
+        if (url) URL.revokeObjectURL(url);
+        range.hidden = true;
+        submit.disabled = true;
+        preview.hidden = false;
+        preview.src = url = URL.createObjectURL(item);
+    }
+    preview.onloadedmetadata = () => {
+        if (!Number.isFinite(preview.duration)) return preview.onerror();
+        range.hidden = false;
+        first.max = last.max = preview.duration;
+        last.value = preview.duration;
+        first.value = 0;
+        update();
+        preview.currentTime = +first.value;
+    };
+    preview.onerror = () => {
+        range.hidden = preview.hidden = true;
+        status.textContent = label("浏览器无法预览，将选择整段视频。", "No browser preview. Using the full video.");
+        submit.disabled = busy;
+    };
+    file.onchange = () => choose(file.files[0]);
+    dialog.ondragover = e => e.preventDefault();
+    dialog.ondrop = e => { e.preventDefault(); e.stopPropagation(); choose(e.dataTransfer.files[0]); };
+    cancel.onclick = () => dialog.close();
+    dialog.onclose = () => {
+        preview.pause();
+        if (url) URL.revokeObjectURL(url);
+        dialog.remove();
+    };
+    submit.onclick = async () => {
+        if (busy || !source) return;
+        busy = true;
+        preview.pause();
+        for (const control of [file, name, sound, ...sliders]) control.disabled = true;
+        submit.disabled = true;
+        status.textContent = label("正在上传…", "Uploading…");
+        try {
+            const { output } = await app.graphToPrompt();
+            const prompt = buildImportPrompt(output, node.id, {
+                project, parent: parent?.clip_id || "", name: name.value, keep_audio: sound.checked,
+                start: range.hidden ? 0 : +first.value,
+                // Let FFmpeg read through EOF even when browser duration is rounded.
+                end: range.hidden || +last.value >= preview.duration - 0.001 ? 0 : +last.value,
+            });
+            const body = new FormData();
+            body.append("image", source);
+            body.append("subfolder", "minimax_import");
+            body.append("type", "input");
+            const upload = await api.fetchApi("/upload/image", { method: "POST", body });
+            if (!upload.ok) throw Error(label("上传失败 ", "Upload failed ") + upload.status);
+            prompt.minimax_import.inputs.filename = (await upload.json()).name;
+            status.textContent = t("importRunning");
+            const id = await queueVideoImport(prompt, status);
+            dialog.close();
+            onDone(id);
+        } catch (err) {
+            busy = submit.disabled = false;
+            for (const control of [file, name, sound, ...sliders]) control.disabled = false;
+            status.textContent = err.message;
+            if (!dialog.open) alert(err.message);
+        }
+    };
+    document.body.appendChild(dialog);
+    dialog.showModal();
+}
+
 function setupClipBinPickerWidget(node) {
     let closeCurrentModal = null;
     let activeNameEditor = null;
@@ -1407,6 +1612,29 @@ function setupClipBinPickerWidget(node) {
         advBtn.className = "minimax-util-btn" + (advancedOpen ? " active" : "");
     };
 
+    const importBtn = document.createElement("button");
+    function startImport(parent = null) {
+        const project = projectWidget?.value || "Default_Project";
+        openImportDialog(node, project, parent, id => {
+            if (disposed || project !== (projectWidget?.value || "Default_Project")) return;
+            searchInput.value = searchQuery = "";
+            if (ratingFilterWidget) ratingFilterWidget.value = RATING_OPTIONS[0].value;
+            if (modeWidget) modeWidget.value = MODE_OPTIONS[0].value;
+            if (customPathWidget) customPathWidget.value = "";
+            if (exportStartWidget) exportStartWidget.value = "";
+            if (parent) collapsedNodes.delete(parent.clip_id);
+            selectSourceClip(id);
+            node.graph?.change?.();
+            loadClips();
+        });
+    }
+    if (isTreePickerNode) {
+        importBtn.className = "minimax-util-btn";
+        importBtn.style.gridColumn = "1 / -1";
+        importBtn.innerText = t("importVideo");
+        importBtn.onclick = () => startImport();
+        utilRow.appendChild(importBtn);
+    }
     utilRow.appendChild(refreshBtn);
     utilRow.appendChild(rescanBtn);
     utilRow.appendChild(advBtn);
@@ -1448,6 +1676,7 @@ function setupClipBinPickerWidget(node) {
         branchCutResetBtn.innerText = t("branchCutResetBtn");
         advInput.placeholder = t("advPathPlaceholder");
         refreshBtn.innerText = t("btnRefresh");
+        importBtn.innerText = t("importVideo");
         refreshBtn.title = t("btnRefreshTitle");
         if (!rescanBtn.disabled) rescanBtn.innerText = t("btnRescan");
         rescanBtn.title = t("btnRescanTitle");
@@ -2666,7 +2895,7 @@ function setupClipBinPickerWidget(node) {
                 ctx.fill();
             }
 
-            const shotLabel = String(clipName(clip) || t("shotFallback"));
+            const shotLabel = (clip.import_info ? "📥 " : "") + String(clipName(clip) || t("shotFallback"));
             ctx.font = "600 14px 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif";
             const maxTitleW = TREE_CARD_W - (isTitleHovered ? 46 : 24);
             ctx.fillStyle = "#f8fafc";
@@ -3792,6 +4021,16 @@ function setupClipBinPickerWidget(node) {
             seekCanvasScrubFrame(activeScrubClip, cutVal / fps);
         }
         if (!isPanningCanvas) requestCanvasDraw();
+    });
+    if (isTreePickerNode) treeCanvas.addEventListener("contextmenu", e => {
+        const { localX, localY, worldX, worldY } = eventToCanvasCoords(e);
+        if (isInsideMinimap(localX, localY)) return;
+        const clip = hitTestCanvas(worldX, worldY)?.entry?.item?.clip;
+        if (!clip?.clip_id || !lastLoadedClips.some(c => c.clip_id === clip.clip_id)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        stopCanvasHoverVideo();
+        startImport(clip);
     });
     treeCanvas.addEventListener("dblclick", (e) => {
         e?.stopPropagation?.();
@@ -5001,6 +5240,33 @@ function setupClipBinPickerWidget(node) {
                 <span class="value" id="minimax-modal-stars-container"></span>
             </div>
         `;
+        const resolutionRow = document.createElement("div");
+        resolutionRow.className = "minimax-modal-row";
+        const resolutionLabel = document.createElement("span");
+        resolutionLabel.className = "label";
+        resolutionLabel.textContent = t("modalResolutionLabel");
+        const resolutionValue = document.createElement("span");
+        resolutionValue.className = "value minimax-modal-resolution";
+        function updateResolution() {
+            let width = video.videoWidth, height = video.videoHeight;
+            if (!width || !height) {
+                // Older H3 clips stored half-size resolution metadata.
+                const shape = clip.video_shape;
+                if (Array.isArray(shape) && shape.length === 5 && shape[1] === 24) {
+                    width = shape[4] * 16;
+                    height = shape[3] * 16;
+                } else if (Array.isArray(clip.resolution)) {
+                    [width, height] = clip.resolution;
+                }
+            }
+            resolutionValue.textContent = [width, height].every(n => Number.isSafeInteger(n) && n > 0)
+                ? `${width} × ${height}` : t("modalUnknown");
+        }
+        updateResolution();
+        video.addEventListener("loadedmetadata", updateResolution);
+        resolutionRow.appendChild(resolutionLabel);
+        resolutionRow.appendChild(resolutionValue);
+        metaContent.appendChild(resolutionRow);
         const parentRow = document.createElement("div");
         parentRow.className = "minimax-modal-row";
         const parentLabel = document.createElement("span");
@@ -5720,7 +5986,7 @@ function setupClipBinPickerWidget(node) {
             titleButton.className = "minimax-clip-title-button";
             const shotName = document.createElement("span");
             shotName.className = "minimax-clip-shot-name";
-            shotName.innerText = clipName(clip) || t("shotFallback");
+            shotName.innerText = (clip.import_info ? "📥 " : "") + (clipName(clip) || t("shotFallback"));
             if (versionRejoins.has(clip.clip_id)) {
                 shotName.innerText += ` · ${t(clip.bridge_rejoin_clip_id ? (clip.bridge_original_clip_id ? "versionRetake" : "versionTailConnect") : "versionOriginal")}`;
             }

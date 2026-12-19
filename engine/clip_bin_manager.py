@@ -122,6 +122,7 @@ class ClipMeta:
     bridge_rejoin_overlap_frames: Optional[int] = None
     minimax_identity_refs_json: str = "[]"
     minimax_sink_anchors_json: str = "[]"
+    import_info: Optional[Dict[str, Any]] = None
 
 
 def get_base_bin_dir() -> str:
@@ -433,6 +434,9 @@ def encode_images_to_mp4(
 
     ffmpeg_bin = shutil.which("ffmpeg")
     if not ffmpeg_bin:
+        from .timeline_session_manager import get_ffmpeg_path
+        ffmpeg_bin = get_ffmpeg_path()
+    if not ffmpeg_bin:
         logger.warning("[Clip Bin] ffmpeg executable not found in PATH; skipping video encoding.")
         return False
 
@@ -506,7 +510,7 @@ def encode_images_to_mp4(
                 for start in range(0, N, 8):
                     chunk = images[start:start + 8, ..., :3].detach().clamp(0, 1).mul(255)
                     chunk = chunk.to(device="cpu", dtype=torch.uint8).contiguous()
-                    proc.stdin.write(bytes(chunk.untyped_storage()))
+                    proc.stdin.write(memoryview(chunk.numpy()).cast("B"))
                 proc.stdin.close()
                 proc.wait(timeout=120)
             except BaseException:
@@ -558,6 +562,7 @@ def save_clip_asset(
     parent_end_frames: Optional[int] = None,
     link_type: str = "continue",
     bridge_links: Optional[Dict[str, Any]] = None,
+    import_info: Optional[Dict[str, Any]] = None,
 ) -> Tuple[ClipMeta, str, Image.Image]:
     """Packages and persists a complete MiniMax Clip Bin asset.
     
@@ -600,7 +605,10 @@ def save_clip_asset(
     # Ignore 1-frame thumbnail tensors when the latent spans multiple frames.
     from .h3_grid import latent_steps_to_pixel_frames
     latent_frame_count = latent_steps_to_pixel_frames(video_cpu.shape[2])
-    if (
+    if import_info:
+        # Streaming imports only retain the two poster frames in memory.
+        frame_count = latent_frame_count
+    elif (
         images is not None
         and isinstance(images, torch.Tensor)
         and images.ndim == 4
@@ -633,7 +641,9 @@ def save_clip_asset(
         frames=frame_count,
         latent_frames=latent_frame_count,
         duration_seconds=duration,
-        resolution=[video_cpu.shape[4] * 8, video_cpu.shape[3] * 8],  # Approximate pixel WxH
+        resolution=([images.shape[2], images.shape[1]] if import_info else
+                    [video_cpu.shape[4] * 8, video_cpu.shape[3] * 8]),
+        import_info=import_info,
         fps=fps,
         video_shape=list(video_cpu.shape),
         audio_shape=list(audio_cpu.shape) if audio_cpu is not None else None,
@@ -712,6 +722,8 @@ def save_clip_asset(
                     logger.warning("[Clip Bin] Failed to copy source video from '%s': %s", src_video, e)
 
         # If no source video, but images provided, auto-encode with ffmpeg
+        if import_info and not video_saved:
+            raise RuntimeError("Failed to archive imported video")
         if not video_saved and images is not None:
             dest_video = os.path.join(clip_dir, "video.mp4")
             if encode_images_to_mp4(images, dest_video, fps=fps, audio_dict=audio_dict):

@@ -191,8 +191,11 @@ class TestNodesAndPipeline(unittest.TestCase):
         self.assertEqual(list(tree_types["required"].keys()), ["project_name", "mode", "filter_rating", "clip_selection"])
 
         # Appending widgets preserves existing workflow widget indices.
-        for types in (picker_types, tree_types):
-            self.assertEqual(list(types["optional"].keys())[-3:], ["view_mode", "export_replacement", "bridge_selection"])
+        original = list(picker_types["optional"])
+        self.assertEqual(original[-3:], ["view_mode", "export_replacement", "bridge_selection"])
+        self.assertEqual(list(tree_types["optional"]), original + ["video_vae", "audio_vae"])
+        for port in ("video_vae", "audio_vae"):
+            self.assertEqual(tree_types["optional"][port][0], "VAE")
 
         # Check default view_mode settings
         self.assertEqual(picker_types["optional"]["view_mode"][1]["default"], "Deck (卡片流)")

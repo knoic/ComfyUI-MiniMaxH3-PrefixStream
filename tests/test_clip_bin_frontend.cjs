@@ -58,6 +58,7 @@ class Element {
         created_at: '2026-09-08 12:00:00', frames: 124, duration_seconds: 5.16, fps: 24,
         rating: 4, has_video: true, video_url: '/view?filename=shot1.mp4' };
     const clip2 = { clip_id: hostile, shot_tag: hostile, prompt: hostile, parent_clip_id: 'shot1_id',
+        video_shape: [1, 24, 37, 48, 84], resolution: [672, 384],
         created_at: hostile, frames: hostile, duration_seconds: hostile, fps: hostile,
         rating: 3, has_video: true, video_url: '/view?filename=video.mp4' };
     let clips = [{ ...clip1, has_video: false, video_url: '' }, clip2];
@@ -91,6 +92,17 @@ class Element {
         .replace(/^import .*;\r?\n/gm, '')
         .replaceAll('import.meta.url', '"https://localhost/extensions/clip_bin_picker.js"');
     vm.runInContext(source, context);
+    const graph = {
+        1: {class_type: 'VAELoader', inputs: {vae_name: 'video'}},
+        2: {class_type: 'VAELoader', inputs: {vae_name: 'audio'}},
+        3: {class_type: 'MiniMaxClipBinTreePicker', inputs: {video_vae: ['1', 0], audio_vae: ['2', 0]}},
+        4: {class_type: 'KSampler', inputs: {latent_image: ['3', 0]}},
+        5: {class_type: 'MiniMaxClipBinSaver', inputs: {latent: ['4', 0]}},
+    };
+    const isolated = context.buildImportPrompt(graph, 3, {project: 'A', parent: 'clip1'});
+    assert.deepEqual(Object.keys(isolated), ['1', '2', 'minimax_import']);
+    assert.equal(isolated.minimax_import.inputs.parent, 'clip1');
+    assert.throws(() => context.buildImportPrompt(graph, 4, {}));
     const longTitle = 'S03_SH02 小巷深处的那扇门 · 第二版';
     const textMetrics = { measureText: text => ({ width: Array.from(text).length * 8 }) };
     assert.match(context.fitClipTitle(textMetrics, longTitle, 128), /^S03.*….*第二版$/,
@@ -186,6 +198,13 @@ class Element {
 
     const beforeDetails = htmlWrites.length;
     videoDetails.onclick({ stopPropagation() {} });
+    const resolution = elements.find(e => e.className === 'value minimax-modal-resolution');
+    assert.equal(resolution.textContent, '1344 × 768');
+    const detailVideo = elements.find(e => e.className === 'minimax-modal-video');
+    detailVideo.videoWidth = 1080;
+    detailVideo.videoHeight = 1920;
+    detailVideo.dispatch('loadedmetadata');
+    assert.equal(resolution.textContent, '1080 × 1920');
     assert.ok(elements.find(e => e.className === 'minimax-modal-video'), 'Details opens the video and information together');
     const renderedDetails = htmlWrites.slice(beforeDetails).find(value => value.includes('prompt-content'));
     assert.ok(renderedDetails, 'one Details click renders the prompt');

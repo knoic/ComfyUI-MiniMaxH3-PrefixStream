@@ -7,13 +7,13 @@
 用原生分流遮罩（Native Masked AV）低侵入接力生成，配合 **2D Canvas 故事板树谱** 与 **多窗口组合 Latent 连续解码**，从根源上解决分段续写的画质与音质劣化问题。
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.4.0-blue.svg)]()
+[![Version](https://img.shields.io/badge/version-2.5.0-blue.svg)]()
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-green.svg)]()
 [![Model](https://img.shields.io/badge/model-MiniMax--H3-orange.svg)]()
 
 [English](README_EN.md) · **[English Node Guide](docs/USER_GUIDE_EN.md)** · **[中文节点指南](docs/USER_GUIDE_CN.md)**
 
-[演示视频](#-演示视频) · [核心特性](#-核心特性) · [最新更新](#-最新更新) · [核心节点](#-核心节点) · [安装与验证](#-安装与验证)
+[演示视频](#-演示视频) · [导入视频](#import-video) · [核心特性](#-核心特性) · [最新更新](#-最新更新) · [核心节点](#-核心节点) · [安装与验证](#-安装与验证)
 
 </div>
 
@@ -40,6 +40,26 @@ https://github.com/user-attachments/assets/6366a7d1-8607-4f9c-bf29-95c7ac4cd92b
 ---
 
 ## 📦 最新更新
+
+<a id="import-video"></a>
+
+### v2.5.0 · 将已有视频导入为镜头
+
+在 **MiniMax H3 Clip Bin Tree Picker** 中选择视频，点击 **确认入库**。默认选择整段视频，没有固定的 8 秒上限。插件分块编码画面和声音，最终保存为**一个镜头**，自动选中后即可续写。
+
+![在镜头树左侧栏导入视频，拖动 IN 选择片段，入库后双击镜头查看分辨率](assets/readme/import-video-zh.gif)
+
+*动图使用示例项目演示实际镜头库界面，编码进度为模拟数据。*
+
+**首次接线**　将支持编码的 H3 视频 VAE 接到 `video_vae`，音频 VAE 接到 `audio_vae`。可以复用工作流里的加载器。即使素材无声，也要连接音频 VAE。请确保环境中有 `ffmpeg` 和 `ffprobe`。
+
+1. **选择镜头位置。** 滚动到镜头库左侧栏底部，点击「＋ 导入视频」创建独立镜头。要接在已有镜头后面，右键点击树中的目标镜头，按切镜关系导入。
+2. **选择文件和区间。** 拖入或选择文件。浏览器能预览时，可拖动 **IN / OUT** 只取一段。检查预计入库区间，按需修改镜头名称或取消「保留原声」。无声或静音素材会编码为静音音轨。
+3. **确认并查看。** 点击「确认入库」。导入任务单独排队，不触发采样器。完成后双击镜头树中的新镜头画面，在详情右栏查看「视频分辨率」。
+
+**为什么入库时长可能略短？** 画面转为 24 fps 后，插件从选区开头裁去最多 16 帧，让帧数符合 H3 时间网格并保留片尾。动图中选取 12 秒视频的最后 10 秒，240 帧对齐后保留 226 帧，约 9.42 秒。选区至少需要 5 帧。
+
+画幅优先跟随父镜头或项目已有的 H3 镜头，比例不同时居中裁剪。完整原片保存在 ComfyUI 的 `input/minimax_import`，镜头库另存选区预览和音视频 Latent。
 
 ### v2.4.0 · 指定尾部上下文（首尾接续 / 闭环 / 尾锁新片头）
 
@@ -141,7 +161,7 @@ https://github.com/user-attachments/assets/6366a7d1-8607-4f9c-bf29-95c7ac4cd92b
 | **`MiniMax H3 Continuation Config`** | `MiniMaxH3/PrefixStream` | 选择续写预设，设置与上一段重叠的帧数。 |
 | **`MiniMax H3 Continuation Applier`** | `MiniMaxH3/PrefixStream` | 用上一段的结尾引导下一段生成。 |
 | **`MiniMax H3 Context AV VAE Decode`** | `MiniMaxH3/PrefixStream` | 预览本次新增的画面和声音。 |
-| **`MiniMax H3 Clip Bin Tree Picker`** | `MiniMaxH3/ClipBin` | 选择要续写、重拍或导出的片段。 |
+| **`MiniMax H3 Clip Bin Tree Picker`** | `MiniMaxH3/ClipBin` | [导入视频](#import-video)，选择要续写、重拍或导出的片段。 |
 | **`MiniMax H3 Clip Bin Saver (PrefixStream)`** | `MiniMaxH3/ClipBin` | 将片段和它在故事板中的位置保存到项目。 |
 | **`MiniMax H3 Clip Bin Lineage Decode`** | `MiniMaxH3/ClipBin` | 按所选路线合并片段，将画面和声音送到视频输出节点。 |
 

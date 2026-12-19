@@ -7,13 +7,13 @@
 Low-intrusion **Native Masked AV** continuation with a **2D Canvas Storyboard Tree** and **combined multi-window continuous AV VAE decoding** — solving long-form continuation degradation at the root.
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.4.0-blue.svg)]()
+[![Version](https://img.shields.io/badge/version-2.5.0-blue.svg)]()
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-green.svg)]()
 [![Model](https://img.shields.io/badge/model-MiniMax--H3-orange.svg)]()
 
 [简体中文](README.md) · **[English Node Guide](docs/USER_GUIDE_EN.md)** · [中文节点指南](docs/USER_GUIDE_CN.md)
 
-[Demo](#-demo-video) · [Features](#-features) · [Latest Updates](#-latest-updates) · [Core Nodes](#-core-nodes) · [Installation](#-installation)
+[Demo](#-demo-video) · [Import video](#import-video) · [Features](#-features) · [Latest Updates](#-latest-updates) · [Core Nodes](#-core-nodes) · [Installation](#-installation)
 
 </div>
 
@@ -40,6 +40,26 @@ https://github.com/user-attachments/assets/6366a7d1-8607-4f9c-bf29-95c7ac4cd92b
 ---
 
 ## 📦 Latest Updates
+
+<a id="import-video"></a>
+
+### v2.5.0 · Import an existing video as a clip
+
+Choose a video in **MiniMax H3 Clip Bin Tree Picker** and click **Import**. The full video is selected by default, with no fixed eight-second limit. The plugin encodes video and audio in chunks, saves them as **one clip**, and selects it for continuation.
+
+![Import a video from the left sidebar, drag IN to trim it, then double-click the new clip to check its resolution](assets/readme/import-video-en.gif)
+
+*The GIF shows the Clip Bin interface with a sample project and simulated encoding progress.*
+
+**One-time setup** — Connect an H3 video VAE with an encoder to `video_vae` and an H3 audio VAE to `audio_vae`. You can reuse the loaders in your workflow. Both connections are required even for silent footage. Make sure `ffmpeg` and `ffprobe` are available.
+
+1. **Choose where the clip goes.** Scroll to the bottom of the left sidebar and click **+ Import video** for a standalone clip. To insert a scene cut after an existing clip, right-click that clip in the tree.
+2. **Choose a file and range.** Drop a file or use the file picker. If your browser can preview the video, drag **IN / OUT** to select a shorter range. Check the estimated range, edit the shot name or clear **Keep audio**. Muted clips and videos without audio get a silent track.
+3. **Import and inspect.** Click **Import**. The job runs separately in the queue without triggering the sampler. Double-click the new clip’s thumbnail in the tree to see **Video resolution** in the right panel.
+
+**Why can the saved clip be slightly shorter?** After conversion to 24 fps, the plugin trims up to 16 frames from the start of the selection to fit the H3 frame grid while preserving the ending. In the walkthrough, the last 10 seconds of a 12-second video yield 240 frames. After alignment, the clip contains 226 frames, or about 9.42 seconds. Select at least 5 frames.
+
+The import uses the parent clip’s dimensions or those of an existing H3 clip in the project. Different aspect ratios are center-cropped. ComfyUI keeps the original upload in `input/minimax_import`. The Clip Bin stores a preview of the selected range and its video and audio latents.
 
 ### v2.4.0 · Tail-Context Continuation (Head-to-Tail, Loops & Tail-Locked Openings)
 
@@ -141,7 +161,7 @@ In this example, Shot 10 continues Shot 9. The **preview** shows the 85 new fram
 | **`MiniMax H3 Continuation Config`** | `MiniMaxH3/PrefixStream` | Choose a preset and how many frames to reuse. |
 | **`MiniMax H3 Continuation Applier`** | `MiniMaxH3/PrefixStream` | Use the previous clip’s ending to guide the next one. |
 | **`MiniMax H3 Context AV VAE Decode`** | `MiniMaxH3/PrefixStream` | Preview the new frames and audio. |
-| **`MiniMax H3 Clip Bin Tree Picker`** | `MiniMaxH3/ClipBin` | Pick a clip to continue, retake or export. |
+| **`MiniMax H3 Clip Bin Tree Picker`** | `MiniMaxH3/ClipBin` | [Import a video](#import-video) or pick a clip to continue, retake or export. |
 | **`MiniMax H3 Clip Bin Saver (PrefixStream)`** | `MiniMaxH3/ClipBin` | Save the clip and its place in the project. |
 | **`MiniMax H3 Clip Bin Lineage Decode`** | `MiniMaxH3/ClipBin` | Join the selected clips and send video and audio to the output node. |
 

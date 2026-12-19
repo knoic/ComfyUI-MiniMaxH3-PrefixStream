@@ -154,10 +154,27 @@
       "3": { "name": "导出报告", "tooltip": "包含镜头数量、重叠裁切与时长详情的文本报告。" }
     }
   },
+  "MiniMaxClipBinImportVideo": {
+    "display_name": "MiniMax H3 视频入库",
+    "description": "从镜头树发起导入，将上传视频编码为一个镜头。",
+    "inputs": {
+      "video_vae": { "name": "视频 VAE", "tooltip": "支持编码的 H3 视频 VAE。" },
+      "audio_vae": { "name": "音频 VAE", "tooltip": "H3 音频 VAE，无声视频也需要。" },
+      "filename": { "name": "视频文件", "tooltip": "上传到 input/minimax_import 的文件名。" },
+      "project": { "name": "项目", "tooltip": "镜头保存到的媒体库项目。" },
+      "parent": { "name": "前置镜头", "tooltip": "切镜前的镜头 ID，留空时创建独立镜头。" },
+      "name": { "name": "镜头名称", "tooltip": "留空时采用不含扩展名的文件名。" },
+      "start": { "name": "入点", "tooltip": "选区起点，单位为秒。" },
+      "end": { "name": "出点", "tooltip": "选区终点，单位为秒。填 0 读取到片尾。" },
+      "keep_audio": { "name": "保留原声", "tooltip": "使用原音轨，无声或关闭时编码静音。" }
+    }
+  },
   "MiniMaxClipBinTreePicker": {
     "display_name": "MiniMax H3 媒体库故事板树谱",
     "description": "2D 画布故事板血缘树工作台：浏览分支、选定接力源、设定导出区间与一键仅导出。",
     "inputs": {
+      "video_vae": { "name": "视频 VAE", "tooltip": "导入视频时连接具备编码能力的 H3 视频 VAE。" },
+      "audio_vae": { "name": "音频 VAE", "tooltip": "导入视频时连接 H3 音频 VAE，无声视频也需要。" },
       "project_name": { "name": "项目名称", "tooltip": "要浏览与加载镜头的媒体库项目文件夹名称。" },
       "mode": { "name": "续写模式", "tooltip": "自动模式按库状态决定首段或接力；强制新建忽略历史；严格接力要求必须选中已有镜头。" },
       "filter_rating": { "name": "星级筛选", "tooltip": "仅展示不低于选定星级的候选镜头。" },
