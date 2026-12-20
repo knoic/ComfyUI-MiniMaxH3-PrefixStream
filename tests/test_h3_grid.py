@@ -43,7 +43,7 @@ class TestH3Grid(unittest.TestCase):
         self.assertFalse(cfg.is_cache_enabled())
         self.assertEqual(cfg.rolling_frames, 39)
         self.assertEqual(cfg.rolling_latent_frames, 12)
-        self.assertAlmostEqual(cfg.spectral_clamp_strength, 0.55)
+        self.assertAlmostEqual(cfg.spectral_clamp_strength, 0.0)
         self.assertAlmostEqual(cfg.dit_feature_guard, 0.55)
         self.assertAlmostEqual(cfg.ref_lighting_balance, 1.6)
 

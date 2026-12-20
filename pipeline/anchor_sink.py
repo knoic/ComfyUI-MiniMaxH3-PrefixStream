@@ -958,7 +958,7 @@ def root_anchored_calibrate_video_latent(
 def make_root_calibrated_outer_sample_wrapper(
     root_spectral_baseline: Dict[str, torch.Tensor],
     prefix_steps: int,
-    spectral_clamp_strength: float = 0.55,
+    spectral_clamp_strength: float = 0.0,
 ):
     """Build WrappersMP.OUTER_SAMPLE wrapper for general-mode root photometric & flat-HF calibration."""
     clamp_s = max(0.0, min(1.0, float(spectral_clamp_strength or 0.0)))

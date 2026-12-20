@@ -112,7 +112,7 @@ class KVCacheConfig:
     audio_continuation_mode: str = "Auto (Recommended)"
     anchor_sink_mode: str = "Off (Default)"
     tail_noise_aug: float = 0.0
-    spectral_clamp_strength: float = 0.55
+    spectral_clamp_strength: float = 0.0
     dit_feature_guard: float = 0.55
     ref_lighting_balance: float = 1.6
 

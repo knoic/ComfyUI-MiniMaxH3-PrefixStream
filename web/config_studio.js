@@ -13,11 +13,11 @@ if (typeof document !== "undefined" && !document.getElementById(styleId)) {
 const CONFIG_I18N = {
     zh: {
         presetFixed: "🎯 固定机位",
-        presetFixedTitle: "固定三脚架机位长接力：首尾双锚定 + 阶梯加噪 0.08 + 双尺度限幅/白点锚定 0.55 + 质感护盾 0.55 + 光影倾斜 x1.6",
+        presetFixedTitle: "固定三脚架机位长接力：首尾双锚定 + 阶梯加噪 0.08 + 双尺度限幅/白点锚定 0 + 质感护盾 0.55 + 光影倾斜 x1.6",
         presetRoPE: "🌊 无图60s+",
-        presetRoPETitle: "无 ref_img 纯文生视频 60s+ 长接力：4点景别匹配 Deep Sink + 阶梯加噪 0.05 + 双尺度限幅/白点锚定 0.55 + 质感护盾 0.55 + 双源光影 x1.6",
+        presetRoPETitle: "无 ref_img 纯文生视频 60s+ 长接力：4点景别匹配 Deep Sink + 阶梯加噪 0.05 + 双尺度限幅/白点锚定 0 + 质感护盾 0.55 + 双源光影 x1.6",
         presetStd: "⚡ 一镜到底 ★",
-        presetStdTitle: "推荐开箱默认（60s+ 零切镜验证）：原生 AV 遮罩 + 环内双尺度限幅/p95白点/p15阴影锚定 0.55 + 质感护盾 0.55 + 接缝护盾光影 x1.6",
+        presetStdTitle: "推荐开箱默认：原生 AV 遮罩 + 环内双尺度限幅/p95白点/p15阴影锚定 0 + 质感护盾 0.55 + 接缝护盾光影 x1.6",
         secAnchor: "首段防劣化策略",
         anchorOff: "⚪ 关闭 (常规续写)",
         anchorOffSub: "仅接上一段尾巴",
@@ -75,11 +75,11 @@ const CONFIG_I18N = {
     },
     en: {
         presetFixed: "🎯 Fixed Shot",
-        presetFixedTitle: "Locked-tripod chain: Keystone + Late Lock + aug 0.08 + dual-scale/p95 clamp 0.55 + feature guard 0.55 + light tilt x1.6",
+        presetFixedTitle: "Locked-tripod chain: Keystone + Late Lock + aug 0.08 + dual-scale/p95 clamp 0 + feature guard 0.55 + light tilt x1.6",
         presetRoPE: "🌊 No-Ref 60s+",
-        presetRoPETitle: "60s+ continuation without ref_img: framing-matched Deep Sink + aug 0.05 + dual-scale/p95 clamp 0.55 + feature guard 0.55 + dual tilt x1.6",
+        presetRoPETitle: "60s+ continuation without ref_img: framing-matched Deep Sink + aug 0.05 + dual-scale/p95 clamp 0 + feature guard 0.55 + dual tilt x1.6",
         presetStd: "⚡ One-Take ★",
-        presetStdTitle: "Recommended out-of-the-box default (verified 60s+ zero-cut): Native Masked AV + dual-scale/p95/p15 clamp 0.55 + feature guard 0.55 + seam-guarded tilt x1.6",
+        presetStdTitle: "Recommended out-of-the-box default: Native Masked AV + dual-scale/p95/p15 clamp 0 + feature guard 0.55 + seam-guarded tilt x1.6",
         secAnchor: "Root Anchor & Anti-Drift",
         anchorOff: "⚪ Off (Standard)",
         anchorOffSub: "Tail context only",
@@ -297,7 +297,7 @@ function setupCacheConfigWidget(node) {
             setWidgetVal("cache_mode", RAW_CACHE_MODES.native);
             setWidgetVal("audio_continuation_mode", RAW_AUDIO_MODES.auto);
             setWidgetVal("audio_tail_carryover", RAW_CARRY_MODES.match);
-            setWidgetVal("spectral_clamp_strength", 0.55);
+            setWidgetVal("spectral_clamp_strength", 0.0);
             setWidgetVal("dit_feature_guard", 0.55);
             setWidgetVal("ref_lighting_balance", 1.6);
             if (p.key === "fixed") {
@@ -635,7 +635,7 @@ function setupCacheConfigWidget(node) {
         const feather = Number(getWidget("audio_feather_ticks")?.value ?? 0);
         const denoise = Number(getWidget("video_context_denoise")?.value ?? 0);
         const tailAug = Number(getWidget("tail_noise_aug")?.value ?? 0);
-        const spectralClamp = Number(getWidget("spectral_clamp_strength")?.value ?? 0.55);
+        const spectralClamp = Number(getWidget("spectral_clamp_strength")?.value ?? 0.0);
         const featureGuard = Number(getWidget("dit_feature_guard")?.value ?? 0.55);
         const refLight = Number(getWidget("ref_lighting_balance")?.value ?? 1.6);
 
@@ -654,7 +654,7 @@ function setupCacheConfigWidget(node) {
 
         // Quick preset highlights
         const hasAntiDriftBundle =
-            Math.abs(spectralClamp - 0.55) < 0.005 &&
+            Math.abs(spectralClamp) < 0.005 &&
             Math.abs(featureGuard - 0.55) < 0.005 &&
             Math.abs(refLight - 1.6) < 0.03;
         presetBtns.forEach(({ btn, def }) => {

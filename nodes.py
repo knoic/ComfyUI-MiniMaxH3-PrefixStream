@@ -271,8 +271,8 @@ class MiniMaxPrefixCacheConfigNode:
                     "tooltip": "【阶梯递减尾巴条件加噪（每步独立随机噪，默认 0.0 保一镜到底零切镜）】仅在搭配 Deep Sink / Origin 1f / Keystone 时建议设为 0.05~0.08；对 DiT 看到的续写前缀施加前重(1.8x)后轻(0.2x)条件噪，输出接缝原样无损。"
                 }),
                 "spectral_clamp_strength": ("FLOAT", {
-                    "default": 0.55, "min": 0.0, "max": 1.0, "step": 0.05,
-                    "tooltip": "【环内双尺度频谱限幅 + 3D RGB p95/p15 色彩白点锚定（CFG=1 原生，默认 0.55，0.0 关闭）】含 shift_video=12 免疫步进窗、3x3+5x5 双尺度平坦区高频限幅与 3D 线性 RGB 子空间高光(p95)/单向阴影底(y_p15)锚定（自动识别切镜绕行、不动发丝五官）。"
+                    "default": 0.0, "min": 0.0, "max": 1.0, "step": 0.05,
+                    "tooltip": "【环内双尺度频谱限幅 + 3D RGB p95/p15 色彩白点锚定（CFG=1 原生，默认 0.0 关闭）】含 shift_video=12 免疫步进窗、3x3+5x5 双尺度平坦区高频限幅与 3D 线性 RGB 子空间高光(p95)/单向阴影底(y_p15)锚定（自动识别切镜绕行、不动发丝五官）。"
                 }),
                 "dit_feature_guard": ("FLOAT", {
                     "default": 0.55, "min": 0.0, "max": 1.0, "step": 0.05,
@@ -300,7 +300,7 @@ class MiniMaxPrefixCacheConfigNode:
         audio_continuation_mode: str = "Auto (Recommended)",
         anchor_sink_mode: str = "Off (Default)",
         tail_noise_aug: float = 0.0,
-        spectral_clamp_strength: float = 0.55,
+        spectral_clamp_strength: float = 0.0,
         dit_feature_guard: float = 0.55,
         ref_lighting_balance: float = 1.6,
         **kwargs

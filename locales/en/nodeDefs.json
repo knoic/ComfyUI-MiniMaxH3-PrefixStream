@@ -37,7 +37,7 @@
       },
       "spectral_clamp_strength": {
         "name": "Spectral & White-Point Lock",
-        "tooltip": "Shift-invariant dual-scale (3x3+5x5) flat-region HF clamp + 3D RGB highlight (p95) & one-sided shadow-floor (y_p15) anchor in-loop and post-sample (CFG=1 native, default 0.55; auto-bypasses scene cuts)."
+        "tooltip": "Shift-invariant dual-scale (3x3+5x5) flat-region HF clamp + 3D RGB highlight (p95) & one-sided shadow-floor (y_p15) anchor in-loop and post-sample (CFG=1 native, default 0.0; auto-bypasses scene cuts)."
       },
       "dit_feature_guard": {
         "name": "DiT Feature Guard",

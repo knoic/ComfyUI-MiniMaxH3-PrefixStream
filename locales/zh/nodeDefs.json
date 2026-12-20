@@ -37,7 +37,7 @@
       },
       "spectral_clamp_strength": {
         "name": "环内频谱与白点锚定",
-        "tooltip": "去噪环内 + 采样后双尺度(3x3+5x5)频谱限幅与 3D RGB 高光(p95)/单向阴影底(y_p15)锚定（CFG=1 原生、兼容 shift_video=12、默认 0.55）：稳住 60s+ 肤质与白平衡，自动绕行真实切镜。"
+        "tooltip": "去噪环内 + 采样后双尺度(3x3+5x5)频谱限幅与 3D RGB 高光(p95)/单向阴影底(y_p15)锚定（CFG=1 原生、兼容 shift_video=12、默认 0.0）：稳住 60s+ 肤质与白平衡，自动绕行真实切镜。"
       },
       "dit_feature_guard": {
         "name": "DiT 隐层质感护盾",

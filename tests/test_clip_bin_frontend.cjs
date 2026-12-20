@@ -892,7 +892,7 @@ class Element {
         btn.onclick({ stopPropagation() {} });
         assert.equal(cfgStudioNode.widgets.find(w => w.name === 'anchor_sink_mode').value, expectedAnchor);
         assert.equal(cfgStudioNode.widgets.find(w => w.name === 'tail_noise_aug').value, expectedAug);
-        assert.equal(cfgStudioNode.widgets.find(w => w.name === 'spectral_clamp_strength').value, 0.55);
+        assert.equal(cfgStudioNode.widgets.find(w => w.name === 'spectral_clamp_strength').value, 0.0);
         assert.equal(cfgStudioNode.widgets.find(w => w.name === 'dit_feature_guard').value, 0.55);
         assert.equal(cfgStudioNode.widgets.find(w => w.name === 'ref_lighting_balance').value, expectedRefLight);
     }
