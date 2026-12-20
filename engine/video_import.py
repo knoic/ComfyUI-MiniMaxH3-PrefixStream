@@ -23,19 +23,45 @@ def input_video(filename):
     return path
 
 
-def canvas(project, parent, width, height):
+def display_size(video):
+    """Match FFmpeg autorotation and normalize non-square pixels for H3."""
+    width, height = video["width"], video["height"]
+    sar = video.get("sample_aspect_ratio", "").split(":")
+    if len(sar) == 2 and all(v.isdigit() and int(v) > 0 for v in sar):
+        width = max(1, math.floor(width * int(sar[0]) / int(sar[1]) + .5))
+    rotation = next((s["rotation"] for s in video.get("side_data_list", []) if "rotation" in s),
+                    video.get("tags", {}).get("rotate", 0))
+    return (height, width) if int(rotation) % 180 == 90 else (width, height)
+
+
+def canvas(project, parent, width, height, long_edge=0):
+    """Return padded canvas and visible picture dimensions in pixels."""
+    if type(long_edge) is not int or long_edge not in (-1, 0) and not 32 <= long_edge <= 4096:
+        raise ValueError("长边需为 32 至 4096 之间的整数")
     clips = load_project_index(project).get("clips", [])
     if parent:
         clips = [c for c in clips if c["clip_id"] == parent]
         if not clips:
             raise ValueError("父镜头已不存在，请刷新镜头库")
-    for clip in clips:
-        shape = clip.get("video_shape") or []
-        if len(shape) == 5 and shape[1] == 24:
-            # Older ClipMeta.resolution assumes 8x compression. H3 uses 16x.
-            return shape[4] * 16, shape[3] * 16
-    scale = min(1, math.sqrt(768 * 1344 / (width * height)))
-    return tuple(max(32, round(d * scale / 32) * 32) for d in (width, height))
+    target = None
+    if long_edge == 0:
+        for clip in clips:
+            shape = clip.get("video_shape") or []
+            if len(shape) == 5 and shape[1] == 24:
+                target = shape[4] * 16, shape[3] * 16
+                break
+    if target:
+        scale = min(target[0] / width, target[1] / height)
+    else:
+        edge = long_edge if long_edge > 0 else max(width, height)
+        if long_edge == 0 and width * height > 768 * 1344:
+            edge = math.floor(edge * math.sqrt(768 * 1344 / (width * height)) / 32) * 32
+        scale = edge / max(width, height)
+    picture = tuple(max(1, math.floor(d * scale + .5)) for d in (width, height))
+    w, h = target or tuple((d + 31) // 32 * 32 for d in picture)
+    if min(w, h) < 32 or max(w, h) > 4096 or w * h > 2097152:
+        raise ValueError("入库尺寸过大，请选择较小的长边（最多 2,097,152 像素）")
+    return w, h, *picture
 
 
 def run_media(args):
@@ -45,7 +71,7 @@ def run_media(args):
     return result.stdout
 
 
-def read_segment(path, project, parent, start, end, keep_audio):
+def read_segment(path, project, parent, start, end, keep_audio, long_edge=0):
     from .timeline_session_manager import get_ffmpeg_path, get_ffprobe_path
     ffmpeg, probe = get_ffmpeg_path(), get_ffprobe_path()
     if not ffmpeg or not probe:
@@ -53,15 +79,15 @@ def read_segment(path, project, parent, start, end, keep_audio):
     options = ["-v", "error", "-protocol_whitelist", "file",
                "-format_whitelist", "mov,matroska,webm,avi,flv,asf,gif"]
     info = json.loads(run_media([probe, *options, "-show_entries",
-        "stream=codec_type,width,height,duration:format=duration", "-of", "json", str(path)]))
+        "stream=codec_type,width,height,sample_aspect_ratio:stream_tags=rotate:stream_side_data=rotation",
+        "-of", "json", str(path)]))
     video = next((s for s in info["streams"] if s["codec_type"] == "video"), None)
     if not video:
         raise ValueError("文件没有视频轨道")
     if not (math.isfinite(start) and math.isfinite(end) and 0 <= start and (end == 0 or start < end)):
         raise ValueError("请选择有效的视频区间")
-    w, h = canvas(project, parent, video["width"], video["height"])
-    if min(w, h) < 32 or max(w, h) > 4096 or w * h > 2097152:
-        raise ValueError("项目分辨率超出导入范围")
+    source_size = display_size(video)
+    w, h, pw, ph = canvas(project, parent, *source_size, long_edge)
     command = [ffmpeg, "-nostdin", *options, "-ss", str(start), "-i", str(path)]
     # Count the actual CFR output, including for VFR sources without a duration.
     fps = "fps=24" + (f",trim=end={end - start}" if end else "")
@@ -74,10 +100,11 @@ def read_segment(path, project, parent, start, end, keep_audio):
     skip = (count - 5) % 17
     frames = count - skip
     vf = (f"{fps},trim=start_frame={skip},setpts=PTS-STARTPTS,"
-          f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1")
+          f"scale={pw}:{ph},format=rgb24,setsar=1,pad={w}:{h}:{(w-pw)//2}:{(h-ph)//2}:black")
     has_audio = keep_audio and any(s["codec_type"] == "audio" for s in info["streams"])
     start += skip / 24
-    info = dict(filename=path.name, start=start, end=start + frames / 24, audio=has_audio)
+    info = dict(filename=path.name, start=start, end=start + frames / 24, audio=has_audio,
+                source_size=source_size, picture_size=[pw, ph], long_edge=long_edge)
     return command, vf, w, h, frames, skip, info
 
 
@@ -189,6 +216,8 @@ class ImportVideo:
             "filename": ("STRING",), "project": ("STRING",), "parent": ("STRING",),
             "name": ("STRING",), "start": ("FLOAT",), "end": ("FLOAT",),
             "keep_audio": ("BOOLEAN",),
+        }, "optional": {
+            "long_edge": ("INT", {"default": 0, "min": -1, "max": 4096}),
         }}
 
     @classmethod
@@ -196,10 +225,11 @@ class ImportVideo:
         return float("nan")
 
     @torch.inference_mode()
-    def import_video(self, video_vae, audio_vae, filename, project, parent, name, start, end, keep_audio):
+    def import_video(self, video_vae, audio_vae, filename, project, parent, name, start, end, keep_audio,
+                     long_edge=0):
         from comfy.utils import ProgressBar
         path = input_video(filename)
-        command, vf, w, h, n, skip, info = read_segment(path, project, parent, start, end, keep_audio)
+        command, vf, w, h, n, skip, info = read_segment(path, project, parent, start, end, keep_audio, long_edge)
         ticks = round(n * 40 / 24)
         progress = ProgressBar(max(1, math.ceil((n - 5) / VIDEO_STRIDE)) + math.ceil(ticks / AUDIO_STRIDE) + 2)
         with tempfile.TemporaryDirectory(prefix="minimax_import_") as tmp:

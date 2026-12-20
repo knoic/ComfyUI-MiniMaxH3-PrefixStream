@@ -564,9 +564,12 @@ dialog.minimax-import {
     border-radius: 8px;
     cursor: pointer;
 }
-.minimax-import video { width: 100%; max-height: 32vh; background: black; }
-.minimax-import input:not([type=checkbox]) { flex: 1; min-width: 0; }
-.minimax-import input, .minimax-import button {
+.minimax-import label[hidden] { display: none; }
+.minimax-import video { width: 100%; max-height: 24vh; background: black; }
+.minimax-import-dimensions { color: #94d5ff; font-size: 13px; }
+.minimax-import-dimensions.invalid { color: #ffa598; }
+.minimax-import input:not([type=checkbox]), .minimax-import select { flex: 1; min-width: 0; }
+.minimax-import input, .minimax-import button, .minimax-import select {
     padding: 8px;
     border: 1px solid #464c5c;
     border-radius: 6px;
@@ -574,7 +577,20 @@ dialog.minimax-import {
     color: inherit;
 }
 .minimax-import small { color: #b9c6df; }
-.minimax-import footer { margin-bottom: 0; justify-content: flex-end; }
+.minimax-import footer {
+    position: sticky;
+    bottom: -20px;
+    background: #181b24;
+    margin: 0 0 -10px;
+    padding: 10px 0;
+    justify-content: flex-end;
+}
+@media (max-height: 850px) {
+    .minimax-import label { margin: 7px 0; }
+    .minimax-import > label:first-of-type { padding: 8px; }
+    .minimax-import input[type=range] { padding: 2px; }
+    .minimax-import video { max-height: 21vh; }
+}
 .minimax-import button { cursor: pointer; padding-inline: 16px; }
 .minimax-import button:last-child { background: #2563eb; color: white; }
 .minimax-import button:disabled { opacity: .5; cursor: default; }

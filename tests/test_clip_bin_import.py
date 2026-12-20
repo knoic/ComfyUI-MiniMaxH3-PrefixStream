@@ -10,7 +10,27 @@ from unittest.mock import Mock, patch
 import torch
 
 from engine.clip_bin_manager import load_clip_asset
-from engine.video_import import ImportVideo, input_video, read_segment
+from engine.video_import import ImportVideo, canvas, display_size, input_video, read_segment
+
+
+class TestCanvas(unittest.TestCase):
+    @patch("engine.video_import.load_project_index")
+    def test_locked_aspect(self, index):
+        index.return_value = {"clips": [{"clip_id": "a", "video_shape": [1, 24, 7, 48, 84]}]}
+        self.assertEqual(canvas("p", "a", 1080, 1920), (1344, 768, 432, 768))
+        self.assertEqual(canvas("p", "a", 1080, 1920, 1280), (736, 1280, 720, 1280))
+        self.assertEqual(canvas("p", "", 1920, 1080, -1), (1920, 1088, 1920, 1080))
+        self.assertEqual(canvas("p", "", 1920, 1080, 1024), (1024, 576, 1024, 576))
+        for invalid in [-2, 1, 4097, 1920.5, -1]:
+            with self.assertRaises(ValueError):
+                canvas("p", "", 3840, 2160, invalid)
+        index.return_value = {"clips": []}
+        self.assertEqual(canvas("p", "", 3840, 2160), (1344, 768, 1344, 756))
+
+    def test_display_geometry(self):
+        self.assertEqual(display_size(dict(width=1920, height=1080, side_data_list=[{"rotation": -90}])),
+                         (1080, 1920))
+        self.assertEqual(display_size(dict(width=720, height=576, sample_aspect_ratio="16:15")), (768, 576))
 
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "requires ffmpeg")
@@ -57,6 +77,23 @@ class TestImport(unittest.TestCase):
         for parent, end in [("", .05), ("", -1), ("missing", 1)]:
             with self.assertRaises(ValueError):
                 read_segment(self.path, "demo", parent, 0, end, True)
+
+    def test_custom_edge_reaches_vae_with_padding(self):
+        video, audio = Mock(), Mock()
+        video.encode.return_value = torch.zeros(1, 24, 7, 4, 6)
+        audio.encode.return_value = torch.zeros(1, 32, 2, 37)
+        result = ImportVideo().import_video(video, audio, self.path.name, "demo",
+                                            "", "", 0, 1, False, long_edge=80)
+        images = video.encode.call_args.args[0]
+        self.assertEqual(images.shape, (22, 64, 96, 3))
+        self.assertFalse(images[:, :8].any())
+        self.assertFalse(images[:, -8:].any())
+        self.assertFalse(images[:, :, :8].any())
+        self.assertFalse(images[:, :, -8:].any())
+        self.assertTrue(images[:, 8:56, 8:88].any())
+        meta = load_clip_asset("demo", result["ui"]["imported_clip"][0])[-1]
+        self.assertEqual(meta["resolution"], [96, 64])
+        self.assertEqual(meta["import_info"]["picture_size"], [80, 48])
 
     def test_full_movie_is_one_clip(self):
         path = self.path.with_name("long.mp4")

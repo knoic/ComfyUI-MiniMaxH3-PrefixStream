@@ -63,7 +63,9 @@ Choose a video in **MiniMax H3 Clip Bin Tree Picker** and click **Import**. The 
 
 **Why can the saved clip be slightly shorter?** After conversion to 24 fps, the plugin trims up to 16 frames from the start of the selection to fit the H3 frame grid while preserving the ending. In the walkthrough, the last 10 seconds of a 12-second video yield 240 frames. After alignment, the clip contains 226 frames, or about 9.42 seconds. Select at least 5 frames.
 
-The import uses the parent clip’s dimensions or those of an existing H3 clip in the project. Different aspect ratios are center-cropped. ComfyUI keeps the original upload in `input/minimax_import`. The Clip Bin stores a preview of the selected range and its video and audio latents.
+**Resolution** defaults to Auto, which matches the parent or an existing H3 clip when available. You can also choose Original size, a preset long edge or a custom length. The short edge follows the source aspect ratio. Black padding keeps the entire picture visible. For example, a 16:9 video with a 1280 px long edge has a 1280 × 720 picture on a 1280 × 736 canvas. For full-lineage export, keep the canvas size consistent across clips.
+
+ComfyUI keeps the original upload in `input/minimax_import`. The Clip Bin stores a preview of the selected range and its video and audio latents.
 
 ### v2.4.0 · Tail-Context Continuation (Head-to-Tail, Loops & Tail-Locked Openings)
 

@@ -166,7 +166,8 @@
       "name": { "name": "Shot name", "tooltip": "Defaults to the original filename without its extension." },
       "start": { "name": "In point", "tooltip": "Start time in seconds." },
       "end": { "name": "Out point", "tooltip": "End time in seconds. Zero reads through the end of the video." },
-      "keep_audio": { "name": "Keep audio", "tooltip": "Use the original soundtrack when available, or encode silence." }
+      "keep_audio": { "name": "Keep audio", "tooltip": "Use the original soundtrack when available, or encode silence." },
+      "long_edge": { "name": "Long edge", "tooltip": "0 for Auto, -1 for original size, or a length in pixels. Preserves aspect ratio with padding as needed." }
     }
   },
   "MiniMaxClipBinTreePicker": {

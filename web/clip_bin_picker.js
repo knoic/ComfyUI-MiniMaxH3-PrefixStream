@@ -1013,7 +1013,19 @@ async function queueVideoImport(prompt, status) {
     }
 }
 
-function openImportDialog(node, project, parent, onDone) {
+// Keep the estimate consistent with engine.video_import.canvas.
+function importDimensions(width, height, edge, target) {
+    let size = edge > 0 ? edge : Math.max(width, height);
+    if (!edge && !target && width * height > 768 * 1344)
+        size = Math.floor(size * Math.sqrt(768 * 1344 / (width * height)) / 32) * 32;
+    const fit = !edge && target;
+    const scale = fit ? Math.min(target[0] / width, target[1] / height) : size / Math.max(width, height);
+    const picture = [width, height].map(d => Math.max(1, Math.round(d * scale)));
+    const canvas = fit || picture.map(d => Math.ceil(d / 32) * 32);
+    return { picture, canvas };
+}
+
+function openImportDialog(node, project, parent, clips, onDone) {
     const zh = getComfyLocale() === "zh";
     const label = (cn, en) => zh ? cn : en;
     if (["video_vae", "audio_vae"].some(port => node.inputs?.find(i => i.name === port)?.link == null)) {
@@ -1048,6 +1060,25 @@ function openImportDialog(node, project, parent, onDone) {
     });
     const [first, last] = sliders;
     const summary = add("div", "", range);
+    const shape = (parent ? [parent] : clips).find(c =>
+        c.video_shape?.length === 5 && c.video_shape[1] === 24)?.video_shape;
+    const target = shape ? [shape[4] * 16, shape[3] * 16] : null;
+    const sizeLabel = add("label", label("分辨率", "Resolution"));
+    const mode = add("select", "", sizeLabel);
+    const option = (key, text) => { add("option", text, mode).value = key; };
+    option(0, target ? label("自动 · 匹配镜头 ", "Auto · Match clip ") + target.join(" × ")
+        : label("自动 · 等比缩放", "Auto · Fit source"));
+    option(-1, label("原片尺寸", "Original size"));
+    for (const n of [768, 1024, 1280, 1344, 1536, 1920])
+        option(n, label("长边 ", "Long edge ") + n + " px");
+    option("custom", label("自定义长边", "Custom long edge"));
+    const customLabel = add("label", label("长边 (px)", "Long edge (px)"));
+    const custom = add("input", "", customLabel);
+    Object.assign(custom, { type: "number", min: 32, max: 4096, step: 1, value: 1280 });
+    customLabel.hidden = true;
+    const dimensions = add("div");
+    dimensions.className = "minimax-import-dimensions";
+    const edgeValue = () => mode.value === "custom" ? custom.valueAsNumber : Number(mode.value);
     const name = add("input", "", add("label", label("镜头名称", "Shot name")));
     name.maxLength = 60;
     const sound = add("input", "", add("label", label("保留原声", "Keep audio")));
@@ -1059,8 +1090,40 @@ function openImportDialog(node, project, parent, onDone) {
     const actions = add("footer");
     const cancel = add("button", label("关闭", "Close"), actions);
     const submit = add("button", label("确认入库", "Import"), actions);
-    let source, url, busy = false;
+    let source, url, busy = false, ready = false;
     submit.disabled = true;
+    function refreshSize() {
+        customLabel.hidden = mode.value !== "custom";
+        const edge = edgeValue();
+        submit.disabled = true;
+        dimensions.textContent = label("锁定原片比例，居中补黑边，不裁剪。",
+            "Original aspect ratio, padded without cropping.");
+        dimensions.classList.remove("invalid");
+        if (!customLabel.hidden && (!Number.isInteger(edge) || edge < 32 || edge > 4096)) {
+            dimensions.textContent = label("请输入 32 至 4096 的整数。", "Enter an integer from 32 to 4096.");
+            dimensions.classList.add("invalid");
+            return;
+        }
+        if (!range.hidden && preview.videoWidth && preview.videoHeight) {
+            const { picture, canvas } = importDimensions(preview.videoWidth, preview.videoHeight, edge, target);
+            const [w, h] = canvas;
+            if (w > 4096 || h > 4096 || w * h > 2097152) {
+                dimensions.textContent = canvas.join(" × ") + label(" 超出限制，请减小长边。",
+                    " exceeds the limit. Choose a shorter edge.");
+                dimensions.classList.add("invalid");
+                return;
+            }
+            dimensions.textContent = label("等比画面 ", "Picture ") + picture.join(" × ") +
+                (picture[0] === w && picture[1] === h ? "" :
+                    label(" · 补黑边后入库 ", " · Padded to ") + canvas.join(" × "));
+            if (target && (target[0] !== w || target[1] !== h))
+                dimensions.textContent += label("。与项目尺寸不同，整链导出建议选自动。",
+                    ". For a matching export size, choose Auto.");
+        }
+        submit.disabled = busy || !ready;
+    }
+    mode.onchange = custom.oninput = refreshSize;
+    refreshSize();
     const update = moved => {
         let a = +first.value, b = +last.value;
         if (moved === first) b = Math.max(a, b);
@@ -1069,7 +1132,8 @@ function openImportDialog(node, project, parent, onDone) {
         last.value = b;
         const count = Math.round((b - a) * 24);
         const frames = count < 5 ? 0 : 5 + 17 * Math.floor((count - 5) / 17);
-        submit.disabled = busy || !frames;
+        ready = frames > 0;
+        refreshSize();
         summary.textContent = frames ? label("预计入库 ", "Estimated ") +
             Math.max(0, b - frames / 24).toFixed(3) + " – " + b.toFixed(3) + " s · " + frames + " f · 24 fps"
             : label("请至少选择 5 帧", "Select at least 5 frames");
@@ -1083,7 +1147,8 @@ function openImportDialog(node, project, parent, onDone) {
         name.value = item.name.replace(/\.[^.]+$/, "").slice(0, 60);
         if (url) URL.revokeObjectURL(url);
         range.hidden = true;
-        submit.disabled = true;
+        ready = false;
+        refreshSize();
         preview.hidden = false;
         preview.src = url = URL.createObjectURL(item);
     }
@@ -1099,7 +1164,8 @@ function openImportDialog(node, project, parent, onDone) {
     preview.onerror = () => {
         range.hidden = preview.hidden = true;
         status.textContent = label("浏览器无法预览，将选择整段视频。", "No browser preview. Using the full video.");
-        submit.disabled = busy;
+        ready = true;
+        refreshSize();
     };
     file.onchange = () => choose(file.files[0]);
     dialog.ondragover = e => e.preventDefault();
@@ -1111,16 +1177,17 @@ function openImportDialog(node, project, parent, onDone) {
         dialog.remove();
     };
     submit.onclick = async () => {
-        if (busy || !source) return;
+        if (busy || !source || submit.disabled) return;
         busy = true;
         preview.pause();
-        for (const control of [file, name, sound, ...sliders]) control.disabled = true;
+        for (const control of [file, name, sound, mode, custom, ...sliders]) control.disabled = true;
         submit.disabled = true;
         status.textContent = label("正在上传…", "Uploading…");
         try {
             const { output } = await app.graphToPrompt();
             const prompt = buildImportPrompt(output, node.id, {
                 project, parent: parent?.clip_id || "", name: name.value, keep_audio: sound.checked,
+                long_edge: edgeValue(),
                 start: range.hidden ? 0 : +first.value,
                 // Let FFmpeg read through EOF even when browser duration is rounded.
                 end: range.hidden || +last.value >= preview.duration - 0.001 ? 0 : +last.value,
@@ -1138,7 +1205,8 @@ function openImportDialog(node, project, parent, onDone) {
             onDone(id);
         } catch (err) {
             busy = submit.disabled = false;
-            for (const control of [file, name, sound, ...sliders]) control.disabled = false;
+            for (const control of [file, name, sound, mode, custom, ...sliders]) control.disabled = false;
+            refreshSize();
             status.textContent = err.message;
             if (!dialog.open) alert(err.message);
         }
@@ -1615,7 +1683,7 @@ function setupClipBinPickerWidget(node) {
     const importBtn = document.createElement("button");
     function startImport(parent = null) {
         const project = projectWidget?.value || "Default_Project";
-        openImportDialog(node, project, parent, id => {
+        openImportDialog(node, project, parent, lastLoadedClips, id => {
             if (disposed || project !== (projectWidget?.value || "Default_Project")) return;
             searchInput.value = searchQuery = "";
             if (ratingFilterWidget) ratingFilterWidget.value = RATING_OPTIONS[0].value;

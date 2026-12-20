@@ -92,6 +92,15 @@ class Element {
         .replace(/^import .*;\r?\n/gm, '')
         .replaceAll('import.meta.url', '"https://localhost/extensions/clip_bin_picker.js"');
     vm.runInContext(source, context);
+    for (const [edge, picture, canvas] of [
+        [0, [432, 768], [1344, 768]],
+        [-1, [1080, 1920], [1088, 1920]],
+        [1280, [720, 1280], [736, 1280]],
+    ]) {
+        const size = context.importDimensions(1080, 1920, edge, [1344, 768]);
+        assert.deepEqual([...size.picture], picture);
+        assert.deepEqual([...size.canvas], canvas);
+    }
     const graph = {
         1: {class_type: 'VAELoader', inputs: {vae_name: 'video'}},
         2: {class_type: 'VAELoader', inputs: {vae_name: 'audio'}},
