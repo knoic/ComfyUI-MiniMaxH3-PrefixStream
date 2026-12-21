@@ -13,7 +13,7 @@ Generate the first shot, then extend the video and audio one clip at a time. Bra
 
 [简体中文](README.md) · **[English Node Guide](docs/USER_GUIDE_EN.md)** · [中文节点指南](docs/USER_GUIDE_CN.md)
 
-[Demo](#-demo-video) · [Import video](#import-video) · [Features](#-features) · [Latest Updates](#-latest-updates) · [Core Nodes](#-core-nodes) · [Installation](#-installation)
+[Demo](#-demo-video) · [Core Features](#-core-features) · [Loops & Bridges](#tail-context) · [Import Video](#import-video) · [Two-Sided Retake](#two-sided-retake) · [Core Nodes](#-core-nodes) · [Installation](#-installation) · [Changelog](#-changelog)
 
 ![PrefixStream overview showing first-shot generation, continuation settings, successive clips, a mid-clip branch and export of the selected route](assets/readme/overview-en.gif)
 
@@ -33,127 +33,96 @@ https://github.com/user-attachments/assets/6366a7d1-8607-4f9c-bf29-95c7ac4cd92b
 
 ---
 
-## ✨ Features
+## ✨ Core Features
 
-| ⚡ One-Take 60s+ | 🌿 2D Canvas Storyboard |
+| ⚡ Long-Chain Continuation & Anti-Degradation | 🌿 2D Canvas Storyboard |
 | :--- | :--- |
-| Out-of-the-box anti-degradation engine: shift-invariant spectral clamp, 3D RGB white-point/shadow anchoring, lighting-block attention tilt, and DiT feature guard — ~6× lower seam jump vs external anchoring, zero cut risk, zero extra NFE. | Tree and card-deck views with scene cuts, mid-clip branching, virtual next-shot placeholders, two-sided regeneration, and tail-context continuation (head-to-tail, loops, and tail-locked openings). |
+| Native Masked AV clip-by-clip video+audio continuation with spectral clamping, 3D RGB highlight/shadow anchoring, lighting-block attention weighting, and DiT feature guard for 60s+ one-take runs. | Tree and card-deck views with scene cuts, mid-clip branching, virtual next-shot placeholders, in-place clip renaming, two-sided regeneration, and tail-context continuation. |
 | **🧩 Combined Latent Continuous Decoding** | **🎛️ Studio Continuation Config** |
-| Stitch in AV latent space first, then run a single continuous Video VAE pass + chunked BigVGAN audio decoding with Halo — no cold-start blur, luminance jumps, detail drift, or audio clicks. | Compact `MiniMax H3 Continuation Config` card: preset pills, frame-count chips, and a collapsible AV drawer with automatic ComfyUI zh / en localization. |
+| Stitch in AV latent space first, then run a single continuous Video VAE pass + chunked BigVGAN audio decoding with Halo — avoiding per-clip cold-start blur, brightness steps, and audio clicks. | Compact `MiniMax H3 Continuation Config` card: preset pills, overlap frame chips, and a collapsible advanced AV drawer with automatic ComfyUI zh / en localization. |
 
----
+<a id="tail-context"></a>
 
-## 📦 Latest Updates
+### 🔗 Tail-Context Continuation (Head-to-Tail, Seamless Loops & Tail-Locked Openings)
+
+While continuing, branching, or starting a standalone opening shot, you can **lock the tail of the next clip to the head of any archived clip** in the library and sample seamlessly under **Native Masked AV**:
+
+![Tail-Context Continuation: cross-branch head-to-tail bridge, seamless loop, and tail-locked opening](assets/readme/tail-context-en.gif)
+
+- **Common Workflows**:
+  1. **Seamless Looping Videos**: Drag the right port back to the head of the opening clip so the final segment transitions smoothly back into frame 1 — suited for **live wallpapers, stream/stage loops, product turntables, and ambient loops** (keep `VHS_VideoCombine`'s `loop_count = 0` when exporting a single loop cycle; closed-loop export automatically applies wrap-around VAE Halo).
+  2. **Bridge Two Shots Across Branches**: Already have two favorite clips on separate branches (e.g. Shot 201 and Shot 17)? Link the pending continuation to Shot 17 to generate the transition bridge between them and export the full joined storyline in one continuous pass.
+  3. **Generate Prequels & Openings (Tail-Locked Root / Scene Cut)**: Switch to **Standalone Opening** or **Scene Cut** and link its right port to an existing clip's head to generate a new opening that lands cleanly on that clip with zero left-side context.
+  4. **Mid-Clip Shortcut**: Combine with **Mid-Clip Branch Cut** to cut out the second half of a shot and bridge directly into another clip's head.
+- **Interaction**: Drag a magnetic wire directly on the tree canvas (with edge auto-pan), click the port for **click-to-pick mode** (`Esc` to cancel), or pick/clear the target from the sidebar **🔗 Tail Context (Head-to-Tail)** selector in either Tree or Deck view.
 
 <a id="import-video"></a>
 
-### v2.5.2 · Auto center-crop import, reduced cycle flicker, and cleaner bridge seams
+### 📥 Import an Existing Video as a Clip
 
-- Clip Bin video import now auto-fits by aspect difference: small mismatches (`<= 10%` crop loss, such as 32-pixel alignment) cover-scale and center-crop without black bars, while large aspect gaps still pad to preserve framing.
-- Bridge / tail-connect calibration now runs exact per-phase (`0..4`) 9-channel photometric alignment, late-approach full-24ch manifold alignment, wide 2D macro lighting alignment, and structure/motion-gated medium-scale local photometric convergence, paired with left-seam guards (disabling prefix noise aug on `< 5`-step prefixes and ramping attention/AdaIN from the left boundary).
-- Root-anchored per-cycle photometric calibration now linearly interpolates deltas across valid cycles and blends single-step `p0` adjustments toward adjacent `p1..4` shifts, reducing 17-frame luminance ripple when `spectral_clamp_strength` is enabled.
-- When `Deep Sink` is used on `ref2va` continuations that already supply an external `ref_video`, FL2VA `cond` keyframe injection is automatically skipped (while keeping spectral clamp, DiT feature guard, and tail noise aug active) to prevent end-frame pose snapping back to the root anchor.
-
-### v2.5.1 · Fix continuation color/brightness drift and loop seams
-
-- Updated H3 video RGB channel weights using measured `minimax_h3_video_vae_fp16` responses, and removed global background mean tinting when only a cross-scene reference image is used.
-- Tail-context / bridge continuations now run anti-degradation, target-side lighting rebalance, and endpoint RGB ramp calibration; `Fixed Shot Keystone` now also runs post-sample root photometric calibration.
-- Increased the right-side locked tail context cap from 22 to 39 frames (bounded by target clip length), and closed-loop exports now decode with wrap-around edge frames before cropping.
-- `spectral_clamp_strength` now defaults to `0.0` (optional).
-
-### v2.5.0 · Import an existing video as a clip
-
-Choose a video in **MiniMax H3 Clip Bin Tree Picker** and click **Import**. The full video is selected by default. The plugin encodes video and audio in chunks, saves them as **one clip**, and selects it for continuation.
+Choose an external video in **MiniMax H3 Clip Bin Tree Picker** and click **Import**. The plugin encodes video and audio in chunks, saves them as **one clip**, and selects it so you can continue, branch, or loop back into it right away.
 
 ![Import a video from the left sidebar, drag IN to trim it, then double-click the new clip to check its resolution](assets/readme/import-video-en.gif)
 
 *The GIF shows the Clip Bin interface with a sample project and simulated encoding progress.*
 
-**One-time setup** — Connect an H3 video VAE with an encoder to `video_vae` and an H3 audio VAE to `audio_vae`. You can reuse the loaders in your workflow. Both connections are required even for silent footage. Make sure `ffmpeg` and `ffprobe` are available.
+**One-time setup** — Connect an H3 video VAE with an encoder to `video_vae` and an H3 audio VAE to `audio_vae` (you can reuse existing loaders; both connections are required even for silent footage). Make sure `ffmpeg` and `ffprobe` are available.
 
-1. **Choose where the clip goes.** Scroll to the bottom of the left sidebar and click **+ Import video** for a standalone clip. To insert a scene cut after an existing clip, right-click that clip in the tree.
-2. **Choose a file and range.** Drop a file or use the file picker. If your browser can preview the video, drag **IN / OUT** to select a shorter range. Check the estimated range, edit the shot name or clear **Keep audio**. Muted clips and videos without audio get a silent track.
-3. **Import and inspect.** Click **Import**. The job runs separately in the queue without triggering the sampler. Double-click the new clip’s thumbnail in the tree to see **Video resolution** in the right panel.
+1. **Choose where the clip goes.** Scroll to the bottom of the left sidebar and click **+ Import video** for a standalone clip, or right-click an existing clip in the tree to import as a scene cut after it.
+2. **Choose a file and range.** Drop a file or use the picker. If your browser previews the video, drag **IN / OUT** to trim a range; optionally rename the clip or clear **Keep audio** (silent footage gets a silent audio track).
+3. **Import and inspect.** Click **Import**. The job runs separately without triggering the sampler. Double-click the new clip in the tree to check **Video resolution** in the right panel.
 
-**Why can the saved clip be slightly shorter?** After conversion to 24 fps, the plugin trims up to 16 frames from the start of the selection to fit the H3 frame grid while preserving the ending. In the walkthrough, the last 10 seconds of a 12-second video yield 240 frames. After alignment, the clip contains 226 frames, or about 9.42 seconds. Select at least 5 frames.
+- **Duration alignment**: After converting to 24 fps, up to 16 frames are trimmed from the start of the selection to fit the H3 temporal grid while preserving the ending (minimum 5 frames). For example, a 10 s / 240-frame selection aligns to 226 frames (~9.42 s).
+- **Resolution & auto center-crop**: Defaults to Auto (matching the parent or an existing H3 clip), or choose Original size, a preset long edge, or a custom length. Small aspect mismatches (`<= 10%` crop loss, such as 32-pixel alignment) cover-scale and center-crop without black bars; larger aspect gaps pad with black bars to preserve framing. Keep canvas dimensions consistent across clips for full-lineage export.
+- **Storage**: The original upload is kept in ComfyUI's `input/minimax_import`, while the Clip Bin stores the trimmed preview and AV latents.
 
-**Resolution** defaults to Auto, which matches the parent or an existing H3 clip when available. You can also choose Original size, a preset long edge or a custom length. The short edge follows the source aspect ratio. Black padding keeps the entire picture visible. For example, a 16:9 video with a 1280 px long edge has a 1280 × 720 picture on a 1280 × 736 canvas. For full-lineage export, keep the canvas size consistent across clips.
+<a id="two-sided-retake"></a>
 
-ComfyUI keeps the original upload in `input/minimax_import`. The Clip Bin stores a preview of the selected range and its video and audio latents.
+### 🔁 Mid-Clip Branching & Two-Sided Regeneration
 
-### v2.4.0 · Tail-Context Continuation (Head-to-Tail, Loops & Tail-Locked Openings)
-
-While continuing, branching, or starting a standalone opening shot, you can now **lock the tail of the next clip to the head of any archived clip** in the library and sample seamlessly under **Native Masked AV**:
-
-![Tail-Context Continuation: cross-branch head-to-tail bridge, seamless loop, and tail-locked opening](assets/readme/tail-context-en.gif)
-
-- **Practical Use Cases**:
-  1. **Seamless Looping Videos**: Drag the right port back to the head of the same clip so the generated segment flows smoothly back into frame 1 — ideal for **live wallpapers, stream/stage loops, product turntables, and ambient visuals** (keep `VHS_VideoCombine`'s `loop_count = 0` when exporting the base loop).
-  2. **Bridge Two Great Shots Across Branches**: Already have two favorite clips on separate branches (e.g. Shot 201 and Shot 17)? Link the pending continuation to Shot 17 to generate a natural camera/motion transition between them, then export the full joined storyline in one continuous pass.
-  3. **Generate Prequels & Openings (Tail-Locked Root / Scene Cut)**: Already nailed a climactic shot and want a build-up opening before it? Switch to **Standalone Opening** or **Scene Cut** and link its right port to that clip's head to generate a fresh opening that lands seamlessly on the existing shot.
-  4. **Mid-Clip Shortcut**: Combines with **Mid-Clip Branch Cut** — cut out the second half of a shot and bridge directly into another clip's head.
-- **Flexible Interaction**: Drag a magnetic wire directly on the tree canvas (with edge auto-pan), click the port for **click-to-pick mode** (`Esc` to cancel), or choose/clear the target from the sidebar **🔗 Tail Context (Head-to-Tail)** selector in either Tree or Deck view.
-
-### v2.3.1 · Clip names and timeline order
-
-- Click a clip name in the card deck or storyboard tree to rename it in place. Search accepts both names, and existing workflows can still find clips by their original tags.
-- Clip details show video on the left and the prompt and clip information on the right. Timeline order stays at the top of the right panel, with a reset action that restores the original scene-cut order. Seamless continuation clips show their original predecessor.
-
-### v2.3.0 · Configurable Media Library Directory
-
-- The library root can be configured in [`clip_bin_config.json`](clip_bin_config.json) next to the custom node: leave it empty for the default `Output/minimax_h3_bins`; absolute/relative paths are supported, Windows single backslashes are parsed leniently, and Linux uses POSIX paths;
-- The directory is changed only through the local config file — no web/HTTP setter is exposed — and asset reads, clip deletion, and timeline video access are tightened accordingly;
-- Fixed overflowing long project names, oversized project popovers, and the missing style on the "+ New" button.
-
-### v2.2.0 · Two-Sided Regeneration
-
-Retake a clip in the middle of a sequence and keep the original. Both versions rejoin the same downstream clip.
+Retake a clip in the middle of a sequence while keeping the original — the new take locks onto both the preceding tail and the following head and rejoins the same downstream clip:
 
 ![Shot 9 retake shortcut with dashed links to the tail of Shot 8 and the head of Shot 10](assets/readme/two-sided-retake.png)
 
-1. In the Storyboard Tree, hover over **Shot 9** and click **Retake**. If several next clips are available, choose the one to rejoin in the sidebar and confirm.
-2. The dashed lines show the audio and video context locked during sampling: the **tail of Shot 8** and the **head of Shot 10**. Use **Native Masked AV**, edit the prompt for Shot 9, and queue generation.
-3. Once the take is saved, click the **Original** or **Retake** card. The blue route runs through that version, rejoins at the same Shot 10, and continues to the endpoint. Click **Export Only** when the route is ready.
+1. In the Storyboard Tree, hover over the target clip (e.g. **Shot 9**) and click **Retake**. If multiple downstream clips exist, select the rejoin target in the sidebar and confirm.
+2. The dashed lines indicate the audio and video context locked during sampling (previous tail + next head). Keep **Native Masked AV**, edit the prompt, and queue generation.
+3. Once saved, click the **Original** or **Retake** card to switch the active route through the same downstream clip, then click **Export Only**.
+
+Also supported: **[Trim and continue](docs/USER_GUIDE_EN.md#trim-and-continue)**, **New Scene Cut**, **in-place clip renaming**, and **timeline scene-cut reordering** in the detail modal.
 
 ---
 
 ## 🧠 How It Works
 
 <details>
-<summary><b>Why Combined Latent Continuous Decoding Solves Most Degradation</b></summary>
+<summary><b>Why Combined Latent Continuous Decoding Solves Most Seam Degradation</b></summary>
 
-> Special thanks to [@FrancescoSaverioZuppichini](https://github.com/FrancescoSaverioZuppichini) for the thorough codebase review and architectural insight in [Issue #3](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/issues/3), which directly inspired our v2.0 continuous latent decoding overhaul.
+> Special thanks to [@FrancescoSaverioZuppichini](https://github.com/FrancescoSaverioZuppichini) for the architectural insight in [Issue #3](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/issues/3) that directly inspired the v2.0 continuous latent decoding overhaul.
 
-In traditional clip-by-clip video continuation, **most visible degradation (soft/blurry clip starts, luminance/color flicker, detail drift, and audio seam pops) does not come solely from the DiT sampler—it comes from decoding each clip independently through the VAE**:
+In clip-by-clip video continuation, **much of the visible seam degradation (soft clip starts, luminance/color steps, detail drift, and audio pops) comes from decoding each clip independently through the VAE**:
 
-- **Causal 3D Video VAE Cold-Start Boundaries**: MiniMax H3's video VAE relies on causal temporal convolution state from preceding frames. Decoding each clip from a zero state starves the opening frames of temporal context, producing softer details and subtle exposure/color shifts that accumulate across stitched clips.
-- **BigVGAN Audio VAE Seam Discontinuities**: Decoding audio clips independently introduces phase discontinuities, level steps, or audible clicks at clip boundaries.
+- **Causal 3D Video VAE Cold-Start Boundaries**: MiniMax H3's video VAE relies on causal temporal context from preceding frames. Decoding each clip from a zero state starves its opening frames, creating softer detail and brightness/color offsets at every join.
+- **BigVGAN Audio VAE Seam Discontinuities**: Independent audio decoding introduces phase steps or audible clicks at clip boundaries.
 
-**How v2.0 fixes this — combine in Latent space first, then decode continuously:**
+**Solution — stitch in Latent space first, then decode continuously:**
 
-1. **Full-Lineage / Range Continuous Export (`Clip Bin Lineage Decode`)**: Automatically detects per-clip overlaps (including mixed `5 / 22 / 39f` chains), stitches the entire storyline or selected sub-range in **AV Latent space**, and runs **one continuous Video VAE pass** + **chunked BigVGAN Audio VAE decoding with Halo** (`256 core + 32 halo` ticks + global peak normalization). The causal VAE maintains continuous temporal state end-to-end with zero cold-start seams.
-2. **Full-Previous-Clip Context Decode (`Context AV VAE Decode`)**: Even during live single-clip preview, the full previous clip latent is prepended before decoding and cleanly cropped afterward—eliminating cold-start degradation during iterative generation as well.
+1. **Full-Lineage / Range Continuous Export (`Clip Bin Lineage Decode`)**: Auto-detects per-clip overlaps (including mixed `5 / 22 / 39f` chains), stitches the route in AV Latent space, and runs **one continuous Video VAE pass** + **chunked BigVGAN Audio VAE decoding with Halo** (`256 core + 32 halo` ticks + global peak normalization). Closed-loop exports add wrap-around edge frames before cropping.
+2. **Single-Clip Context Preview (`Context AV VAE Decode`)**: Prepends the full previous clip latent before decoding and crops out only the newly generated frames and audio.
 
 </details>
 
 <details>
-<summary><b>v2.1.0 Highlights: 60s+ Anti-Degradation Engine & Anchor Presets</b></summary>
+<summary><b>Anti-Degradation Stack & Continuation Presets</b></summary>
 
-- **60s+ Zero-Cut One-Take Anti-Degradation Stack (Enabled Out-of-the-Box, Zero Extra NFE)**:
-  - **Shift-Invariant Dual-Scale Spectral Clamp + 3D RGB `p95/p15` White-Point & Shadow Lock (`spectral_clamp_strength`, default `0.0`)**: Replaces the raw-sigma window with a normalized step-progress bell invariant to `sigma_shift_video` (e.g. `12.0`, strictly skipping the final step), adds `3×3 + 5×5` flat-region HF overshoot capping, and uses the regularized pseudoinverse of H3's measured `minimax_h3_video_vae_fp16` 24ch→3D RGB response to anchor highlights (`p95`) and one-sided shadow floor (`y_p15`) in-loop and in `OUTER_SAMPLE`—leaving the 21 orthogonal geometry/texture channels and fine edges untouched while auto-bypassing real scene cuts;
-  - **Seam-Guarded Lighting-Block Attention Tilt (`ref_lighting_balance`, default `x1.6`)**: Excludes the first generated latent step (`seam_guard=1`, 4 frames right across the seam) from tilting away from the prefix to eliminate seam jump-cuts, while rebalancing remaining generated video queries in blocks 31–47 toward crisp `ref_img` (and `Deep Sink` anchors) without diluting text or audio;
-  - **DiT Feature Guard (`dit_feature_guard`, default `0.55`)**: Applies tapered spatial HF damping to inherited prefix hidden tokens across blocks 26–47 with zero extra SDPA and no cross-framing color cast;
-  - **Measured 12-Clip (61.1s / 1,467-Frame) One-Take Benchmark (`shift=12`, `CFG=1`)**: The tested configuration (`Off + aug 0.0 + 0.55 / 0.55 / x1.6`) cut seam jump by 6× vs external `cond` anchoring (`seam ≈ 0.010–0.017`), ran ~15% faster, and held Clip 12 (61.1s) white-point `BG_RGB=(0.917,0.917,0.909)` and background mottling `0.00155` at or better than Clip 1. Legacy Clip Bins automatically backfill Segment-1 baselines on load.
-- **Root Anchor Modes & Three Studio Presets**:
-  - **⚡ One-Take ★ (Default Recommended)**: `Off` + `aug 0.0` + `0.0 / 0.55 / x1.6` for zero-cut 60s+ continuation with `ref_img`;
-  - **🌊 No-Ref 60s+ (`Deep Sink (60s+ Relative)`)**: For pure T2V long chains without `ref_img`—extracts a 4-point clean framing bank from Segment 1, selects the closest framing scale via `8×8` low-frequency RGB similarity, pins a constant `51f` relative RoPE gap (never saturating past 362f), and uses step-varying tapered `tail_noise_aug=0.05`;
-  - **🎯 Fixed Shot (`Fixed Shot Keystone`)**: Locked-tripod continuation (Slot-0 swap + Late Lock Tail Capstone + lighting balance + 5-step Join Match + `aug 0.08`); `Origin 1f (Global RoPE)` remains available for ≤15s global-RoPE moves.
-- **2D Canvas Storyboard Studio**:
-  - **✂️ New Scene Cut**: Arm a fresh zero-carryover scene cleanly ordered right after the active clip (automatically resumes **Auto Continue** once the new root lands); supports post-hoc timeline reparenting in the detail modal, per-scene continuous VAE decoding during full-film export, and 0-frame hard cut + 2ms audio de-click joins;
-  - **[Trim and continue](docs/USER_GUIDE_EN.md#trim-and-continue)**. Pick a cut point with the sidebar slider or in the preview. Generate a new ending while keeping the original clip intact.
-  - **⏳ Virtual Next-Shot Ghost Placeholder**: Live dashed preview node and connector in both Storyboard Tree and Card Deck views (`Continue / Branch / Scene Cut / Independent Root / Blocked`), automatically focusing the viewport onto the ghost node when switching modes.
-- **Compact Studio Config Card (`MiniMax H3 Continuation Config`)**: Pill presets (`Fixed Shot / Anchor Sink / Native Standard`), overlap frame chips, and collapsible advanced AV drawer with full ComfyUI `zh` / `en` auto-localization.
-- **Combined Latent Continuous Decoding (v2.0 Foundation)**: `Clip Bin Lineage Decode` (full-chain / sub-range export) and `Context AV VAE Decode` (live single-clip decode with full previous context) eliminate cold-start boundary blur, luminance jumps, detail drift, and audio clicks.
+- **Anti-Degradation Components (Zero Extra NFE)**:
+  - **Root-Anchored Spectral & Photometric Clamp (`spectral_clamp_strength`, default `0.0`; enable as needed for long chains or loops)**: Uses a normalized step window decoupled from `sigma_shift_video` (skipping the final step), paired with a 24ch→3D RGB linear subspace derived from measured `minimax_h3_video_vae_fp16` responses and continuous cross-cycle interpolation to stabilize highlights/shadows without 17-frame luminance ripple; auto-bypasses real scene cuts.
+  - **Seam-Guarded Lighting-Block Attention Weighting (`ref_lighting_balance`, default `x1.6`)**: Protects seam-adjacent steps from jump-cuts while steering lighting/skin blocks (31–47) toward crisp visual references (`ref_img` or the bridge right target).
+  - **DiT Feature Guard (`dit_feature_guard`, default `0.55`)**: Applies tapered spatial HF damping to inherited prefix tokens across blocks 26–47 and per-phase feature alignment on bridge/tail-connect windows.
+  - **Bridge / Loop Endpoint Calibration**: Exact per-phase (`0..4`) 9-channel photometric alignment, late-approach full-24ch alignment, wide 2D macro lighting alignment, and structure/motion-gated medium-scale local convergence, paired with left-seam guards on short prefixes.
+- **Three Built-In Presets**:
+  - **⚡ One-Take ★ (Default Recommended)**: `Off` + `aug 0.0` + `0.0 / 0.55 / x1.6`, suited for 60s+ continuation with `ref_img` or `ref_video`.
+  - **🌊 No-Ref 60s+ (`Deep Sink`)**: For pure T2V long chains without `ref_img` / `ref_video` — matches framing from a 4-point Segment-1 bank at a constant `51f` relative RoPE gap (automatically skips static FL2VA `cond` injection when an external `ref_video` is present).
+  - **🎯 Fixed Shot (`Fixed Shot Keystone`)**: Locked-tripod continuation (Slot-0 swap + Late Lock Tail Capstone + lighting balance + 5-step Join Match + post-sample root calibration).
 
 </details>
 
@@ -232,9 +201,38 @@ Restart ComfyUI to load the nodes.
 <summary><b>Local verification tests</b></summary>
 
 ```bash
-python -m unittest tests/test_anchor_sink.py tests/test_h3_grid.py tests/test_latent_stitcher.py tests/test_nodes_and_pipeline.py tests/test_clip_bin.py tests/test_clip_bin_api.py tests/test_clip_bin_storage.py tests/test_regressions.py -v
+python -m unittest tests/test_anchor_sink.py tests/test_h3_grid.py tests/test_latent_stitcher.py tests/test_nodes_and_pipeline.py tests/test_clip_bin.py tests/test_clip_bin_api.py tests/test_clip_bin_storage.py tests/test_clip_bin_import.py tests/test_regressions.py -v
 node tests/test_clip_bin_frontend.cjs
 ```
+
+</details>
+
+---
+
+## 📋 Changelog
+
+### v2.5.2 · Auto center-crop import, reduced cycle flicker, and cleaner bridge seams
+
+- Clip Bin video import now auto-fits by aspect difference: small mismatches (`<= 10%` crop loss, such as 32-pixel alignment) cover-scale and center-crop without black bars, while larger aspect gaps pad to preserve framing.
+- Bridge / tail-connect calibration now runs exact per-phase (`0..4`) 9-channel photometric alignment, late-approach full-24ch alignment, wide 2D macro lighting alignment, and structure/motion-gated medium-scale local photometric convergence, paired with left-seam guards.
+- Root-anchored per-cycle photometric calibration now linearly interpolates deltas across valid cycles and blends single-step `p0` adjustments toward adjacent `p1..4` shifts, reducing 17-frame luminance ripple when `spectral_clamp_strength` is enabled.
+- When `Deep Sink` is used on `ref2va` continuations with an external `ref_video`, FL2VA `cond` keyframe injection is automatically skipped to prevent end-frame pose snapping back to the root anchor.
+
+### v2.5.1 · Fix continuation color/brightness drift and loop seams
+
+- Updated H3 video RGB channel weights using measured `minimax_h3_video_vae_fp16` responses, and removed global background mean tinting when only a cross-scene reference image is used.
+- Tail-context / bridge continuations now run anti-degradation, target-side lighting rebalance, and endpoint RGB ramp calibration; `Fixed Shot Keystone` now also runs post-sample root photometric calibration.
+- Increased the right-side locked tail context cap from 22 to 39 frames, and closed-loop exports now decode with wrap-around edge frames before cropping.
+- `spectral_clamp_strength` now defaults to `0.0` (optional).
+
+<details>
+<summary><b>Earlier releases (v2.5.0 – v2.2.0)</b></summary>
+
+- **v2.5.0**: Added [Clip Bin video import](#import-video) (IN/OUT trimming, 24 fps H3 grid alignment, and auto resolution matching).
+- **v2.4.0**: Added [Tail-Context Continuation](#tail-context) (seamless loops, cross-branch head-to-tail bridges, tail-locked openings, and mid-clip shortcuts).
+- **v2.3.1**: Added in-place clip renaming, side-by-side clip detail layout with copyable prompts, and scene-cut timeline reordering/reset.
+- **v2.3.0**: Added configurable media library directory via `clip_bin_config.json` or `MINIMAX_CLIP_BIN_DIR` with tighter local path checks.
+- **v2.2.0**: Added [Two-Sided Regeneration](#two-sided-retake) to retake a mid-sequence clip while keeping the original and rejoining the same downstream clip.
 
 </details>
 
