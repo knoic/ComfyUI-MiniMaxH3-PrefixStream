@@ -27,6 +27,8 @@ from pipeline.anchor_sink import (
     _balanced_attention_group,
     _collect_ref_and_sink_indices,
     _compute_rgb_p90_and_std,
+    _compute_rgb_photometric_stats,
+    _H3_RGB_RIDGE_PINV,
     _is_late_lock_step,
     _spectral_step_window_weight,
     attach_anchor_sink_wrapper,
@@ -1001,9 +1003,10 @@ class TestAnchorSink(unittest.TestCase):
         self.assertIn("rgb_p90_p14", baseline)
 
         # Simulate darkening (-0.08 R, -0.07 G, -0.10 B yellowing) on generated tail [7:]
+        # via the true H3 VAE RGB pseudoinverse subspace
         drifted = root_lat.clone()
-        drifted[:, 9, 7:] -= 0.14
-        drifted[:, 2, 7:] += 0.10
+        dz_dark = (torch.tensor([-0.08, -0.07, -0.10], dtype=torch.float32) @ _H3_RGB_RIDGE_PINV).view(1, 24, 1, 1, 1)
+        drifted[:, :, 7:] += dz_dark
         prefix_before = drifted[:, :, :7].clone()
         p90_root, _ = _compute_rgb_p90_and_std(root_lat[:, :, 7:])
         p90_before, _ = _compute_rgb_p90_and_std(drifted[:, :, 7:])
@@ -1015,7 +1018,7 @@ class TestAnchorSink(unittest.TestCase):
 
         # Genuine dark scene cut (>0.42 RGB jump) must bypass photometric spring automatically
         dark_cut = root_lat.clone()
-        dark_cut[:, 9, 7:] -= 1.5
+        dark_cut[:, :, 7:] += (torch.tensor([-0.60, -0.60, -0.60], dtype=torch.float32) @ _H3_RGB_RIDGE_PINV).view(1, 24, 1, 1, 1)
         p90_cut_before, _ = _compute_rgb_p90_and_std(dark_cut[:, :, 7:])
         cut_out = root_anchored_calibrate_video_latent(dark_cut, baseline, prefix_steps=7, strength=0.55)
         p90_cut_after, _ = _compute_rgb_p90_and_std(cut_out[:, :, 7:])
@@ -1075,6 +1078,384 @@ class TestAnchorSink(unittest.TestCase):
         fixed = root_anchored_calibrate_video_latent(crushed, baseline, prefix_steps=7, strength=0.55)
         # Shadow floor lifted back toward root
         self.assertGreater(float(fixed[:, 9, 7:][dark_mask[:, 0]].mean()), float(crushed[:, 9, 7:][dark_mask[:, 0]].mean()))
+
+    def test_v220_anisotropic_svd_chroma_spring_and_scene_cut_gate(self):
+        torch.manual_seed(61)
+        # Smooth 16x16 spatial gradient field + mild texture so per-cycle p95 reflects real global RGB (~0.01 variance)
+        gy, gx = torch.meshgrid(torch.linspace(-1.0, 1.0, 16), torch.linspace(-1.0, 1.0, 16), indexing="ij")
+        base_field = (0.6 * gx + 0.3 * gy).view(1, 1, 1, 16, 16)
+        root_lat = torch.randn(1, 24, 22, 16, 16) * 0.15 + base_field * 0.5
+        baseline = extract_root_spectral_baseline(root_lat, source_start_step=0)
+        # Inject pure blue-yellow yellowing drift (+0.020 R, 0 G, -0.020 B) onto generated tail [7:]
+        pinv = _H3_RGB_RIDGE_PINV
+        yellow_rgb = torch.tensor([0.020, 0.0, -0.020], dtype=torch.float32)
+        dz_yellow = (yellow_rgb @ pinv).view(1, 24, 1, 1, 1)
+        yellowed = root_lat.clone()
+        yellowed[:, :, 7:] = yellowed[:, :, 7:] + dz_yellow
+
+        p14_idx = [i for i in range(7, 22) if i % 5 != 0]
+        r_p95 = baseline["rgb_p95_p14"]
+        y_p95, _, _, _ = _compute_rgb_photometric_stats(yellowed[:, :, p14_idx])
+        rb_root = float((r_p95[0] - r_p95[2]).item())
+        rb_before = float((y_p95[0] - y_p95[2]).item())
+
+        fixed = root_anchored_calibrate_video_latent(yellowed, baseline, prefix_steps=7, strength=0.55)
+        f_p95, _, _, _ = _compute_rgb_photometric_stats(fixed[:, :, p14_idx])
+        rb_after = float((f_p95[0] - f_p95[2]).item())
+        # Decoupled chroma spring + real-VAE SVD pseudoinverse eliminates >75% of R-B yellowing lag (incl. seam ramp)
+        reduction = 1.0 - abs(rb_after - rb_root) / max(1e-6, abs(rb_before - rb_root))
+        self.assertGreater(reduction, 0.75)
+
+        # Genuine scene cut (> 0.42 RGB delta) must bypass photometric calibration untouched
+        cut_lat = root_lat.clone()
+        cut_lat[:, :, 7:] = cut_lat[:, :, 7:] + (torch.tensor([-0.60, -0.60, -0.60]) @ pinv).view(1, 24, 1, 1, 1)
+        cut_out = root_anchored_calibrate_video_latent(cut_lat, baseline, prefix_steps=7, strength=0.55)
+        c_p95_in, _, _, _ = _compute_rgb_photometric_stats(cut_lat[:, :, p14_idx])
+        c_p95_out, _, _, _ = _compute_rgb_photometric_stats(cut_out[:, :, p14_idx])
+        self.assertTrue(torch.allclose(c_p95_out, c_p95_in, atol=0.02))
+
+    def test_ref_lighting_preserves_existing_block_attention(self):
+        patcher = _DummyModelPatcher(diffusion_model=_DummyDiffusionModel())
+        key = ("double_block", 36)
+        attention = mock.Mock()
+        original_block = mock.Mock(return_value={"img": torch.zeros(72, 8)})
+        extra = {"original_block": original_block}
+
+        def existing_patch(args, extra_args):
+            self.assertIs(extra_args, extra)
+            return extra_args["original_block"]({**args, "attention": attention})
+
+        patcher.model_options["transformer_options"]["patches_replace"] = {"dit": {key: existing_patch}}
+        layout = types.SimpleNamespace(
+            segments=[(0, 4, "ref_img"), (4, 72, "video")], signature=(0, 17, 4, 4)
+        )
+        sigmas = torch.linspace(1.0, 0.0, 16)
+        for strength in (0.0, 0.55):
+            with self.subTest(strength=strength):
+                model = attach_anchor_sink_wrapper(
+                    patcher, clean_video_prefix=None, prefix_steps=5,
+                    dit_feature_guard=strength, ref_lighting_balance=1.6,
+                )
+                opts = model.model_options["transformer_options"]
+                self.assertTrue(opts["minimax_h3_ref_lighting_active"])
+                patches = opts["patches_replace"]["dit"]
+                if not strength:
+                    self.assertEqual(patches, {key: existing_patch})
+                for step in (2, 8, 14):
+                    args = {
+                        "img": torch.zeros(72, 8),
+                        "layout": layout,
+                        "transformer_options": {**opts, "sample_sigmas": sigmas, "sigmas": sigmas[step:step+1]},
+                    }
+                    patches[key](args, extra)
+                    self.assertIs(original_block.call_args.args[0]["attention"], attention)
+                remove_dit_feature_guard_patches(model)
+                self.assertEqual(model.model_options["transformer_options"]["patches_replace"]["dit"], {key: existing_patch})
+
+    def test_v220_soft_24ch_std_cap_suppresses_ch07_ch19_without_touching_edges_or_ch09(self):
+        torch.manual_seed(73)
+        # Smooth low-frequency root spatial field with moderate channel stds so flat_only is strong in flat zone
+        gy, gx = torch.meshgrid(torch.linspace(-1.0, 1.0, 16), torch.linspace(-1.0, 1.0, 16), indexing="ij")
+        smooth_wave = torch.sin(2.5 * gx).view(1, 1, 1, 16, 16)
+        root_v = torch.randn(1, 24, 17, 16, 16) * 0.05 + smooth_wave * 0.35
+        baseline = extract_root_spectral_baseline(root_v, source_start_step=0)
+        # Raise 3x3/5x5 HF ceilings (both whole & pure-flat) so Step 1 doesn't fire and ch09 immunity is isolated
+        for hf_k in ("hf_rms_p0", "hf_rms_p14", "hf5_rms_p0", "hf5_rms_p14", "flat_hf_rms_p0", "flat_hf_rms_p14", "flat_hf5_rms_p0", "flat_hf5_rms_p14"):
+            baseline[hf_k] = baseline[hf_k] * 100.0
+
+        # Inflate ch07 (+45%), ch19 (+45%), and ch09 (+45%) smoothly in flat generated tail [7:]
+        # plus add a sharp step edge in row 14..15 so row 14 keeps flat_only == 0
+        inflated = root_v.clone()
+        delta = (inflated[:, :, 7:] - inflated[:, :, 7:].mean(dim=(0, 2, 3, 4), keepdim=True)) * 0.45
+        for ch in (7, 19, 9):
+            inflated[:, ch, 7:] = inflated[:, ch, 7:] + delta[:, ch]
+        inflated[:, :, 7:, 14:, :] += 4.0  # strong structural edge boundary at row 13->14
+
+        c7_before = float(inflated[:, 7, 7:, :10, :].std())
+        c19_before = float(inflated[:, 19, 7:, :10, :].std())
+        edge_before = inflated[:, 7, 7:, 14:15, :].clone()
+
+        fixed = root_anchored_calibrate_video_latent(
+            inflated,
+            baseline,
+            prefix_steps=7,
+            strength=0.55,
+            photometric_spring=0.0,  # isolate soft-24ch std cap cleanly
+        )
+        c7_after = float(fixed[:, 7, 7:, :10, :].std())
+        c19_after = float(fixed[:, 19, 7:, :10, :].std())
+        self.assertLess(c7_after, c7_before)
+        self.assertLess(c19_after, c19_before)
+        # ch09 weight is 0.0 in _SOFT_STD_CHANNEL_WEIGHTS -> untouched when photometric_spring=0
+        self.assertTrue(torch.allclose(fixed[:, 9, 7:], inflated[:, 9, 7:], atol=1e-4))
+        # Strong edges (row 14 step edge) have flat_only == 0 -> untouched
+        self.assertLess(float((fixed[:, 7, 7:, 14:15, :] - edge_before).abs().max()), 1e-4)
+
+        # In-loop check on flat inflated x0
+        sigmas_8 = torch.tensor([1.0, 0.988, 0.973, 0.952, 0.923, 0.878, 0.800, 0.632, 0.0], dtype=torch.float32)
+        sigma_a = float(sigmas_8[5])
+        x_t = sigma_a * torch.randn_like(inflated) + (1.0 - sigma_a) * inflated
+        vel = (x_t - inflated) / sigma_a
+        vel_out = clamp_x0_spectral_envelope_in_loop(
+            x_t,
+            vel,
+            sigma_v=sigma_a,
+            prefix_steps=7,
+            root_baseline=baseline,
+            transformer_options={"sample_sigmas": sigmas_8},
+            strength=0.55,
+            photometric_strength=0.0,
+        )
+        x0_out = x_t[:, :, 7:] - sigma_a * vel_out[:, :, 7:]
+        self.assertLess(float(x0_out[:, 7, :, :10, :].std()), c7_before)
+        self.assertLess(float(x0_out[:, 19, :, :10, :].std()), c19_before)
+        # In-loop ch_std & HF caps use flat_only -> strong edge row 14 stays untouched
+        self.assertLess(float((x0_out[:, 7, :, 14:15, :] - edge_before).abs().max()), 1e-4)
+
+    def test_v220_dc_damped_ref_img_strips_backdrop_tint_keeps_ac_detail(self):
+        torch.manual_seed(81)
+        # Layout: ref_img(0:16), prefix(16:32), gen_video 2 frames * 16 tokens(32:64)
+        qb = torch.randn(1, 2, 64, 8)
+        kb = torch.randn(1, 2, 64, 8)
+        vb = torch.randn(1, 2, 64, 8) * 0.3
+        # Inject strong warm backdrop DC tint (+4.0) ONLY onto ref_img value tokens, plus fine AC pattern
+        vb[:, :, :16, 0] += 4.0
+        vb[:, :, :16, 1] -= 3.0
+        ki = torch.arange(0, 16, dtype=torch.long)
+        ci = torch.arange(16, 32, dtype=torch.long)
+        q_range = (32, 64)
+
+        o_base = torch.nn.functional.scaled_dot_product_attention(qb, kb, vb)
+        o_full = _balanced_attention_group(qb, kb, vb, ki, ci, balance=1.8, q_range=q_range, dc_retain=1.0, frame_tokens=16)
+        o_dc = _balanced_attention_group(qb, kb, vb, ki, ci, balance=1.8, q_range=q_range, dc_retain=0.15, frame_tokens=16)
+
+        # Frame-0 DC shift between boosted & baseline should drop by ~85% when dc_retain=0.15
+        dc_full = (o_full[:, :, 32:48] - o_base[:, :, 32:48]).mean(dim=2).abs().mean()
+        dc_damped = (o_dc[:, :, 32:48] - o_base[:, :, 32:48]).mean(dim=2).abs().mean()
+        self.assertLess(float(dc_damped), float(dc_full) * 0.25)
+
+        # Within-frame spatially centered AC detail delta must remain identical!
+        ac_full = (o_full[:, :, 32:48] - o_base[:, :, 32:48]) - (o_full[:, :, 32:48] - o_base[:, :, 32:48]).mean(dim=2, keepdim=True)
+        ac_dc = (o_dc[:, :, 32:48] - o_base[:, :, 32:48]) - (o_dc[:, :, 32:48] - o_base[:, :, 32:48]).mean(dim=2, keepdim=True)
+        self.assertTrue(torch.allclose(ac_full, ac_dc, atol=1e-5))
+
+    def test_v220_flat_hf_baseline_persistence_and_per_cycle_rgb_lock(self):
+        torch.manual_seed(91)
+        # Smooth root with strong edge on bottom rows (row 12..15) and smooth flat area on top rows (row 0..10)
+        gy, gx = torch.meshgrid(torch.linspace(-1.0, 1.0, 16), torch.linspace(-1.0, 1.0, 16), indexing="ij")
+        root_v = torch.randn(1, 24, 22, 16, 16) * 0.12 + torch.sin(2.0 * gx).view(1, 1, 1, 16, 16) * 0.4
+        root_v[:, :, :, 12:, :] += 3.0
+
+        baseline = extract_root_spectral_baseline(root_v, source_start_step=0)
+        for k in ("flat_hf_rms_p0", "flat_hf_rms_p14", "flat_hf5_rms_p0", "flat_hf5_rms_p14"):
+            self.assertIn(k, baseline)
+        # Pure-flat HF ceiling must be strictly lower than whole-frame HF ceiling diluted by edges
+        self.assertLess(float(baseline["flat_hf_rms_p14"].mean()), float(baseline["hf_rms_p14"].mean()))
+
+        tensors, meta = encode_state({
+            "minimax_video_start_step": 0,
+            "minimax_audio_start_tick": 0,
+            "minimax_global_origin_frame": 100,
+            ROOT_SPECTRAL_BASELINE_KEY: baseline,
+        })
+        restored = decode_state(tensors, meta)
+        for k in ("flat_hf_rms_p0", "flat_hf_rms_p14", "flat_hf5_rms_p0", "flat_hf5_rms_p14"):
+            self.assertTrue(torch.allclose(restored[ROOT_SPECTRAL_BASELINE_KEY][k], baseline[k]))
+
+        # Inject flat blotch noise ONLY on flat top rows [0..9] + strong yellow drift across tail [7:]
+        # with peak in mid cycle [12:17] (tail[5:10])
+        drifted = root_v.clone()
+        drifted[:, :, 7:, :10, :] += torch.randn(1, 24, 15, 10, 16) * 0.25
+        yellow_base = (torch.tensor([0.025, 0.0, -0.025]) @ _H3_RGB_RIDGE_PINV).view(1, 24, 1, 1, 1)
+        yellow_peak = (torch.tensor([0.045, 0.0, -0.045]) @ _H3_RGB_RIDGE_PINV).view(1, 24, 1, 1, 1)
+        drifted[:, :, 7:] += yellow_base
+        drifted[:, :, 12:17] += yellow_peak
+
+        edge_before = drifted[:, :, 7:, 12:13, :].clone()
+        r_p95 = baseline["rgb_p95_p14"]
+        rb_root = float((r_p95[0] - r_p95[2]).item())
+        cyc1_p14 = [12, 13, 14, 16]
+        y_mid_bef, _, _, _ = _compute_rgb_photometric_stats(drifted[:, :, cyc1_p14])
+        rb_mid_bef = float((y_mid_bef[0] - y_mid_bef[2]).item())
+
+        fixed = root_anchored_calibrate_video_latent(drifted, baseline, prefix_steps=7, strength=0.55)
+        y_mid_aft, _, _, _ = _compute_rgb_photometric_stats(fixed[:, :, cyc1_p14])
+        rb_mid_aft = float((y_mid_aft[0] - y_mid_aft[2]).item())
+        # Per-cycle calibration pulls the mid-clip yellow spike strongly toward root (>50% reduction)
+        self.assertLess(abs(rb_mid_aft - rb_root), abs(rb_mid_bef - rb_root) * 0.50)
+        # Flat HF dropped meaningfully
+        self.assertLess(
+            float((fixed[:, :, 7:, :9, :] - root_v[:, :, 7:, :9, :]).std()),
+            float((drifted[:, :, 7:, :9, :] - root_v[:, :, 7:, :9, :]).std()),
+        )
+        # Structural boundary edge row receives zero HF/ch_std intervention when photometric spring is off
+        fixed_no_rgb = root_anchored_calibrate_video_latent(
+            drifted, baseline, prefix_steps=7, strength=0.55, photometric_spring=0.0
+        )
+        self.assertEqual(float((fixed_no_rgb[:, :, 7:, 12:13, :] - edge_before).abs().max()), 0.0)
+        # With photometric spring active, row 12 only shifts uniformly via global per-cycle RGB anchor
+        edge_delta = fixed[:, :, 7:, 12:13, :] - edge_before
+        self.assertLess(float((edge_delta - edge_delta.mean(dim=-1, keepdim=True)).abs().max()), 0.10)
+
+    def test_v220_tapered_prefix_conditioning_leaves_seam_steps_bit_exact(self):
+        torch.manual_seed(101)
+        root_v = torch.randn(1, 24, 17, 8, 8) * 0.35
+        baseline = extract_root_spectral_baseline(root_v, source_start_step=0)
+        # Create a drifted 12-step prefix (p0..p11) by shifting older/all prefix frames warm yellow + blotch
+        drifted_prefix = root_v[:, :, :12].clone()
+        drifted_prefix[:, :, :10] += (torch.tensor([0.05, 0.0, -0.05]) @ _H3_RGB_RIDGE_PINV).view(1, 24, 1, 1, 1)
+        drifted_prefix[:, :, :10] += 0.25 * (torch.randn_like(drifted_prefix[:, :, :10]))
+        full_x_v = torch.cat([drifted_prefix, torch.randn(1, 24, 10, 8, 8)], dim=2)
+        denoise_mask = torch.ones((1, 1, 22, 8, 8), dtype=torch.float32)
+        denoise_mask[:, :, :12] = 0.0
+
+        wrapper = make_anchor_sink_diffusion_wrapper(
+            clean_video_prefix=drifted_prefix,
+            prefix_steps=12,
+            root_spectral_baseline=baseline,
+            spectral_clamp_strength=0.55,
+        )
+        seen = {}
+
+        def fake_exec(x_in, timestep, context, transformer_options={}, minimax_payload=None, denoise_mask=None, **kw):
+            seen["v"] = x_in[0].clone()
+            seen["dm"] = denoise_mask.clone()
+            return [torch.zeros_like(x_in[0]), torch.zeros_like(x_in[1])]
+
+        sigmas_8 = torch.tensor([1.0, 0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.0], dtype=torch.float32)
+        wrapper(
+            fake_exec,
+            [full_x_v, torch.zeros(1, 32, 2, 10)],
+            torch.tensor([800.0]),
+            torch.zeros(1, 4, 16),
+            transformer_options={"sample_sigmas": sigmas_8},
+            denoise_mask=denoise_mask,
+        )
+        # Older prefix steps (0..9) were gently cleaned before entering DiT
+        self.assertFalse(torch.allclose(seen["v"][:, :, :10], drifted_prefix[:, :, :10]))
+        # Final 2 seam steps (10..11) MUST stay 100% bit-exact, and denoise_mask stays untouched (0.0 on prefix)!
+        self.assertTrue(torch.equal(seen["v"][:, :, 10:12], drifted_prefix[:, :, 10:12]))
+        self.assertTrue(torch.equal(seen["dm"], denoise_mask))
+
+        # Soft denoise mask (e.g. video_context_denoise=0.03) is NOT hard-frozen and must remain untouched
+        soft_mask = torch.ones((1, 1, 22, 8, 8), dtype=torch.float32)
+        soft_mask[:, :, :12] = 0.03
+        wrapper(
+            fake_exec,
+            [full_x_v, torch.zeros(1, 32, 2, 10)],
+            torch.tensor([800.0]),
+            torch.zeros(1, 4, 16),
+            transformer_options={"sample_sigmas": sigmas_8},
+            denoise_mask=soft_mask,
+        )
+        self.assertTrue(torch.equal(seen["v"], full_x_v))
+        self.assertTrue(torch.equal(seen["dm"], soft_mask))
+
+    def test_v220_mixed_brightness_cycle_cut_has_zero_leak_and_per_cycle_shadow_gate(self):
+        torch.manual_seed(1)
+        base = torch.randn(1, 24, 1, 16, 16)
+        root = base.repeat(1, 1, 47, 1, 1)
+        base_p95, _, base_y15, _ = _compute_rgb_photometric_stats(base)
+        pinv = _H3_RGB_RIDGE_PINV
+        mixed = root.clone()
+        mixed[:, :, 12:] = root[:, :, 12:] + (torch.tensor([0.08, 0.08, 0.08]) @ pinv).view(1, 24, 1, 1, 1)
+        mixed[:, :, 22:27] = root[:, :, 22:27] + (torch.tensor([-0.50, -0.50, -0.50]) @ pinv).view(1, 24, 1, 1, 1)
+
+        # (1) Baseline with ONLY rgb_p95_p14 (review counterexample): dark-cut frames 22:27 have exact 0.0 leak
+        out = root_anchored_calibrate_video_latent(mixed, {"rgb_p95_p14": base_p95}, prefix_steps=12, strength=0.55)
+        self.assertEqual(float((out[:, :, 22:27] - mixed[:, :, 22:27]).abs().max()), 0.0)
+        # Adjacent valid cycles (17:22, 27:32) still pull closer to root rgb_p95_p14
+        for s_idx, e_idx in ((17, 22), (27, 32)):
+            p14_cyc = [i for i in range(s_idx, e_idx) if i % 5 != 0]
+            p_in, _, _, _ = _compute_rgb_photometric_stats(mixed[:, :, p14_cyc])
+            p_out, _, _, _ = _compute_rgb_photometric_stats(out[:, :, p14_cyc])
+            self.assertLess(
+                float((p_out - base_p95).abs().mean()),
+                float((p_in - base_p95).abs().mean()),
+            )
+
+        # (2) Full photometric baseline (p0 + p14 + shadow floors): ALL 5 cut frames 22:27 stay exact 0.0
+        full_base = {
+            "rgb_p95_p0": base_p95,
+            "y_p15_p0": base_y15,
+            "rgb_p95_p14": base_p95,
+            "y_p15_p14": base_y15,
+        }
+        out_full = root_anchored_calibrate_video_latent(mixed, full_base, prefix_steps=12, strength=0.55)
+        self.assertEqual(float((out_full[:, :, 22:27] - mixed[:, :, 22:27]).abs().max()), 0.0)
+
+    def test_bridge_anchor_wrapper_and_endpoint_rgb_ramp_calibration(self):
+        from pipeline.anchor_sink import (
+            attach_bridge_anchor_wrapper,
+            bridge_calibrate_video_latent,
+            _phase_rgb_stats,
+        )
+
+        torch.manual_seed(2026)
+        base_frame = torch.randn(1, 24, 1, 8, 8) * 0.5
+        # Construct 2s left (dark), 20s body (stalled dark), 12s right (bright target)
+        pinv = _H3_RGB_RIDGE_PINV
+        dark_shift = (torch.tensor([-0.15, -0.12, -0.18]) @ pinv).view(1, 24, 1, 1, 1)
+        seq = base_frame.repeat(1, 1, 34, 1, 1)
+        seq[:, :, :22] += dark_shift
+
+        # 1. Endpoint calibration must leave [:2] and [22:] bit-exact while lifting body[-1] close to right
+        cal = bridge_calibrate_video_latent(seq, lead_steps=2, keep_steps=22, strength=0.85)
+        self.assertTrue(torch.equal(cal[:, :, :2], seq[:, :, :2]))
+        self.assertTrue(torch.equal(cal[:, :, 22:], seq[:, :, 22:]))
+        r_mu, _, _ = _phase_rgb_stats(seq[:, :, 22:27])
+        bef_mu, _, _ = _phase_rgb_stats(seq[:, :, 17:22])
+        aft_mu, _, _ = _phase_rgb_stats(cal[:, :, 17:22])
+        self.assertLess(float((aft_mu - r_mu).abs().mean()), float((bef_mu - r_mu).abs().mean()) * 0.30)
+
+        # 2. Temporal left-to-right ramp in _balanced_attention_group: frame 0 unchanged, final frame shifted
+        qb = torch.randn(1, 2, 64, 8)
+        kb = torch.randn(1, 2, 64, 8)
+        vb = torch.randn(1, 2, 64, 8) * 0.3
+        vb[:, :, :16, :] += 3.0
+        ki = torch.arange(0, 16, dtype=torch.long)
+        ci = torch.arange(16, 32, dtype=torch.long)
+        o_base = torch.nn.functional.scaled_dot_product_attention(qb, kb, vb)
+        o_ramp = _balanced_attention_group(
+            qb, kb, vb, ki, ci, balance=2.2, q_range=(32, 64), dc_retain=1.0, frame_tokens=16, temporal_ramp_lr=True
+        )
+        # First frame (u=0 -> t_ramp=0) equals baseline; second frame (u=1 -> t_ramp=1) is pulled
+        self.assertTrue(torch.allclose(o_ramp[:, :, 32:48], o_base[:, :, 32:48], atol=1e-5))
+        self.assertGreater(float((o_ramp[:, :, 48:64] - o_base[:, :, 48:64]).abs().mean()), 1e-3)
+
+        # 3. attach_bridge_anchor_wrapper wires dm wrapper, outer wrapper, lighting blocks, and feature guard
+        diff_model = _DummyDiffusionModel(num_blocks=50)
+        base_model = _DummyModelPatcher(diffusion_model=diff_model)
+        patched = attach_bridge_anchor_wrapper(
+            base_model,
+            clean_video_prefix=seq[:, :, :2].clone(),
+            lead_steps=2,
+            keep_steps=22,
+            tail_noise_aug=0.08,
+            root_spectral_baseline=extract_root_spectral_baseline(seq[:, :, 22:]),
+            spectral_clamp_strength=0.55,
+            dit_feature_guard=0.55,
+            ref_lighting_balance=2.5,
+        )
+        self.assertTrue(patched.model_options["transformer_options"]["minimax_h3_bridge_lighting_active"])
+        self.assertTrue(patched.model_options["transformer_options"]["minimax_h3_feature_guard_active"])
+        self.assertIn(f"diffusion_model.blocks.{LIGHTING_BLOCK_INDICES[0]}.attn.forward", patched.object_patches)
+        self.assertIn("minimax_h3_anchor_sink", patched.wrappers.get("diffusion_model", {}))
+        self.assertIn("minimax_h3_bridge_calib_outer", patched.wrappers.get("outer_sample", {}))
+
+        # 4. In-loop bridge spectral clamp leaves right span [22:] bit-exact untouched
+        vel = torch.randn_like(seq)
+        out_vel = clamp_x0_spectral_envelope_in_loop(
+            video_x=seq,
+            video_vel=vel,
+            sigma_v=0.5,
+            prefix_steps=2,
+            root_baseline=extract_root_spectral_baseline(seq[:, :, 22:]),
+            strength=0.55,
+            end_step=22,
+        )
+        self.assertTrue(torch.equal(out_vel[:, :, :2], vel[:, :, :2]))
+        self.assertTrue(torch.equal(out_vel[:, :, 22:], vel[:, :, 22:]))
 
 
 if __name__ == "__main__":

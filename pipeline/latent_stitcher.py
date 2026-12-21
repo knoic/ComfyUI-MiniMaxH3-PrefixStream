@@ -465,6 +465,7 @@ def load_tail_connect_context(
     left_id: str = "",
     left_end_steps: Optional[int] = None,
     left_end_frames: Optional[int] = None,
+    max_right_frames: int = 39,
 ) -> Dict[str, Any]:
     """Load frozen right-side head context from any archived clip for head-to-tail or tail-only generation."""
     by_id = {c["clip_id"]: c for c in load_project_index(project_name).get("clips", [])}
@@ -514,10 +515,12 @@ def load_tail_connect_context(
     right_phase = (rstart + right_skip) % 5
     right_skip_ticks = round(right_overlap_frames * AUDIO_HZ / FPS)
     right_bounds = latent_boundaries(int(rv.shape[2]) - right_skip, rstart + right_skip)
+    avail_right_frames = int(right_bounds[-1]) if right_bounds else 0
+    right_cap = max(22, min(int(max_right_frames), max(22, avail_right_frames // 2)))
     right_steps, right_frames, right_ticks = 0, 0, 0
     for steps, frames in enumerate(right_bounds[1:], start=1):
         ticks = round(frames * AUDIO_HZ / FPS)
-        if frames > 22 or right_skip_ticks + ticks > ra.shape[-1]:
+        if frames > right_cap or right_skip_ticks + ticks > ra.shape[-1]:
             break
         right_steps, right_frames, right_ticks = steps, frames, ticks
     if right_steps == 0 or right_ticks <= 0:
@@ -688,14 +691,18 @@ def _decode_contiguous_scene_slice(
     target_total_audio_ticks = int(summary["total_audio_ticks"])
 
     scene_end_clip_id = scene_chain[-1].get("clip_id", "")
+    lead_halo_v_frames = 0
+    lead_halo_a_ticks = 0
     tail_halo_v_steps = 0
     tail_halo_a_ticks = 0
     if use_context_halo and allow_trailing_halo and resolved_project and scene_end_clip_id:
         idx_data = load_project_index(resolved_project)
+        clips_list = idx_data.get("clips", [])
+        clips_by_id = {c.get("clip_id"): c for c in clips_list}
         end_clip_v, _, _ = _extract_av_tensors(scene_chain[-1])
         end_clip_raw_steps = int(end_clip_v.shape[2]) if end_clip_v is not None else 0
         children = [
-            c for c in idx_data.get("clips", [])
+            c for c in clips_list
             if c.get("parent_clip_id") == scene_end_clip_id
             and str(c.get("link_type") or "continue") != "scene_cut"
             and (
@@ -741,10 +748,89 @@ def _decode_contiguous_scene_slice(
                             tail_halo_a_ticks = take_a
             except Exception as exc:
                 logger.warning("[Lineage Decode] Skipping trailing Halo from child clip: %s", exc)
+        else:
+            # Closed-loop / bridge-rejoin trailing (and self-loop leading) VAE Context Halo
+            end_meta = clips_by_id.get(scene_end_clip_id) or {}
+            rejoin_id = str(end_meta.get("bridge_rejoin_clip_id") or "").strip()
+            if rejoin_id and rejoin_id in clips_by_id:
+                try:
+                    rj_entry = clips_by_id[rejoin_id]
+                    rj_v, rj_a, _, _, rj_meta = load_clip_asset(resolved_project, rejoin_id)
+                    if (
+                        rj_v is not None
+                        and tuple(rj_v.shape[:2] + rj_v.shape[3:]) == tuple(combined_v.shape[:2] + combined_v.shape[3:])
+                    ):
+                        rj_start = int(rj_meta.get("minimax_video_start_step", 0))
+                        rj_skip = 0
+                        rj_ov_frames = 0
+                        if rj_entry.get("parent_clip_id") and str(rj_entry.get("link_type") or "continue") != "scene_cut":
+                            raw_pref = rj_meta.get("minimax_prefix_frames")
+                            if raw_pref is not None and int(raw_pref) > 0:
+                                steps = pixel_frames_to_latent_steps(int(raw_pref))
+                                if 0 < steps < int(rj_v.shape[2]):
+                                    rj_skip = steps
+                                    rj_ov_frames = latent_steps_to_pixel_frames(steps)
+                        if (rj_start + rj_skip) % 5 == (int(combined_v.shape[2]) % 5):
+                            base_v_steps = int(combined_v.shape[2])
+                            is_self_loop = (
+                                rejoin_id == scene_chain[0].get("clip_id", "")
+                                and effective_start_idx == 0
+                                and lead_crop_frames == 0
+                                and base_v_steps >= 10
+                                and base_v_steps % 5 == 0
+                                and rj_skip == 0
+                            )
+                            lead_halo_v_tensor = None
+                            lead_halo_a_tensor = None
+                            if is_self_loop:
+                                take_lead_v = 5
+                                lead_halo_v_tensor = combined_v[:, :, -take_lead_v:].clone()
+                                lead_halo_v_frames = latent_steps_to_pixel_frames(take_lead_v)
+                                if combined_a is not None and int(combined_a.shape[-1]) > 0:
+                                    take_lead_a = min(
+                                        int(audio_chunk_halo_ticks),
+                                        int(combined_a.shape[-1]),
+                                        max(1, int(round(lead_halo_v_frames * AUDIO_HZ / FPS))),
+                                    )
+                                    lead_halo_a_tensor = combined_a[..., -take_lead_a:].clone()
+                                    lead_halo_a_ticks = take_lead_a
+
+                            avail_v = int(rj_v.shape[2]) - rj_skip
+                            take_v = min(5, avail_v)
+                            if take_v > 0:
+                                halo_v = rj_v[:, :, rj_skip:rj_skip + take_v].to(combined_v)
+                                if lead_halo_v_tensor is not None:
+                                    combined_v = torch.cat([lead_halo_v_tensor, combined_v, halo_v], dim=2)
+                                else:
+                                    combined_v = torch.cat([combined_v, halo_v], dim=2)
+                                tail_halo_v_steps = take_v
+                            if combined_a is not None and rj_a is not None:
+                                rj_skip_a = int(round(rj_ov_frames * AUDIO_HZ / FPS))
+                                avail_a = int(rj_a.shape[-1]) - rj_skip_a
+                                take_a = min(int(audio_chunk_halo_ticks), avail_a)
+                                if take_a > 0:
+                                    halo_a = rj_a[..., rj_skip_a:rj_skip_a + take_a].to(combined_a)
+                                    if lead_halo_a_tensor is not None:
+                                        combined_a = torch.cat([lead_halo_a_tensor, combined_a, halo_a], dim=-1)
+                                    else:
+                                        combined_a = torch.cat([combined_a, halo_a], dim=-1)
+                                    tail_halo_a_ticks = take_a
+                                elif lead_halo_a_tensor is not None:
+                                    combined_a = torch.cat([lead_halo_a_tensor, combined_a], dim=-1)
+                            logger.info(
+                                "[Lineage Decode] Applied %s Halo from bridge_rejoin '%s' (lead=%df, tail=%d steps).",
+                                "closed-loop" if is_self_loop else "bridge-rejoin",
+                                rejoin_id,
+                                lead_halo_v_frames,
+                                tail_halo_v_steps,
+                            )
+                except Exception as exc:
+                    logger.warning("[Lineage Decode] Skipping bridge-rejoin Halo: %s", exc)
 
     images = decode_video_continuous(video_vae, combined_v)
     keep_frames = max(0, target_total_video_frames - lead_crop_frames)
-    images = images[lead_crop_frames:lead_crop_frames + keep_frames]
+    v_start = lead_halo_v_frames + lead_crop_frames
+    images = images[v_start:v_start + keep_frames]
 
     audio_out: Optional[Dict[str, Any]] = None
     if audio_vae is not None and combined_a is not None:
@@ -756,10 +842,10 @@ def _decode_contiguous_scene_slice(
             global_normalize=bool(global_audio_normalize),
         )
         wav = audio_out["waveform"]
-        total_decoded_ticks = target_total_audio_ticks + tail_halo_a_ticks
+        total_decoded_ticks = lead_halo_a_ticks + target_total_audio_ticks + tail_halo_a_ticks
         if total_decoded_ticks > 0:
             spt = wav.shape[-1] / float(total_decoded_ticks)
-            a_start = int(round(lead_crop_audio_ticks * spt))
+            a_start = int(round((lead_halo_a_ticks + lead_crop_audio_ticks) * spt))
             a_keep = int(round(max(0, target_total_audio_ticks - lead_crop_audio_ticks) * spt))
             cropped = wav[..., a_start:a_start + a_keep]
             sr = int(audio_out.get("sample_rate", 32000))
@@ -775,6 +861,7 @@ def _decode_contiguous_scene_slice(
         "end_clip_id": scene_end_clip_id,
         "window_count": len(scene_chain) - scene_start_idx,
         "lead_crop_frames": lead_crop_frames,
+        "lead_halo_video_frames": lead_halo_v_frames,
         "tail_halo_video_steps": tail_halo_v_steps,
         "tail_halo_audio_ticks": tail_halo_a_ticks,
         "output_frames": int(images.shape[0]),

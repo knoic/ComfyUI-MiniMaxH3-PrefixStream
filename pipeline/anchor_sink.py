@@ -48,45 +48,56 @@ DEFAULT_KEYSTONE_TAIL_AUG = 0.08
 DEFAULT_LATE_LOCK_RATIO = 0.5
 _KEYSTONE_BLEND_SLICE = 8192
 _VISUAL_COND_TIMESTEP = 0.999
-# MiniMaxH3Video 24ch channels with low RGB-mean weights primarily carry intra-16x16 fine texture.
+# MiniMaxH3Video 24ch channels with low real-VAE RGB Jacobian primarily carry intra-16x16 fine texture.
 _DETAIL_CHANNEL_MASK = torch.tensor(
-    [1, 0, 0, 0, 1, 1, 0, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1],
+    [0, 0, 0, 0, 1, 1, 1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
     dtype=torch.float32,
 ).view(1, 24, 1, 1, 1)
-# MiniMaxH3Video 24ch -> 3D linear RGB projection matrix (matches comfy/latent_formats.py MiniMaxH3Video).
+# Soft full-24ch one-sided std-cap weights: 1.0 on intra-16x16 texture channels, 0.45-0.75 on minor chroma
+# channels, 0.0 on macro luma channels ch02 and ch09 (per real minimax_h3_video_vae_fp16 Jacobian).
+_SOFT_STD_CHANNEL_WEIGHTS = torch.tensor(
+    [0.45, 0.45, 0.0, 0.45, 1.0, 1.0, 0.45, 0.75, 1.0, 0.0, 1.0, 1.0, 1.0, 0.45, 1.0, 1.0, 1.0, 1.0, 1.0, 0.75, 1.0, 1.0, 1.0, 1.0],
+    dtype=torch.float32,
+).view(1, 24, 1, 1, 1)
+# Empirically measured MiniMaxH3Video 24ch -> 3D linear RGB Jacobian (2 * dRGB_[0,1]/dch) from the real
+# minimax_h3_video_vae_fp16 decoder across bright sky, skin/subject, and dark shadows (mean error < 1/255).
+# NOTE: comfy/latent_formats.py's preview matrix mis-weights ch09 by ~6x and flips ch02's sign; the true
+# decoder is dominated by ch02 (+0.465,+0.349,+0.236), ch09 (+0.176,+0.118,+0.162), ch00 (-0.023,-0.138,-0.190),
+# and ch03 (+0.057,-0.049,-0.192).
 _H3_LATENT_RGB_FACTORS = torch.tensor([
-    [-0.018555,  0.024344, -0.017536],
-    [ 0.150164,  0.137244,  0.129221],
-    [ 0.027367, -0.050369, -0.208606],
-    [-0.000793, -0.164622, -0.323161],
-    [-0.048556,  0.013970, -0.074286],
-    [ 0.011740,  0.014172, -0.006906],
-    [ 0.061517,  0.061212,  0.110025],
-    [ 0.035321,  0.086879,  0.110059],
-    [-0.017426,  0.002997,  0.035356],
-    [ 0.531539,  0.548819,  0.624404],
-    [-0.024968, -0.040234, -0.034302],
-    [-0.032549, -0.029096, -0.017221],
-    [ 0.022609,  0.020286,  0.050661],
-    [-0.084001, -0.038131, -0.020805],
-    [-0.018830,  0.010412,  0.061120],
-    [ 0.020777,  0.011196, -0.030994],
-    [-0.008390, -0.012201, -0.025687],
-    [-0.013281, -0.002924,  0.006331],
-    [ 0.000260,  0.001833, -0.011038],
-    [ 0.105471,  0.100482,  0.132106],
-    [ 0.016529,  0.015213,  0.009999],
-    [-0.014015, -0.017438, -0.019134],
-    [-0.033787, -0.009984, -0.019725],
-    [ 0.004224,  0.017284,  0.027196],
+    [-0.02252, -0.13810, -0.19028],  # ch00
+    [-0.02440,  0.08436, -0.00816],  # ch01
+    [ 0.46502,  0.34886,  0.23580],  # ch02
+    [ 0.05748, -0.04932, -0.19152],  # ch03
+    [-0.01006,  0.07396, -0.05340],  # ch04
+    [ 0.02634,  0.03612, -0.01042],  # ch05
+    [ 0.00988, -0.01632,  0.01990],  # ch06
+    [-0.00684, -0.01128, -0.01076],  # ch07
+    [-0.02616,  0.00254,  0.01018],  # ch08
+    [ 0.17552,  0.11846,  0.16180],  # ch09
+    [ 0.00640,  0.02706,  0.01838],  # ch10
+    [-0.00342, -0.00462,  0.01152],  # ch11
+    [-0.00130, -0.00028,  0.01994],  # ch12
+    [-0.03540, -0.03168, -0.03284],  # ch13
+    [-0.00282,  0.00004,  0.01850],  # ch14
+    [-0.00400,  0.00498, -0.00900],  # ch15
+    [ 0.00036, -0.00226, -0.01132],  # ch16
+    [ 0.00302,  0.00302,  0.01186],  # ch17
+    [ 0.00364,  0.00462,  0.00204],  # ch18
+    [ 0.00782,  0.00732,  0.01816],  # ch19
+    [-0.00130,  0.00140, -0.00164],  # ch20
+    [ 0.00016,  0.00284, -0.00092],  # ch21
+    [-0.01400, -0.00748, -0.00710],  # ch22
+    [ 0.00004,  0.00406,  0.00462],  # ch23
 ], dtype=torch.float32)  # [24, 3]
-_H3_LATENT_RGB_BIAS = torch.tensor([0.057426, -0.022078, -0.071449], dtype=torch.float32)  # [3]
-# Tikhonov-regularized (lambda=0.015) minimum-norm pseudoinverse [3, 24]: shifts ONLY the 3D photometric
-# subspace while leaving all 21 orthogonal geometry/texture/motion channels untouched.
-_H3_RGB_RIDGE_PINV = torch.linalg.solve(
-    _H3_LATENT_RGB_FACTORS.T @ _H3_LATENT_RGB_FACTORS + 0.015 * torch.eye(3, dtype=torch.float32),
-    _H3_LATENT_RGB_FACTORS.T,
-)  # [3, 24]
+_H3_LATENT_RGB_BIAS = torch.tensor([0.14200, 0.10900, 0.00000], dtype=torch.float32)  # [3]
+# Anisotropic SVD-conditioned Tikhonov pseudoinverse [3, 24]: well-conditioned real VAE Jacobian
+# (singular values [0.710, 0.259, 0.135]) gives 99.9% luma, 99.3% blue-yellow, and 92.3% red-green
+# transmission while leaving all 21 orthogonal geometry/texture/motion channels untouched.
+_H3_RGB_SVD_LAMBDAS = (0.0002, 0.0002, 0.0005)
+_u_rgb, _s_rgb, _vh_rgb = torch.linalg.svd(_H3_LATENT_RGB_FACTORS.double(), full_matrices=False)
+_lams_rgb = torch.tensor(_H3_RGB_SVD_LAMBDAS, dtype=torch.float64)
+_H3_RGB_RIDGE_PINV = (_vh_rgb.T @ torch.diag(_s_rgb / (_s_rgb * _s_rgb + _lams_rgb)) @ _u_rgb.T).float().contiguous()  # [3, 24]
 
 ANCHOR_SINK_MODES = (
     "Off (Default)",
@@ -525,6 +536,80 @@ def _compute_rgb_p90_and_std(x5: torch.Tensor) -> Tuple[Optional[torch.Tensor], 
     return rgb_p90, rgb_std
 
 
+def _compute_rgb_anchor_delta(
+    x_sub: torch.Tensor,
+    root_p90: Optional[torch.Tensor],
+    alpha: float,
+    max_rgb_step: float = 0.12,
+    gate_full: float = 0.22,
+    gate_zero: float = 0.42,
+    use_p95: bool = False,
+    chroma_boost: float = 1.45,
+) -> Tuple[Optional[torch.Tensor], float, Optional[torch.Tensor]]:
+    """Compute decoupled chroma/luma 24ch subspace delta `(dz, scene_cut_gate, curr_y_p15)`."""
+    if (
+        root_p90 is None
+        or alpha <= 1e-5
+        or x_sub.ndim != 5
+        or int(x_sub.shape[1]) != 24
+        or x_sub.shape[2] == 0
+    ):
+        return None, 0.0, None
+    curr_p95, curr_p90, curr_y_p15, rgb_std = _compute_rgb_photometric_stats(x_sub)
+    curr_hi = curr_p95 if use_p95 else curr_p90
+    if curr_hi is None or rgb_std < 0.10:
+        return None, 0.0, curr_y_p15
+    target_hi = root_p90.to(device=x_sub.device, dtype=torch.float32).flatten()[:3]
+    d_rgb = target_hi - curr_hi
+    norm_d = float(d_rgb.norm().item())
+    if norm_d >= gate_zero:
+        return None, 0.0, curr_y_p15
+    gate = 1.0 if norm_d <= gate_full else max(0.0, 1.0 - (norm_d - gate_full) / max(1e-5, gate_zero - gate_full))
+    eff_alpha = float(alpha) * gate
+    if norm_d < 1e-4 or eff_alpha <= 1e-5:
+        return None, gate, curr_y_p15
+    pinv = _H3_RGB_RIDGE_PINV.to(device=x_sub.device, dtype=torch.float32)
+    d_y = 0.299 * d_rgb[0] + 0.587 * d_rgb[1] + 0.114 * d_rgb[2]
+    d_luma = d_rgb.new_full((3,), d_y)
+    d_chroma = d_rgb - d_luma
+    eff_chroma_alpha = min(0.95, eff_alpha * max(1.0, float(chroma_boost)))
+    d_step = (
+        d_luma.clamp(-float(max_rgb_step), float(max_rgb_step)) * eff_alpha
+        + d_chroma.clamp(-0.08, 0.08) * eff_chroma_alpha
+    )
+    dz = (d_step @ pinv).view(1, 24, 1, 1, 1)
+    return dz, gate, curr_y_p15
+
+
+def _apply_one_sided_shadow_floor(
+    x_sub: torch.Tensor,
+    root_y_p15: Optional[torch.Tensor],
+    curr_y_p15: Optional[torch.Tensor],
+    shadow_alpha: float,
+    gate: float,
+    ramp_sub: Optional[torch.Tensor] = None,
+) -> torch.Tensor:
+    """One-sided shadow-crush floor: lifts ONLY crushed dark pixels (y < 0.25) when below Segment 1."""
+    if root_y_p15 is None or curr_y_p15 is None or shadow_alpha <= 1e-4 or gate <= 0.25:
+        return x_sub
+    r_y15 = float(root_y_p15.flatten()[0].item())
+    c_y15 = float(curr_y_p15.flatten()[0].item())
+    crush = r_y15 - c_y15 - 0.015
+    if crush <= 0.0:
+        return x_sub
+    dy = min(0.08, crush * float(shadow_alpha) * float(gate))
+    pinv = _H3_RGB_RIDGE_PINV.to(device=x_sub.device, dtype=torch.float32)
+    a = _H3_LATENT_RGB_FACTORS.to(device=x_sub.device, dtype=torch.float32)
+    bias = _H3_LATENT_RGB_BIAS.to(device=x_sub.device, dtype=torch.float32)
+    rgb_map = torch.einsum("bcthw,cd->bdthw", x_sub, a) + bias.view(1, 3, 1, 1, 1)
+    y_map = 0.299 * rgb_map[:, 0:1] + 0.587 * rgb_map[:, 1:2] + 0.114 * rgb_map[:, 2:3]
+    y_mid = 0.25
+    w_dark = ((y_mid - y_map) / max(0.25, y_mid - c_y15)).clamp(0.0, 1.0)
+    dz_gray = (torch.tensor([dy, dy, dy], device=x_sub.device, dtype=torch.float32) @ pinv).view(1, 24, 1, 1, 1)
+    delta_dark = dz_gray * w_dark
+    return x_sub + (delta_dark * ramp_sub if ramp_sub is not None else delta_dark)
+
+
 def _apply_rgb_p90_subspace_anchor(
     x_sub: torch.Tensor,
     root_p90: Optional[torch.Tensor],
@@ -536,55 +621,36 @@ def _apply_rgb_p90_subspace_anchor(
     use_p95: bool = False,
     root_y_p15: Optional[torch.Tensor] = None,
     shadow_alpha: float = 0.35,
+    chroma_boost: float = 1.45,
 ) -> torch.Tensor:
     """Anchor 3D photometric RGB subspace toward Segment 1's highlight (p95/p90) & one-sided shadow floor (y_p15).
 
-    Leaves all 21 orthogonal geometry/texture/motion channels strictly untouched and gates off
+    Uses a decoupled chroma spring (stronger white-balance/R-B lock) vs gentler luma spring,
+    leaves all 21 orthogonal geometry/texture/motion channels strictly untouched, and gates off
     automatically on genuine scene cuts (||d_rgb|| >= gate_zero) or flat degenerate tensors.
     """
-    if (
-        root_p90 is None
-        or alpha <= 1e-5
-        or x_sub.ndim != 5
-        or int(x_sub.shape[1]) != 24
-        or x_sub.shape[2] == 0
-    ):
-        return x_sub
-    curr_p95, curr_p90, curr_y_p15, rgb_std = _compute_rgb_photometric_stats(x_sub)
-    curr_hi = curr_p95 if use_p95 else curr_p90
-    if curr_hi is None or rgb_std < 0.10:
-        return x_sub
-    target_hi = root_p90.to(device=x_sub.device, dtype=torch.float32).flatten()[:3]
-    d_rgb = target_hi - curr_hi
-    norm_d = float(d_rgb.norm().item())
-    if norm_d >= gate_zero:
-        return x_sub
-    gate = 1.0 if norm_d <= gate_full else max(0.0, 1.0 - (norm_d - gate_full) / max(1e-5, gate_zero - gate_full))
-    eff_alpha = float(alpha) * gate
-    pinv = _H3_RGB_RIDGE_PINV.to(device=x_sub.device, dtype=torch.float32)
-
+    dz, gate, curr_y_p15 = _compute_rgb_anchor_delta(
+        x_sub,
+        root_p90=root_p90,
+        alpha=alpha,
+        max_rgb_step=max_rgb_step,
+        gate_full=gate_full,
+        gate_zero=gate_zero,
+        use_p95=use_p95,
+        chroma_boost=chroma_boost,
+    )
     out = x_sub
-    if norm_d >= 1e-4 and eff_alpha > 1e-5:
-        d_clamped = d_rgb.clamp(-float(max_rgb_step), float(max_rgb_step)) * eff_alpha
-        dz = (d_clamped @ pinv).view(1, 24, 1, 1, 1)
+    if dz is not None:
         out = out + (dz * ramp_sub if ramp_sub is not None else dz)
-
-    # One-sided shadow-crush floor: lifts ONLY crushed dark regions (y < 0.25) when shadows sink below Segment 1
-    if root_y_p15 is not None and curr_y_p15 is not None and shadow_alpha > 1e-4 and gate > 0.25:
-        r_y15 = float(root_y_p15.flatten()[0].item())
-        c_y15 = float(curr_y_p15.flatten()[0].item())
-        crush = r_y15 - c_y15 - 0.04
-        if crush > 0.0:
-            dy = min(0.06, crush * float(shadow_alpha) * gate)
-            a = _H3_LATENT_RGB_FACTORS.to(device=out.device, dtype=torch.float32)
-            bias = _H3_LATENT_RGB_BIAS.to(device=out.device, dtype=torch.float32)
-            rgb_map = torch.einsum("bcthw,cd->bdthw", out, a) + bias.view(1, 3, 1, 1, 1)
-            y_map = 0.299 * rgb_map[:, 0:1] + 0.587 * rgb_map[:, 1:2] + 0.114 * rgb_map[:, 2:3]
-            y_mid = 0.25
-            w_dark = ((y_mid - y_map) / max(0.25, y_mid - c_y15)).clamp(0.0, 1.0)
-            dz_gray = (torch.tensor([dy, dy, dy], device=out.device, dtype=torch.float32) @ pinv).view(1, 24, 1, 1, 1)
-            delta_dark = dz_gray * w_dark
-            out = out + (delta_dark * ramp_sub if ramp_sub is not None else delta_dark)
+    if gate > 0.25 and root_y_p15 is not None:
+        out = _apply_one_sided_shadow_floor(
+            out,
+            root_y_p15=root_y_p15,
+            curr_y_p15=curr_y_p15,
+            shadow_alpha=shadow_alpha,
+            gate=gate,
+            ramp_sub=ramp_sub,
+        )
     return out
 
 
@@ -605,7 +671,7 @@ def extract_root_spectral_baseline(
     root_video_latent: torch.Tensor,
     source_start_step: int = 0,
 ) -> Optional[Dict[str, torch.Tensor]]:
-    """Extract phase-separated (phase 0 vs phase 1..4) clean 3x3/5x5 HF, channel-std & 3D RGB p90 baselines."""
+    """Extract phase-separated (phase 0 vs phase 1..4) clean whole-frame & pure-flat 3x3/5x5 HF, channel-std & RGB baselines."""
     if root_video_latent is None or root_video_latent.ndim != 5 or root_video_latent.shape[2] < 1:
         return None
     with torch.no_grad():
@@ -614,6 +680,8 @@ def extract_root_spectral_baseline(
         _, fine3, flat_mask = _split_smooth_fine_and_flat_mask(x)
         _, fine5 = _split_latent_smooth_fine(x, kernel_size=5)
         w_flat = flat_mask.clamp_min(1e-6)
+        flat_only = ((flat_mask - 0.42) / 0.58).clamp(0.0, 1.0)
+        w_pure_flat = flat_only * flat_only
 
         phases = torch.tensor([(int(source_start_step) + i) % 5 for i in range(t_len)], dtype=torch.long)
         p0_idx = torch.nonzero(phases == 0, as_tuple=False).flatten()
@@ -625,30 +693,44 @@ def extract_root_spectral_baseline(
             f3_sub = fine3.index_select(2, indices)
             f5_sub = fine5.index_select(2, indices)
             m_sub = w_flat.index_select(2, indices)
+            wf_sub = w_pure_flat.index_select(2, indices)
             x_sub = x.index_select(2, indices)
             m_den = m_sub.sum(dim=(0, 2, 3, 4), keepdim=True)
             hf3_rms = torch.sqrt(((f3_sub * f3_sub) * m_sub).sum(dim=(0, 2, 3, 4), keepdim=True) / m_den).clamp_min(1e-5)
             hf5_rms = torch.sqrt(((f5_sub * f5_sub) * m_sub).sum(dim=(0, 2, 3, 4), keepdim=True) / m_den).clamp_min(1e-5)
+            wf_sum = float(wf_sub.sum().item())
+            if wf_sum > 1e-4:
+                wf_den = wf_sub.sum(dim=(0, 2, 3, 4), keepdim=True).clamp_min(1e-6)
+                flat_hf3_rms = torch.sqrt(((f3_sub * f3_sub) * wf_sub).sum(dim=(0, 2, 3, 4), keepdim=True) / wf_den).clamp_min(1e-5)
+                flat_hf5_rms = torch.sqrt(((f5_sub * f5_sub) * wf_sub).sum(dim=(0, 2, 3, 4), keepdim=True) / wf_den).clamp_min(1e-5)
+            else:
+                flat_hf3_rms, flat_hf5_rms = hf3_rms, hf5_rms
             ch_std = x_sub.std(dim=(0, 2, 3, 4), unbiased=False, keepdim=True).clamp_min(1e-5)
             rgb_p95, rgb_p90, y_p15, _ = _compute_rgb_photometric_stats(x_sub)
             return (
                 hf3_rms.contiguous(),
                 hf5_rms.contiguous(),
+                flat_hf3_rms.contiguous(),
+                flat_hf5_rms.contiguous(),
                 ch_std.contiguous(),
                 rgb_p90.contiguous() if rgb_p90 is not None else None,
                 rgb_p95.contiguous() if rgb_p95 is not None else None,
                 y_p15.contiguous() if y_p15 is not None else None,
             )
 
-        hf3_p0, hf5_p0, std_p0, rgb90_p0, rgb95_p0, y15_p0 = _group_stats(p0_idx)
-        hf3_p14, hf5_p14, std_p14, rgb90_p14, rgb95_p14, y15_p14 = _group_stats(p14_idx)
+        hf3_p0, hf5_p0, fhf3_p0, fhf5_p0, std_p0, rgb90_p0, rgb95_p0, y15_p0 = _group_stats(p0_idx)
+        hf3_p14, hf5_p14, fhf3_p14, fhf5_p14, std_p14, rgb90_p14, rgb95_p14, y15_p14 = _group_stats(p14_idx)
         out: Dict[str, torch.Tensor] = {
             "hf_rms_p0": hf3_p0,
             "hf_rms_p14": hf3_p14,
+            "flat_hf_rms_p0": fhf3_p0,
+            "flat_hf_rms_p14": fhf3_p14,
             "ch_std_p0": std_p0,
             "ch_std_p14": std_p14,
             "hf5_rms_p0": hf5_p0,
             "hf5_rms_p14": hf5_p14,
+            "flat_hf5_rms_p0": fhf5_p0,
+            "flat_hf5_rms_p14": fhf5_p14,
         }
         if rgb90_p0 is not None and rgb90_p14 is not None:
             out["rgb_p90_p0"] = rgb90_p0
@@ -660,6 +742,94 @@ def extract_root_spectral_baseline(
             out["y_p15_p0"] = y15_p0
             out["y_p15_p14"] = y15_p14
         return out
+
+
+def _apply_flat_aware_hf_cap(
+    fine: torch.Tensor,
+    flat_mask: torch.Tensor,
+    flat_only: torch.Tensor,
+    ramp: torch.Tensor,
+    p0_mask: torch.Tensor,
+    p14_mask: torch.Tensor,
+    root_baseline: Dict[str, torch.Tensor],
+    flat_keys: Tuple[str, str],
+    legacy_keys: Tuple[str, str],
+    overshoot_ratio: float,
+    strength: float,
+    apply_on_flat_only_only: bool,
+    ratio_tol: float = 0.0,
+    legacy_rate: float = 2.5,
+    legacy_floor: float = 0.75,
+) -> torch.Tensor:
+    """Apply phase-matched one-sided HF overshoot clamp prioritizing pure-flat baselines when present."""
+    use_pure_flat = (
+        any(k in root_baseline for k in flat_keys)
+        and bool((flat_only > 0.1).any())
+    )
+    keys = flat_keys if use_pure_flat else legacy_keys
+    if use_pure_flat:
+        w_base = flat_only * flat_only
+        app_mask = flat_only
+        floor_c = 0.68
+    else:
+        w_base = flat_mask
+        app_mask = flat_only if apply_on_flat_only_only else flat_mask
+        floor_c = float(legacy_floor)
+
+    fine_out = fine.clone()
+    for mask_t, key in ((p0_mask, keys[0]), (p14_mask, keys[1])):
+        base_hf = root_baseline.get(key)
+        if base_hf is None or not bool(mask_t.any()):
+            continue
+        w = w_base * mask_t.float()
+        w_den = w.sum(dim=(0, 2, 3, 4), keepdim=True).clamp_min(1e-6)
+        curr_rms = torch.sqrt(((fine * fine) * w).sum(dim=(0, 2, 3, 4), keepdim=True) / w_den).clamp_min(1e-5)
+        cap = base_hf.to(device=fine.device, dtype=torch.float32) * (float(overshoot_ratio) + float(ratio_tol))
+        ex = (curr_rms - cap).clamp_min(0.0)
+        if use_pure_flat:
+            tgt = cap + ex / (1.0 + 1.5 * float(strength) + 5.0 * float(strength) * (ex / cap.clamp_min(1e-5)))
+        else:
+            tgt = cap + ex / (1.0 + float(legacy_rate) * float(strength) * (ex / cap.clamp_min(1e-5)))
+        raw_s = (tgt / curr_rms).clamp(floor_c, 1.0)
+        sp_s = 1.0 - (1.0 - raw_s) * app_mask * ramp
+        fine_out = torch.where(mask_t, fine * sp_s, fine_out)
+    return fine_out
+
+
+def _apply_soft_ch_std_cap(
+    x_seq: torch.Tensor,
+    root_baseline: Dict[str, torch.Tensor],
+    p0_mask: torch.Tensor,
+    p14_mask: torch.Tensor,
+    spatial_mask: torch.Tensor,
+    ramp: torch.Tensor,
+    overshoot_ratio: float,
+    strength: float,
+    rate: float = 2.5,
+    min_scale: float = 0.80,
+) -> torch.Tensor:
+    """Responsive one-sided per-phase soft-24ch channel std ceiling weighted by flat-region & seam ramp masks."""
+    if strength <= 1e-4 or x_seq.shape[1] != 24:
+        return x_seq
+    ch_w = _SOFT_STD_CHANNEL_WEIGHTS.to(device=x_seq.device, dtype=torch.float32)
+    out = x_seq
+    for mask_t, std_key in ((p0_mask, "ch_std_p0"), (p14_mask, "ch_std_p14")):
+        base_std = root_baseline.get(std_key)
+        if base_std is None or not bool(mask_t.any()):
+            continue
+        idx = torch.nonzero(mask_t.flatten(), as_tuple=False).flatten()
+        sub = out.index_select(2, idx)
+        mu = sub.mean(dim=(0, 2, 3, 4), keepdim=True)
+        curr_std = sub.std(dim=(0, 2, 3, 4), unbiased=False, keepdim=True).clamp_min(1e-5)
+        cap_std = base_std.to(device=out.device, dtype=torch.float32) * (float(overshoot_ratio) + 0.03)
+        ex_std = (curr_std - cap_std).clamp_min(0.0)
+        tgt_std = cap_std + ex_std / (
+            1.0 + 1.8 * float(strength) + float(rate) * float(strength) * (ex_std / cap_std.clamp_min(1e-5))
+        )
+        s_std = 1.0 - (1.0 - (tgt_std / curr_std).clamp(float(min_scale), 1.0)) * ch_w
+        sub_scale = 1.0 - (1.0 - s_std) * spatial_mask.index_select(2, idx) * ramp.index_select(2, idx)
+        out = out.index_copy(2, idx, mu + (sub - mu) * sub_scale)
+    return out
 
 
 def _spectral_step_window_weight(
@@ -700,11 +870,12 @@ def clamp_x0_spectral_envelope_in_loop(
     transformer_options: Optional[Dict[str, Any]] = None,
     overshoot_ratio: float = 1.02,
     strength: float = 0.55,
-    detail_std_strength: float = 0.28,
+    detail_std_strength: float = 0.45,
     photometric_strength: float = 0.34,
     min_sigma: float = 0.20,
     max_sigma: float = 0.90,
     phase_offset: Optional[int] = None,
+    end_step: Optional[int] = None,
 ) -> torch.Tensor:
     """In-loop one-sided C1 soft-knee dual-scale (3x3 + 5x5) spectral clamp & 3D RGB highlight anchor on x0.
 
@@ -716,11 +887,13 @@ def clamp_x0_spectral_envelope_in_loop(
       and white balance stay locked to Segment 1 across 60s+ dynamic camera/zoom chains.
     """
     eff_prefix = max(0, int(prefix_steps))
+    total_t = int(video_x.shape[2]) if video_x.ndim == 5 else 0
+    eff_end = total_t if end_step is None else max(eff_prefix, min(total_t, int(end_step)))
     if (
         root_baseline is None
         or video_x.ndim != 5
         or video_vel.ndim != 5
-        or video_x.shape[2] <= eff_prefix
+        or eff_end <= eff_prefix
         or sigma_v <= 1e-4
         or strength <= 0.0
     ):
@@ -736,12 +909,13 @@ def clamp_x0_spectral_envelope_in_loop(
     p_off = eff_prefix if phase_offset is None else int(phase_offset)
 
     with torch.no_grad():
-        x_gen = video_x[:, :, eff_prefix:].float()
-        v_gen = video_vel[:, :, eff_prefix:].float()
+        x_gen = video_x[:, :, eff_prefix:eff_end].float()
+        v_gen = video_vel[:, :, eff_prefix:eff_end].float()
         x0 = x_gen - float(sigma_v) * v_gen
         t_gen = int(x0.shape[2])
 
         smooth, fine, flat_mask = _split_smooth_fine_and_flat_mask(x0)
+        flat_only = ((flat_mask - 0.42) / 0.58).clamp(0.0, 1.0)
 
         ramp = torch.ones((1, 1, t_gen, 1, 1), device=x0.device, dtype=torch.float32)
         if eff_prefix > 0:
@@ -756,61 +930,61 @@ def clamp_x0_spectral_envelope_in_loop(
         p0_mask = (phases == 0).view(1, 1, t_gen, 1, 1)
         p14_mask = ~p0_mask
 
-        # 1. 3x3 fine-scale one-sided HF overshoot clamp
-        fine_out = fine.clone()
-        for mask_t, hf_key in ((p0_mask, "hf_rms_p0"), (p14_mask, "hf_rms_p14")):
-            base_hf = root_baseline.get(hf_key)
-            if base_hf is None or not bool(mask_t.any()):
-                continue
-            w = flat_mask * mask_t.float()
-            w_den = w.sum(dim=(0, 2, 3, 4), keepdim=True).clamp_min(1e-6)
-            curr_rms = torch.sqrt(((fine * fine) * w).sum(dim=(0, 2, 3, 4), keepdim=True) / w_den).clamp_min(1e-5)
-            cap = base_hf.to(device=x0.device, dtype=torch.float32) * float(overshoot_ratio)
-            excess = (curr_rms - cap).clamp_min(0.0)
-            compressed_excess = excess / (1.0 + 2.5 * eff_strength * (excess / cap.clamp_min(1e-5)))
-            target_rms = cap + compressed_excess
-            raw_scale = (target_rms / curr_rms).clamp(0.75, 1.0)
-            spatial_scale = 1.0 - (1.0 - raw_scale) * flat_mask * ramp
-            fine_out = torch.where(mask_t, fine * spatial_scale, fine_out)
-
+        # 1. 3x3 fine-scale one-sided HF overshoot clamp (flat-region baseline priority -> zero edge blur)
+        fine_out = _apply_flat_aware_hf_cap(
+            fine,
+            flat_mask=flat_mask,
+            flat_only=flat_only,
+            ramp=ramp,
+            p0_mask=p0_mask,
+            p14_mask=p14_mask,
+            root_baseline=root_baseline,
+            flat_keys=("flat_hf_rms_p0", "flat_hf_rms_p14"),
+            legacy_keys=("hf_rms_p0", "hf_rms_p14"),
+            overshoot_ratio=overshoot_ratio,
+            strength=eff_strength,
+            apply_on_flat_only_only=True,
+            ratio_tol=0.0,
+            legacy_rate=2.5,
+            legacy_floor=0.75,
+        )
         x0_fixed = smooth + fine_out
 
         # 2. 5x5 mid-scale blotch one-sided overshoot clamp (suppresses 32-80px skin/wall mottling)
         if ("hf5_rms_p0" in root_baseline or "hf5_rms_p14" in root_baseline) and min(x0.shape[3], x0.shape[4]) >= 5:
             smooth5, fine5 = _split_latent_smooth_fine(x0_fixed, kernel_size=5)
-            fine5_out = fine5.clone()
-            for mask_t, hf5_key in ((p0_mask, "hf5_rms_p0"), (p14_mask, "hf5_rms_p14")):
-                base_hf5 = root_baseline.get(hf5_key)
-                if base_hf5 is None or not bool(mask_t.any()):
-                    continue
-                w = flat_mask * mask_t.float()
-                w_den = w.sum(dim=(0, 2, 3, 4), keepdim=True).clamp_min(1e-6)
-                curr_rms5 = torch.sqrt(((fine5 * fine5) * w).sum(dim=(0, 2, 3, 4), keepdim=True) / w_den).clamp_min(1e-5)
-                cap5 = base_hf5.to(device=x0.device, dtype=torch.float32) * (float(overshoot_ratio) + 0.01)
-                ex5 = (curr_rms5 - cap5).clamp_min(0.0)
-                tgt5 = cap5 + ex5 / (1.0 + 2.0 * eff_strength * (ex5 / cap5.clamp_min(1e-5)))
-                raw_s5 = (tgt5 / curr_rms5).clamp(0.82, 1.0)
-                sp_s5 = 1.0 - (1.0 - raw_s5) * flat_mask * ramp
-                fine5_out = torch.where(mask_t, fine5 * sp_s5, fine5_out)
+            fine5_out = _apply_flat_aware_hf_cap(
+                fine5,
+                flat_mask=flat_mask,
+                flat_only=flat_only,
+                ramp=ramp,
+                p0_mask=p0_mask,
+                p14_mask=p14_mask,
+                root_baseline=root_baseline,
+                flat_keys=("flat_hf5_rms_p0", "flat_hf5_rms_p14"),
+                legacy_keys=("hf5_rms_p0", "hf5_rms_p14"),
+                overshoot_ratio=overshoot_ratio,
+                strength=eff_strength,
+                apply_on_flat_only_only=True,
+                ratio_tol=0.01,
+                legacy_rate=2.0,
+                legacy_floor=0.82,
+            )
             x0_fixed = smooth5 + fine5_out
 
-        # 3. Mild one-sided std cap on intra-16x16 fine-detail channels (suppresses 2-8px burn)
-        if eff_std_strength > 1e-4 and x0_fixed.shape[1] == 24:
-            ch_mask = _DETAIL_CHANNEL_MASK.to(device=x0.device, dtype=torch.float32)
-            for mask_t, std_key in ((p0_mask, "ch_std_p0"), (p14_mask, "ch_std_p14")):
-                base_std = root_baseline.get(std_key)
-                if base_std is None or not bool(mask_t.any()):
-                    continue
-                idx = torch.nonzero(mask_t.flatten(), as_tuple=False).flatten()
-                sub = x0_fixed.index_select(2, idx)
-                mu = sub.mean(dim=(0, 2, 3, 4), keepdim=True)
-                curr_std = sub.std(dim=(0, 2, 3, 4), unbiased=False, keepdim=True).clamp_min(1e-5)
-                cap_std = base_std.to(device=x0.device, dtype=torch.float32) * (float(overshoot_ratio) + 0.03)
-                ex_std = (curr_std - cap_std).clamp_min(0.0)
-                tgt_std = cap_std + ex_std / (1.0 + 2.5 * eff_std_strength * (ex_std / cap_std.clamp_min(1e-5)))
-                s_std = 1.0 - (1.0 - (tgt_std / curr_std).clamp(0.85, 1.0)) * ch_mask
-                sub_scale = 1.0 - (1.0 - s_std) * flat_mask.index_select(2, idx) * ramp.index_select(2, idx)
-                x0_fixed = x0_fixed.index_copy(2, idx, mu + (sub - mu) * sub_scale)
+        # 3. Mild one-sided std cap on intra-16x16 fine-detail + cyan/blue chroma channels (suppresses 2-5px crunch & navy darkening)
+        x0_fixed = _apply_soft_ch_std_cap(
+            x0_fixed,
+            root_baseline=root_baseline,
+            p0_mask=p0_mask,
+            p14_mask=p14_mask,
+            spatial_mask=flat_only,
+            ramp=ramp,
+            overshoot_ratio=overshoot_ratio,
+            strength=eff_std_strength,
+            rate=2.5,
+            min_scale=0.80,
+        )
 
         # 4. In-loop 3D RGB highlight (p95/p90) & one-sided shadow-floor anchor
         if eff_photo_alpha > 1e-4 and x0_fixed.shape[1] == 24:
@@ -838,8 +1012,73 @@ def clamp_x0_spectral_envelope_in_loop(
 
         v_fixed = (x_gen - x0_fixed) / float(sigma_v)
         out = video_vel.clone()
-        out[:, :, eff_prefix:] = v_fixed.to(video_vel.dtype)
+        out[:, :, eff_prefix:eff_end] = v_fixed.to(video_vel.dtype)
         return out
+
+
+def _apply_cut_aware_cycle_rgb_anchor(
+    tail: torch.Tensor,
+    group_index_lists: Sequence[Sequence[int]],
+    base_rgb: torch.Tensor,
+    root_y15: Optional[torch.Tensor],
+    eff_spring: float,
+    ramp: torch.Tensor,
+    use_p95: bool = True,
+    shadow_alpha: float = 0.45,
+    chroma_boost: float = 1.35,
+) -> torch.Tensor:
+    """Apply cut-aware smoothed RGB anchor deltas and per-cycle shadow-floor gating."""
+    zero_dz = torch.zeros((1, 24, 1, 1, 1), device=tail.device, dtype=torch.float32)
+    cycle_entries: List[Tuple[bool, Optional[torch.Tensor], float, List[int]]] = []
+    for raw_idx in group_index_lists:
+        c_idx = [int(i) for i in raw_idx]
+        if not c_idx:
+            cycle_entries.append((False, None, 0.0, c_idx))
+            continue
+        sub_c = tail.index_select(2, torch.tensor(c_idx, device=tail.device, dtype=torch.long))
+        dz_c, gate_c, _ = _compute_rgb_anchor_delta(
+            sub_c,
+            root_p90=base_rgb,
+            alpha=eff_spring,
+            use_p95=use_p95,
+            chroma_boost=chroma_boost,
+        )
+        is_valid = gate_c > 0.0
+        dz_eff = dz_c if dz_c is not None else zero_dz
+        cycle_entries.append((is_valid, dz_eff, gate_c, c_idx))
+
+    n_cyc = len(cycle_entries)
+    for ci, (is_valid, dz_c, gate_c, c_idx) in enumerate(cycle_entries):
+        if not is_valid or not c_idx or dz_c is None:
+            continue
+        w_sum = 0.6
+        acc = 0.6 * dz_c
+        if ci > 0 and cycle_entries[ci - 1][0] and cycle_entries[ci - 1][1] is not None:
+            w_l = 0.2 * min(gate_c, cycle_entries[ci - 1][2])
+            acc = acc + w_l * cycle_entries[ci - 1][1]
+            w_sum += w_l
+        if ci + 1 < n_cyc and cycle_entries[ci + 1][0] and cycle_entries[ci + 1][1] is not None:
+            w_r = 0.2 * min(gate_c, cycle_entries[ci + 1][2])
+            acc = acc + w_r * cycle_entries[ci + 1][1]
+            w_sum += w_r
+        dz_sm = acc / w_sum
+
+        idx_t = torch.tensor(c_idx, device=tail.device, dtype=torch.long)
+        ramp_c = ramp.index_select(2, idx_t)
+        sub_c = tail.index_select(2, idx_t)
+        sub_c = sub_c + dz_sm * ramp_c
+        if gate_c > 0.25 and root_y15 is not None:
+            _, _, curr_y15_c, _ = _compute_rgb_photometric_stats(sub_c)
+            sub_c = _apply_one_sided_shadow_floor(
+                sub_c,
+                root_y_p15=root_y15,
+                curr_y_p15=curr_y15_c,
+                shadow_alpha=shadow_alpha,
+                gate=gate_c,
+                ramp_sub=ramp_c,
+            )
+        tail = tail.index_copy(2, idx_t, sub_c)
+    return tail
 
 
 def root_anchored_calibrate_video_latent(
@@ -847,18 +1086,18 @@ def root_anchored_calibrate_video_latent(
     root_baseline: Optional[Dict[str, torch.Tensor]],
     prefix_steps: int,
     strength: float = 0.55,
-    photometric_spring: float = 0.62,
+    photometric_spring: float = 0.78,
     overshoot_ratio: float = 1.02,
 ) -> torch.Tensor:
-    """Post-sample elastic photometric (3D RGB p90) & flat-only HF ceiling calibration on generated tail.
+    """Post-sample per-cycle elastic photometric (3D RGB p95/p90) & pure-flat HF ceiling calibration on generated tail.
 
     Runs in OUTER_SAMPLE for all continuation modes:
     - Protected prefix [:prefix_steps] stays bit-exact.
     - Uses a 3-step seam ramp (0.25 -> 0.60 -> 0.85 -> 1.0) so frame prefix_steps joins smoothly.
-    - Elastic spring toward Segment 1's rgb_p90 creates a bounded fixed point even past 60s+ (12+ clips),
-      while automatically gating off on genuine scene cuts.
-    - Flat-only 3x3 & 5x5 HF overshoot cap (strictly zero on edges/eyes/hair) prevents final-step crunch
-      from feeding into Clip N+1's prefix.
+    - Per-5-step-cycle [0.2, 0.6, 0.2]-smoothed chroma/luma spring locks white balance across mid-clip
+      variation without flicker, while automatically gating off on genuine scene cuts.
+    - Pure-flat 3x3 & 5x5 HF overshoot cap & soft-24ch std cap (0.0 touch on eyes/hair edges)
+      prevent final-step crunch from feeding into Clip N+1's prefix.
     """
     eff_prefix = max(0, int(prefix_steps))
     s = max(0.0, min(1.0, float(strength or 0.0)))
@@ -891,64 +1130,132 @@ def root_anchored_calibrate_video_latent(
         smooth3, fine3, flat_mask = _split_smooth_fine_and_flat_mask(tail)
         flat_only = ((flat_mask - 0.42) / 0.58).clamp(0.0, 1.0)
         if bool((flat_only > 1e-4).any()):
-            fine3_out = fine3.clone()
-            for mask_t, hf_key in ((p0_mask, "hf_rms_p0"), (p14_mask, "hf_rms_p14")):
-                base_hf = root_baseline.get(hf_key)
-                if base_hf is None or not bool(mask_t.any()):
-                    continue
-                w = flat_mask * mask_t.float()
-                w_den = w.sum(dim=(0, 2, 3, 4), keepdim=True).clamp_min(1e-6)
-                curr_rms = torch.sqrt(((fine3 * fine3) * w).sum(dim=(0, 2, 3, 4), keepdim=True) / w_den).clamp_min(1e-5)
-                cap = base_hf.to(device=tail.device, dtype=torch.float32) * float(overshoot_ratio)
-                ex = (curr_rms - cap).clamp_min(0.0)
-                tgt = cap + ex / (1.0 + 2.5 * s * (ex / cap.clamp_min(1e-5)))
-                raw_s = (tgt / curr_rms).clamp(0.80, 1.0)
-                sp_s = 1.0 - (1.0 - raw_s) * flat_only * ramp
-                fine3_out = torch.where(mask_t, fine3 * sp_s, fine3_out)
-            tail = smooth3 + fine3_out
+            if any(k in root_baseline for k in ("flat_hf_rms_p0", "flat_hf_rms_p14", "hf_rms_p0", "hf_rms_p14")):
+                fine3_out = _apply_flat_aware_hf_cap(
+                    fine3,
+                    flat_mask=flat_mask,
+                    flat_only=flat_only,
+                    ramp=ramp,
+                    p0_mask=p0_mask,
+                    p14_mask=p14_mask,
+                    root_baseline=root_baseline,
+                    flat_keys=("flat_hf_rms_p0", "flat_hf_rms_p14"),
+                    legacy_keys=("hf_rms_p0", "hf_rms_p14"),
+                    overshoot_ratio=overshoot_ratio,
+                    strength=s,
+                    apply_on_flat_only_only=True,
+                    ratio_tol=0.0,
+                    legacy_rate=2.5,
+                    legacy_floor=0.80,
+                )
+                tail = smooth3 + fine3_out
 
             if ("hf5_rms_p0" in root_baseline or "hf5_rms_p14" in root_baseline) and min(tail.shape[3], tail.shape[4]) >= 5:
                 smooth5, fine5 = _split_latent_smooth_fine(tail, kernel_size=5)
-                fine5_out = fine5.clone()
-                for mask_t, hf5_key in ((p0_mask, "hf5_rms_p0"), (p14_mask, "hf5_rms_p14")):
-                    base_hf5 = root_baseline.get(hf5_key)
-                    if base_hf5 is None or not bool(mask_t.any()):
-                        continue
-                    w = flat_mask * mask_t.float()
-                    w_den = w.sum(dim=(0, 2, 3, 4), keepdim=True).clamp_min(1e-6)
-                    curr_rms5 = torch.sqrt(((fine5 * fine5) * w).sum(dim=(0, 2, 3, 4), keepdim=True) / w_den).clamp_min(1e-5)
-                    cap5 = base_hf5.to(device=tail.device, dtype=torch.float32) * (float(overshoot_ratio) + 0.01)
-                    ex5 = (curr_rms5 - cap5).clamp_min(0.0)
-                    tgt5 = cap5 + ex5 / (1.0 + 2.0 * s * (ex5 / cap5.clamp_min(1e-5)))
-                    raw_s5 = (tgt5 / curr_rms5).clamp(0.85, 1.0)
-                    sp_s5 = 1.0 - (1.0 - raw_s5) * flat_only * ramp
-                    fine5_out = torch.where(mask_t, fine5 * sp_s5, fine5_out)
+                fine5_out = _apply_flat_aware_hf_cap(
+                    fine5,
+                    flat_mask=flat_mask,
+                    flat_only=flat_only,
+                    ramp=ramp,
+                    p0_mask=p0_mask,
+                    p14_mask=p14_mask,
+                    root_baseline=root_baseline,
+                    flat_keys=("flat_hf5_rms_p0", "flat_hf5_rms_p14"),
+                    legacy_keys=("hf5_rms_p0", "hf5_rms_p14"),
+                    overshoot_ratio=overshoot_ratio,
+                    strength=s,
+                    apply_on_flat_only_only=True,
+                    ratio_tol=0.01,
+                    legacy_rate=2.0,
+                    legacy_floor=0.85,
+                )
                 tail = smooth5 + fine5_out
 
-        # 2. Elastic 3D RGB highlight (p95/p90) & one-sided shadow floor polish (bounded fixed point across 60s+)
+            # 1b. Flat-only one-sided soft-24ch ch_std cap (suppresses final-step 2-5px crunch & ch07/ch19 inflation)
+            tail = _apply_soft_ch_std_cap(
+                tail,
+                root_baseline=root_baseline,
+                p0_mask=p0_mask,
+                p14_mask=p14_mask,
+                spatial_mask=flat_only,
+                ramp=ramp,
+                overshoot_ratio=overshoot_ratio,
+                strength=s,
+                rate=2.2,
+                min_scale=0.82,
+            )
+
+        # 2. Per-cycle [0.2,0.6,0.2]-smoothed elastic 3D RGB highlight (p95/p90) & one-sided shadow floor polish
         eff_spring = float(photometric_spring) * min(1.0, s / 0.55)
         if eff_spring > 1e-4 and tail.shape[1] == 24:
-            for mask_t, p95_key, p90_key, y15_key in (
-                (p0_mask, "rgb_p95_p0", "rgb_p90_p0", "y_p15_p0"),
-                (p14_mask, "rgb_p95_p14", "rgb_p90_p14", "y_p15_p14"),
-            ):
-                use_p95 = p95_key in root_baseline
-                base_rgb = root_baseline.get(p95_key if use_p95 else p90_key)
-                if base_rgb is None or not bool(mask_t.any()):
-                    continue
-                idx = torch.nonzero(mask_t.flatten(), as_tuple=False).flatten()
-                sub = tail.index_select(2, idx)
-                sub_fixed = _apply_rgb_p90_subspace_anchor(
-                    sub,
-                    root_p90=base_rgb,
-                    alpha=eff_spring,
-                    ramp_sub=ramp.index_select(2, idx),
-                    use_p95=use_p95,
-                    root_y_p15=root_baseline.get(y15_key),
-                    shadow_alpha=0.35,
-                )
-                if sub_fixed is not sub:
-                    tail = tail.index_copy(2, idx, sub_fixed)
+            # 2a. Phase-0 steps (cut-aware per-frame when multiple phase-0 steps exist)
+            use_p95_0 = "rgb_p95_p0" in root_baseline
+            base_rgb_0 = root_baseline.get("rgb_p95_p0" if use_p95_0 else "rgb_p90_p0")
+            if base_rgb_0 is not None and bool(p0_mask.any()):
+                idx0 = torch.nonzero(p0_mask.flatten(), as_tuple=False).flatten()
+                if idx0.numel() >= 2 and use_p95_0:
+                    tail = _apply_cut_aware_cycle_rgb_anchor(
+                        tail,
+                        [[int(i)] for i in idx0.tolist()],
+                        base_rgb=base_rgb_0,
+                        root_y15=root_baseline.get("y_p15_p0"),
+                        eff_spring=eff_spring,
+                        ramp=ramp,
+                        use_p95=True,
+                        shadow_alpha=0.45,
+                        chroma_boost=1.35,
+                    )
+                else:
+                    sub0 = tail.index_select(2, idx0)
+                    sub0_fixed = _apply_rgb_p90_subspace_anchor(
+                        sub0,
+                        root_p90=base_rgb_0,
+                        alpha=eff_spring,
+                        ramp_sub=ramp.index_select(2, idx0),
+                        use_p95=use_p95_0,
+                        root_y_p15=root_baseline.get("y_p15_p0"),
+                        shadow_alpha=0.45,
+                        chroma_boost=1.35,
+                    )
+                    if sub0_fixed is not sub0:
+                        tail = tail.index_copy(2, idx0, sub0_fixed)
+
+            # 2b. Phase-1..4 steps: per-5-step-cycle cut-aware smoothed chroma/luma anchor when t_gen >= 10
+            use_p95_14 = "rgb_p95_p14" in root_baseline
+            base_rgb_14 = root_baseline.get("rgb_p95_p14" if use_p95_14 else "rgb_p90_p14")
+            if base_rgb_14 is not None and bool(p14_mask.any()):
+                if t_gen >= 10 and use_p95_14:
+                    p14_flat = p14_mask.flatten()
+                    p14_groups = [
+                        [i for i in range(c0, min(t_gen, c0 + 5)) if bool(p14_flat[i])]
+                        for c0 in range(0, t_gen, 5)
+                    ]
+                    tail = _apply_cut_aware_cycle_rgb_anchor(
+                        tail,
+                        p14_groups,
+                        base_rgb=base_rgb_14,
+                        root_y15=root_baseline.get("y_p15_p14"),
+                        eff_spring=eff_spring,
+                        ramp=ramp,
+                        use_p95=True,
+                        shadow_alpha=0.45,
+                        chroma_boost=1.35,
+                    )
+                else:
+                    idx14 = torch.nonzero(p14_mask.flatten(), as_tuple=False).flatten()
+                    sub14 = tail.index_select(2, idx14)
+                    sub14_fixed = _apply_rgb_p90_subspace_anchor(
+                        sub14,
+                        root_p90=base_rgb_14,
+                        alpha=eff_spring,
+                        ramp_sub=ramp.index_select(2, idx14),
+                        use_p95=use_p95_14,
+                        root_y_p15=root_baseline.get("y_p15_p14"),
+                        shadow_alpha=0.45,
+                        chroma_boost=1.35,
+                    )
+                    if sub14_fixed is not sub14:
+                        tail = tail.index_copy(2, idx14, sub14_fixed)
 
         out = sampled_video.clone()
         out[:, :, eff_prefix:] = tail.to(dtype=sampled_video.dtype)
@@ -1105,6 +1412,54 @@ def _is_late_lock_step(
     return float(sigma_v) <= float(fallback_sigma)
 
 
+def _build_cleaned_prefix_for_dit(
+    clean_video_prefix: Optional[torch.Tensor],
+    prefix_steps: int,
+    root_baseline: Optional[Dict[str, torch.Tensor]],
+    strength: float,
+    skip_first: bool = False,
+) -> Optional[torch.Tensor]:
+    """Precompute a seam-safe root-calibrated copy of prefix tokens for DiT conditioning ONLY.
+
+    Keeps the final 2 seam steps (p_steps-2, p_steps-1) bit-exact (taper=0.0) so boundary continuity
+    is preserved, while softly calibrating older prefix steps back toward Segment 1's clean state.
+    """
+    p_steps = int(prefix_steps)
+    if (
+        clean_video_prefix is None
+        or clean_video_prefix.ndim != 5
+        or p_steps < 4
+        or clean_video_prefix.shape[2] < p_steps
+        or not isinstance(root_baseline, dict)
+        or float(strength or 0.0) <= 0.0
+    ):
+        return None
+    with torch.no_grad():
+        raw_p = clean_video_prefix[:, :, :p_steps].detach().float().cpu().contiguous()
+        cleaned = root_anchored_calibrate_video_latent(
+            raw_p,
+            root_baseline=root_baseline,
+            prefix_steps=0,
+            strength=float(strength),
+            photometric_spring=0.72,
+        )
+        taper = torch.zeros((1, 1, p_steps, 1, 1), dtype=torch.float32)
+        start_i = 1 if skip_first else 0
+        end_i = p_steps - 2  # steps p_steps-2 and p_steps-1 stay 0.0 (bit-exact seam)
+        span = end_i - start_i
+        if span <= 0:
+            return None
+        if span == 1:
+            taper[:, :, start_i] = 0.5
+        else:
+            u = torch.linspace(0.0, 1.0, steps=span, dtype=torch.float32)
+            # Cosine decay from 1.0 (oldest step) down to 0.25 (at p_steps - 3)
+            w = 0.25 + 0.75 * 0.5 * (1.0 + torch.cos(torch.pi * u))
+            taper[:, :, start_i:end_i] = w.view(1, 1, span, 1, 1)
+        blended = raw_p + taper * (cleaned - raw_p)
+        return blended.to(dtype=clean_video_prefix.dtype).contiguous()
+
+
 def make_anchor_sink_diffusion_wrapper(
     clean_video_prefix: Optional[torch.Tensor],
     prefix_steps: int,
@@ -1115,11 +1470,29 @@ def make_anchor_sink_diffusion_wrapper(
     late_lock_ratio: float = DEFAULT_LATE_LOCK_RATIO,
     root_spectral_baseline: Optional[Dict[str, torch.Tensor]] = None,
     spectral_clamp_strength: float = 0.0,
+    bridge_keep_steps: Optional[int] = None,
 ):
-    """Build a ComfyUI WrappersMP.DIFFUSION_MODEL wrapper for Global RoPE, tail noise aug, Late Lock Capstone & In-Loop x0 Spectral Clamp."""
+    """Build a ComfyUI WrappersMP.DIFFUSION_MODEL wrapper for Global RoPE, cleaned/augmented prefix, Late Lock & In-Loop Spectral Clamp."""
     delta_t = FRAME_RESCALE * max(0, int(effective_origin_frame))
+    clamp_str = max(0.0, min(1.0, float(spectral_clamp_strength or 0.0)))
+    spectral_cpu = (
+        {k: v.detach().cpu().float().contiguous().clone() for k, v in root_spectral_baseline.items() if torch.is_tensor(v)}
+        if (isinstance(root_spectral_baseline, dict) and clamp_str > 0.0)
+        else None
+    )
+    cleaned_prefix_cpu = _build_cleaned_prefix_for_dit(
+        clean_video_prefix=clean_video_prefix,
+        prefix_steps=prefix_steps,
+        root_baseline=spectral_cpu,
+        strength=clamp_str,
+        skip_first=skip_first,
+    )
     clean_cpu = (
-        clean_video_prefix[:, :, :prefix_steps].detach().cpu().contiguous().clone()
+        (
+            cleaned_prefix_cpu
+            if cleaned_prefix_cpu is not None
+            else clean_video_prefix[:, :, :prefix_steps].detach().cpu().contiguous().clone()
+        )
         if (clean_video_prefix is not None and prefix_steps > 0 and tail_noise_aug > 0.0)
         else None
     )
@@ -1128,14 +1501,9 @@ def make_anchor_sink_diffusion_wrapper(
         if (tail_capstone_latent is not None and tail_capstone_latent.ndim == 5 and tail_capstone_latent.shape[2] >= 1)
         else None
     )
-    clamp_str = max(0.0, min(1.0, float(spectral_clamp_strength or 0.0)))
-    spectral_cpu = (
-        {k: v.detach().cpu().float().contiguous().clone() for k, v in root_spectral_baseline.items() if torch.is_tensor(v)}
-        if (isinstance(root_spectral_baseline, dict) and clamp_str > 0.0)
-        else None
-    )
     layout_cache: Dict[Tuple[Any, ...], Any] = {}
     noise_cache: Dict[Tuple[Any, ...], torch.Tensor] = {}
+    cleaned_prefix_dev_cache: Dict[Tuple[Any, ...], torch.Tensor] = {}
 
     def _wrapper(
         executor,
@@ -1208,6 +1576,37 @@ def make_anchor_sink_diffusion_wrapper(
             if v_mod is not x[0]:
                 eff_x = [v_mod] + list(x[1:])
                 eff_denoise_mask = m_mod
+        elif cleaned_prefix_cpu is not None and isinstance(x, (list, tuple)) and len(x) >= 2 and denoise_mask is not None:
+            topts_p = eff_topts if isinstance(eff_topts, dict) else {}
+            win_p = topts_p.get("context_window", None)
+            if win_p is None or not getattr(win_p, "index_list", None) or int(win_p.index_list[0]) == 0:
+                p_steps = min(int(prefix_steps), int(x[0].shape[2]), int(cleaned_prefix_cpu.shape[2]))
+                p_start = 1 if skip_first else 0
+                p_end = p_steps - 2
+                if (
+                    p_steps >= 4
+                    and p_end > p_start
+                    and cleaned_prefix_cpu.shape[1] == x[0].shape[1]
+                    and cleaned_prefix_cpu.shape[3:] == x[0].shape[3:]
+                ):
+                    frozen = denoise_mask[:, :, p_start:p_end] <= 1e-4
+                    if bool(frozen.any()):
+                        vx_mod = x[0].clone()
+                        cp_key = (vx_mod.device, vx_mod.dtype, p_start, p_end)
+                        cp_dev = cleaned_prefix_dev_cache.get(cp_key)
+                        if cp_dev is None:
+                            if len(cleaned_prefix_dev_cache) >= 2:
+                                cleaned_prefix_dev_cache.clear()
+                            cp_dev = cleaned_prefix_cpu[:, :, p_start:p_end].to(
+                                device=vx_mod.device, dtype=vx_mod.dtype
+                            )
+                            cleaned_prefix_dev_cache[cp_key] = cp_dev
+                        vx_mod[:, :, p_start:p_end] = torch.where(
+                            frozen.to(device=vx_mod.device).expand_as(vx_mod[:, :, p_start:p_end]),
+                            cp_dev.expand_as(vx_mod[:, :, p_start:p_end]),
+                            vx_mod[:, :, p_start:p_end],
+                        )
+                        eff_x = [vx_mod] + list(x[1:])
 
         capstone_orig_t = None
         if capstone_cpu is not None and isinstance(eff_x, (list, tuple)) and len(eff_x) >= 2:
@@ -1314,6 +1713,7 @@ def make_anchor_sink_diffusion_wrapper(
                     transformer_options=topts,
                     strength=clamp_str,
                     phase_offset=phase_off,
+                    end_step=bridge_keep_steps,
                 )
                 if v_clamped is not res[0]:
                     res = [v_clamped] + list(res[1:])
@@ -1327,6 +1727,7 @@ def make_anchor_sink_diffusion_wrapper(
                     transformer_options=topts,
                     strength=clamp_str,
                     phase_offset=phase_off,
+                    end_step=bridge_keep_steps,
                 )
         return res
 
@@ -1383,12 +1784,17 @@ def _balanced_attention_group(
     ci: torch.Tensor,
     balance: float,
     q_range: Optional[Tuple[int, int]] = None,
+    dc_retain: float = 1.0,
+    frame_tokens: int = 0,
+    temporal_ramp_lr: bool = False,
 ) -> Optional[torch.Tensor]:
     """Rebalance attention strictly between anchor tokens `ki` and context tokens `ci`.
 
     When `q_range=(q0, q1)` is provided, Pass 2/3 and blending run ONLY on queries `[q0:q1]`,
     leaving all other queries (text, audio, ref_img, prefix) bit-exact untouched and conserving
-    total share `pK + pC` per generated video query.
+    total share `pK + pC` per generated video query. When `dc_retain < 1.0` and `frame_tokens > 0`,
+    removes `(1 - dc_retain)` of the per-frame spatial mean shift from the boost so cross-backdrop
+    reference sheets transfer face/skin detail without importing global backdrop tint.
     Returns `[1, h, S, D]` on success, or None if LSE attention kernel is unavailable.
     """
     d = qb.shape[-1]
@@ -1445,12 +1851,33 @@ def _balanced_attention_group(
     denom = float(balance) * pK + pC
     new_pK = torch.where(denom > 1e-12, sh * (float(balance) * pK) / denom.clamp_min(1e-12), pK)
     delta = new_pK - pK
-    for rel0 in range(0, q_len, _KEYSTONE_BLEND_SLICE):
-        rel1 = min(q_len, rel0 + _KEYSTONE_BLEND_SLICE)
-        sl_sub = slice(rel0, rel1)
-        sl_out = slice(q0 + rel0, q0 + rel1)
-        o_sl = out[:, :, sl_out].float() + delta[:, :, sl_sub] * (oK[:, :, sl_sub].float() - oC[:, :, sl_sub].float())
-        out[:, :, sl_out] = o_sl.to(out.dtype)
+    if temporal_ramp_lr and frame_tokens > 0 and q_len % frame_tokens == 0:
+        n_frames = q_len // int(frame_tokens)
+        if n_frames > 1:
+            u = torch.linspace(0.0, 1.0, steps=n_frames, device=delta.device, dtype=delta.dtype)
+            t_ramp = (0.5 * (1.0 - torch.cos(math.pi * u))).view(1, 1, n_frames, 1, 1)
+            delta = (delta.view(delta.shape[0], delta.shape[1], n_frames, int(frame_tokens), 1) * t_ramp).reshape_as(delta)
+    if dc_retain < 1.0 - 1e-5 and frame_tokens > 0 and q_len % frame_tokens == 0:
+        dc_remove = 1.0 - max(0.0, float(dc_retain))
+        frames_per_chunk = max(1, _KEYSTONE_BLEND_SLICE // int(frame_tokens))
+        n_frames = q_len // int(frame_tokens)
+        for f0 in range(0, n_frames, frames_per_chunk):
+            f1 = min(n_frames, f0 + frames_per_chunk)
+            rel0, rel1 = f0 * int(frame_tokens), f1 * int(frame_tokens)
+            sl_sub = slice(rel0, rel1)
+            sl_out = slice(q0 + rel0, q0 + rel1)
+            diff = delta[:, :, sl_sub] * (oK[:, :, sl_sub].float() - oC[:, :, sl_sub].float())
+            diff_f = diff.view(diff.shape[0], diff.shape[1], f1 - f0, int(frame_tokens), diff.shape[-1])
+            diff_f = diff_f - dc_remove * diff_f.mean(dim=3, keepdim=True)
+            o_sl = out[:, :, sl_out].float() + diff_f.view_as(diff)
+            out[:, :, sl_out] = o_sl.to(out.dtype)
+    else:
+        for rel0 in range(0, q_len, _KEYSTONE_BLEND_SLICE):
+            rel1 = min(q_len, rel0 + _KEYSTONE_BLEND_SLICE)
+            sl_sub = slice(rel0, rel1)
+            sl_out = slice(q0 + rel0, q0 + rel1)
+            o_sl = out[:, :, sl_out].float() + delta[:, :, sl_sub] * (oK[:, :, sl_sub].float() - oC[:, :, sl_sub].float())
+            out[:, :, sl_out] = o_sl.to(out.dtype)
     return out
 
 
@@ -1466,6 +1893,20 @@ def _collect_segment_indices(layout: Any, kinds: Sequence[str], device: torch.de
         if chunks:
             return chunks[0] if len(chunks) == 1 else torch.cat(chunks, dim=0)
     return None
+
+
+def _has_root_sink_anchor(layout: Any, sink_cond_indices: Optional[Sequence[int]]) -> bool:
+    """Return True if layout includes a clean same-scene root sink cond segment."""
+    segs = getattr(layout, "segments", None) or ()
+    sink_set = set(int(i) for i in (sink_cond_indices or ()))
+    cond_ord = 0
+    has_ref_img = any(k == "ref_img" and int(b) > int(a) for a, b, k in segs)
+    for a, b, k in segs:
+        if k == "cond" and int(b) > int(a):
+            if cond_ord in sink_set or (not has_ref_img and not sink_set):
+                return True
+            cond_ord += 1
+    return False
 
 
 def _collect_ref_and_sink_indices(
@@ -1500,6 +1941,7 @@ def _make_lighting_attn_forward(
     balance: float,
     mode: str = "slot0",
     include_ref_img: bool = False,
+    bridge_keep_steps: Optional[int] = None,
 ):
     """Create a drop-in attention.forward wrapper rebalancing H3 lighting blocks (blocks 31-47).
 
@@ -1507,12 +1949,20 @@ def _make_lighting_attn_forward(
     - 'slot0': Fixed Shot Keystone mode (rebalances slots 1..prefix-1 -> clean slot 0; optionally
       includes ref_img tokens in ki when include_ref_img=True).
     - 'ref_img': Moving-camera / general mode (rebalances generated video queries q_gen ONLY from
-      inherited prefix tokens -> clean ref_img tokens, falling back to cond root anchors when no
-      ref_img exists; leaves text/audio/prefix queries bit-exact untouched).
+      inherited prefix tokens -> clean ref_img/sink tokens, removing cross-backdrop DC tint when only
+      ref_img is present; leaves text/audio/prefix queries bit-exact untouched).
+    - 'bridge_target': Two-sided / tail-connect bridge mode (rebalances generated body queries
+      [lead+seam_guard : keep_steps] from degraded left prefix -> clean right target context with
+      a smooth left-to-right cosine ramp and full same-scene DC retention).
     """
     lse_disabled = {"flag": False}
     is_ref_mode = (mode == "ref_img")
-    active_key = "minimax_h3_ref_lighting_active" if is_ref_mode else "minimax_h3_keystone_active"
+    is_bridge_mode = (mode == "bridge_target")
+    active_key = (
+        "minimax_h3_bridge_lighting_active"
+        if is_bridge_mode
+        else ("minimax_h3_ref_lighting_active" if is_ref_mode else "minimax_h3_keystone_active")
+    )
 
     def forward(self_attn, x, rope_freqs=None, transformer_options={}):
         topts = transformer_options if isinstance(transformer_options, dict) else {}
@@ -1524,7 +1974,7 @@ def _make_lighting_attn_forward(
             return prev_fn(x, rope_freqs=rope_freqs, transformer_options=transformer_options)
 
         latent_t = int(layout.signature[1])
-        min_prefix = 1 if is_ref_mode else 2
+        min_prefix = 1 if (is_ref_mode or is_bridge_mode) else 2
         if latent_t <= prefix_steps or prefix_steps < min_prefix:
             return prev_fn(x, rope_freqs=rope_freqs, transformer_options=transformer_options)
 
@@ -1542,21 +1992,46 @@ def _make_lighting_attn_forward(
 
         raw_x = x[0] if isinstance(x, list) else x
         device, dtype = raw_x.device, raw_x.dtype
-        if is_ref_mode:
+        dc_retain = 1.0
+        temporal_ramp_lr = False
+        if is_bridge_mode:
+            if bridge_keep_steps is None or int(bridge_keep_steps) <= prefix_steps or int(bridge_keep_steps) >= latent_t:
+                return prev_fn(x, rope_freqs=rope_freqs, transformer_options=transformer_options)
+            k_steps = int(bridge_keep_steps)
+            ki = torch.arange(va + k_steps * frame_tokens, va + latent_t * frame_tokens, device=device, dtype=torch.long)
+            if include_ref_img:
+                ref_idx = _collect_segment_indices(layout, ("ref_img",), device=device)
+                if ref_idx is not None and ref_idx.numel() > 0:
+                    ki = torch.cat([ki, ref_idx], dim=0)
+            ci = torch.arange(va, va + prefix_steps * frame_tokens, device=device, dtype=torch.long)
+            seam_guard = 1 if (k_steps > prefix_steps + 1) else 0
+            q_range: Optional[Tuple[int, int]] = (
+                va + (prefix_steps + seam_guard) * frame_tokens,
+                va + k_steps * frame_tokens,
+            )
+            if q_range[1] <= q_range[0]:
+                return prev_fn(x, rope_freqs=rope_freqs, transformer_options=transformer_options)
+            dc_retain = 1.0
+            temporal_ramp_lr = True
+        elif is_ref_mode:
+            sink_conds = topts.get("minimax_h3_sink_cond_indices")
             ki = _collect_ref_and_sink_indices(
                 layout,
-                topts.get("minimax_h3_sink_cond_indices"),
+                sink_conds,
                 device=device,
             )
             if ki is None or ki.numel() == 0:
                 return prev_fn(x, rope_freqs=rope_freqs, transformer_options=transformer_options)
+            if not _has_root_sink_anchor(layout, sink_conds):
+                # Cross-backdrop ref_img only (e.g., grey studio sheet): block global mean tint bleed
+                dc_retain = 0.0
             ci = torch.arange(va, va + prefix_steps * frame_tokens, device=device, dtype=torch.long)
             capstone_appended = bool(topts.get("minimax_h3_capstone_appended", False))
             gen_end_step = latent_t - 1 if (capstone_appended and latent_t > prefix_steps + 1) else latent_t
             # Seam-guard step: keep the first generated step (4 frames right after seam) 100% locked
             # to the prefix's framing/motion trajectory so lighting tilt never induces a seam jump-cut.
             seam_guard = 1 if (gen_end_step > prefix_steps + 1) else 0
-            q_range: Optional[Tuple[int, int]] = (
+            q_range = (
                 va + (prefix_steps + seam_guard) * frame_tokens,
                 va + gen_end_step * frame_tokens,
             )
@@ -1610,7 +2085,18 @@ def _make_lighting_attn_forward(
         hs = 0
         for sz in sizes:
             he = hs + sz
-            o_g = _balanced_attention_group(q[:, hs:he], k[:, hs:he], v[:, hs:he], ki, ci, balance, q_range=q_range)
+            o_g = _balanced_attention_group(
+                q[:, hs:he],
+                k[:, hs:he],
+                v[:, hs:he],
+                ki,
+                ci,
+                balance,
+                q_range=q_range,
+                dc_retain=dc_retain,
+                frame_tokens=(frame_tokens if (is_ref_mode or is_bridge_mode) else 0),
+                temporal_ramp_lr=temporal_ramp_lr,
+            )
             if o_g is None:
                 lse_disabled["flag"] = True
                 from comfy.ldm.modules.attention import optimized_attention
@@ -1638,6 +2124,7 @@ def _attach_lighting_block_attention_patches(
     balance: float,
     mode: str = "slot0",
     include_ref_img: bool = False,
+    bridge_keep_steps: Optional[int] = None,
 ) -> int:
     """Attach (or unwrap cleanly) lighting-block attention rebalancing patches on blocks 31-47."""
     if not (hasattr(cloned, "get_model_object") and hasattr(cloned, "add_object_patch")):
@@ -1664,6 +2151,7 @@ def _attach_lighting_block_attention_patches(
                     balance=float(balance),
                     mode=mode,
                     include_ref_img=include_ref_img,
+                    bridge_keep_steps=bridge_keep_steps,
                 )
                 cloned.add_object_patch(key_name, types.MethodType(fwd, attn))
                 patched_blocks += 1
@@ -1755,9 +2243,11 @@ def _adain_lock_generated_tokens(
     strength: float,
     skip_first: bool = False,
     capstone_appended: bool = False,
+    bridge_keep_steps: Optional[int] = None,
 ) -> None:
-    """Gentle same-framing, one-sided anti-overshoot AdaIN on lighting blocks (Fixed Shot Keystone only)."""
-    if h is None or h.ndim != 2 or strength <= 0.0 or not skip_first:
+    """Gentle same-framing, one-sided anti-overshoot AdaIN on lighting blocks (Keystone slot 0 or bridge right target)."""
+    is_bridge = bridge_keep_steps is not None
+    if h is None or h.ndim != 2 or strength <= 0.0 or (not skip_first and not is_bridge):
         return
     sig = getattr(layout, "signature", None)
     segs = getattr(layout, "segments", None)
@@ -1775,12 +2265,21 @@ def _adain_lock_generated_tokens(
     if vb - va != latent_t * frame_tokens:
         return
 
-    anchor_span = _resolve_clean_anchor_slice(layout, va, frame_tokens, skip_first=skip_first)
-    if anchor_span is None:
-        return
-    a0, a1 = anchor_span
-    gen_start_step = max(0, int(prefix_steps))
-    gen_end_step = latent_t - 1 if (capstone_appended and latent_t > gen_start_step + 1) else latent_t
+    if is_bridge:
+        k_steps = int(bridge_keep_steps)
+        if k_steps <= int(prefix_steps) or k_steps >= latent_t:
+            return
+        a0 = va + k_steps * frame_tokens
+        a1 = a0 + frame_tokens
+        gen_start_step = max(0, int(prefix_steps))
+        gen_end_step = k_steps
+    else:
+        anchor_span = _resolve_clean_anchor_slice(layout, va, frame_tokens, skip_first=skip_first)
+        if anchor_span is None:
+            return
+        a0, a1 = anchor_span
+        gen_start_step = max(0, int(prefix_steps))
+        gen_end_step = latent_t - 1 if (capstone_appended and latent_t > gen_start_step + 1) else latent_t
     gen_steps = gen_end_step - gen_start_step
     if gen_steps <= 0 or a1 > h.shape[0]:
         return
@@ -1803,12 +2302,25 @@ def _adain_lock_generated_tokens(
         mu_g = gen.mean(dim=0, keepdim=True)
         std_g = gen.std(dim=0, unbiased=False, keepdim=True).clamp_min(1e-4)
 
-        # One-sided contrast cap (<= 1.0): suppresses over-burned shadows without ever amplifying contrast
-        scale = (std_a / std_g).clamp(0.85, 1.0)
-        target_mu = mu_g + 0.5 * (mu_a - mu_g)
+        if is_bridge:
+            # Allow gentle lift or cap toward same-scene right target
+            scale = (std_a / std_g).clamp(0.88, 1.12)
+            target_mu = mu_g + 0.65 * (mu_a - mu_g)
+        else:
+            # One-sided contrast cap (<= 1.0): suppresses over-burned shadows without ever amplifying contrast
+            scale = (std_a / std_g).clamp(0.85, 1.0)
+            target_mu = mu_g + 0.5 * (mu_a - mu_g)
         aligned = (gen - mu_g) * scale + target_mu
 
-        if gen_start_step > 0 and gen_steps >= 1:
+        if is_bridge and gen_steps >= 1:
+            if gen_steps == 1:
+                ramp = torch.full((1, 1, 1), 0.5, device=h.device, dtype=torch.float32)
+            else:
+                u = torch.linspace(0.0, 1.0, steps=gen_steps, device=h.device, dtype=torch.float32)
+                ramp = (0.5 * (1.0 - torch.cos(math.pi * u))).view(gen_steps, 1, 1)
+            step_beta = (beta * ramp).expand(gen_steps, frame_tokens, 1).reshape(gen_steps * frame_tokens, 1)
+            blended = gen + step_beta * (aligned - gen)
+        elif gen_start_step > 0 and gen_steps >= 1:
             ramp = torch.ones((gen_steps, 1, 1), device=h.device, dtype=torch.float32)
             ramp[0] = 0.50
             if gen_steps >= 2:
@@ -1821,7 +2333,7 @@ def _adain_lock_generated_tokens(
 
 
 class _MinimaxFeatureGuardBlockPatch:
-    """ComfyUI double_block replace patch for Context HF Damping + Lighting-Block Feature AdaIN."""
+    """ComfyUI double_block replace patch for Context HF Damping and Lighting AdaIN."""
 
     _is_minimax_h3_feature_guard = True
 
@@ -1832,11 +2344,13 @@ class _MinimaxFeatureGuardBlockPatch:
         strength: float,
         skip_first: bool,
         previous: Any = None,
+        bridge_keep_steps: Optional[int] = None,
     ):
         self.block_index = int(block_index)
         self.prefix_steps = int(prefix_steps)
         self.strength = float(strength)
         self.skip_first = bool(skip_first)
+        self.bridge_keep_steps = bridge_keep_steps
         self.previous = previous
         self._do_hf_damp = self.block_index in CONTEXT_HF_DAMP_BLOCK_INDICES
         self._do_adain = self.block_index in LIGHTING_BLOCK_INDICES
@@ -1844,7 +2358,7 @@ class _MinimaxFeatureGuardBlockPatch:
     def __call__(self, args: Dict[str, Any], extra_args: Dict[str, Any]) -> Dict[str, Any]:
         topts = args.get("transformer_options") or {}
         active = bool(topts.get("minimax_h3_feature_guard_active", False)) and self.strength > 0.0
-        layout = args.get("layout")
+        layout = args.get("layout") or topts.get("minimax_h3_layout")
 
         if active and self._do_hf_damp and layout is not None and torch.is_tensor(args.get("img")):
             win = topts.get("context_window", None)
@@ -1876,6 +2390,7 @@ class _MinimaxFeatureGuardBlockPatch:
                 strength=self.strength,
                 skip_first=self.skip_first,
                 capstone_appended=bool(topts.get("minimax_h3_capstone_appended", False)),
+                bridge_keep_steps=self.bridge_keep_steps,
             )
         return out
 
@@ -1918,6 +2433,7 @@ def attach_dit_feature_guard_patches(
     prefix_steps: int,
     strength: float,
     skip_first: bool = False,
+    bridge_keep_steps: Optional[int] = None,
 ) -> None:
     """Attach (or clear when strength <= 0) DiT mid-late double_block feature guard patches on cloned patcher."""
     remove_dit_feature_guard_patches(model_patcher)
@@ -1936,6 +2452,7 @@ def attach_dit_feature_guard_patches(
             strength=s,
             skip_first=skip_first,
             previous=prev,
+            bridge_keep_steps=bridge_keep_steps,
         )
         if hasattr(model_patcher, "set_model_patch_replace"):
             model_patcher.set_model_patch_replace(patch, "dit", "double_block", b_idx)
@@ -1982,11 +2499,13 @@ def attach_anchor_sink_wrapper(
         cloned.remove_wrappers_with_key(dm_key, "minimax_h3_anchor_sink")
         cloned.remove_wrappers_with_key(outer_key, "minimax_h3_keystone_outer")
         cloned.remove_wrappers_with_key(outer_key, "minimax_h3_root_calib_outer")
+        cloned.remove_wrappers_with_key(outer_key, "minimax_h3_bridge_calib_outer")
     if hasattr(cloned, "model_options") and isinstance(cloned.model_options, dict):
         cloned.model_options = dict(cloned.model_options)
         topts = dict(cloned.model_options.get("transformer_options") or {})
         topts["minimax_h3_keystone_active"] = False
         topts["minimax_h3_ref_lighting_active"] = False
+        topts["minimax_h3_bridge_lighting_active"] = False
         cloned.model_options["transformer_options"] = topts
 
     if need_dm_wrapper:
@@ -2020,13 +2539,13 @@ def attach_anchor_sink_wrapper(
             cloned.add_wrapper(outer_key, outer_calib)
 
     if need_ref_lighting:
-        patched = _attach_lighting_block_attention_patches(
+        patched_ref_lighting = _attach_lighting_block_attention_patches(
             cloned,
             prefix_steps=prefix_steps,
             balance=ref_bal,
             mode="ref_img",
         )
-        if patched > 0 and hasattr(cloned, "model_options") and isinstance(cloned.model_options, dict):
+        if patched_ref_lighting > 0 and hasattr(cloned, "model_options") and isinstance(cloned.model_options, dict):
             cloned.model_options = dict(cloned.model_options)
             topts = dict(cloned.model_options.get("transformer_options") or {})
             topts["minimax_h3_ref_lighting_active"] = True
@@ -2138,4 +2657,267 @@ def attach_fixed_shot_keystone_wrapper(
         skip_first=True,
     )
 
+    if clamp_s > 0.0 and isinstance(root_spectral_baseline, dict):
+        outer_calib = make_root_calibrated_outer_sample_wrapper(
+            root_spectral_baseline=root_spectral_baseline,
+            prefix_steps=prefix_steps,
+            spectral_clamp_strength=clamp_s,
+        )
+        if hasattr(cloned, "add_wrapper_with_key"):
+            cloned.add_wrapper_with_key(outer_key, "minimax_h3_root_calib_outer", outer_calib)
+        elif hasattr(cloned, "add_wrapper"):
+            cloned.add_wrapper(outer_key, outer_calib)
+
+    return cloned
+
+
+def _phase_rgb_stats(x5: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Compute (rgb_mean[3], rgb_std[3], rgb_p95[3]) in H3's 3D linear RGB subspace."""
+    a = _H3_LATENT_RGB_FACTORS.to(device=x5.device, dtype=torch.float32)
+    bias = _H3_LATENT_RGB_BIAS.to(device=x5.device, dtype=torch.float32)
+    flat = x5.float().permute(0, 2, 3, 4, 1).reshape(-1, 24)
+    rgb = flat @ a + bias
+    mu = rgb.mean(dim=0)
+    std = rgb.std(dim=0, unbiased=False).clamp_min(1e-4)
+    p95 = torch.quantile(rgb, 0.95, dim=0)
+    return mu, std, p95
+
+
+def bridge_calibrate_video_latent(
+    sampled_video: torch.Tensor,
+    lead_steps: int,
+    keep_steps: int,
+    strength: float = 0.55,
+    max_rgb_shift: float = 0.25,
+) -> torch.Tensor:
+    """Phase-matched 3D RGB endpoint S-curve ramp calibration for two-sided / tail-connect bridges.
+
+    Leaves both frozen context spans `[0 : lead_steps]` and `[keep_steps : T]` bit-exact untouched.
+    For each phase group (phase 0 vs phase 1..4), measures left endpoint stats (if lead_steps > 0)
+    and right target anchor stats (`[keep_steps : T]`), then applies a smooth cosine S-curve ramp
+    (`w=0` at left seam -> `w=1` at right seam) in the SVD-conditioned 3D linear RGB subspace so
+    brightness, white balance, and contrast converge smoothly onto the target clip without touching
+    the 21 orthogonal geometry/motion/texture latent channels.
+    """
+    s = max(0.0, min(1.0, float(strength or 0.0)))
+    if (
+        sampled_video is None
+        or sampled_video.ndim != 5
+        or int(sampled_video.shape[1]) != 24
+        or s <= 1e-4
+    ):
+        return sampled_video
+    t_total = int(sampled_video.shape[2])
+    l_steps = max(0, int(lead_steps))
+    k_steps = min(t_total, int(keep_steps))
+    if k_steps <= l_steps or k_steps >= t_total:
+        return sampled_video
+
+    with torch.no_grad():
+        device = sampled_video.device
+        body = sampled_video[:, :, l_steps:k_steps].float().clone()
+        right = sampled_video[:, :, k_steps:min(t_total, k_steps + 10)].float()
+        has_left = l_steps > 0
+        left = sampled_video[:, :, max(0, l_steps - 10):l_steps].float() if has_left else None
+
+        body_t = int(body.shape[2])
+        right_t = int(right.shape[2])
+        left_t = int(left.shape[2]) if left is not None else 0
+
+        a = _H3_LATENT_RGB_FACTORS.to(device=device, dtype=torch.float32)
+        bias = _H3_LATENT_RGB_BIAS.to(device=device, dtype=torch.float32)
+        pinv = _H3_RGB_RIDGE_PINV.to(device=device, dtype=torch.float32)
+
+        def _group_stats(tensor: torch.Tensor, base_offset: int, is_p0: bool) -> Optional[Tuple[torch.Tensor, torch.Tensor, torch.Tensor]]:
+            tt = int(tensor.shape[2])
+            idx = [i for i in range(tt) if (((base_offset + i) % 5 == 0) == is_p0)]
+            if not idx:
+                return None
+            sub = tensor.index_select(2, torch.tensor(idx, device=device, dtype=torch.long))
+            return _phase_rgb_stats(sub)
+
+        for is_p0 in (True, False):
+            r_stats = _group_stats(right, k_steps, is_p0)
+            if r_stats is None:
+                continue
+            r_mu, r_std, r_p95 = r_stats
+            if float(r_std.mean().item()) < 0.08:
+                continue
+            l_stats = _group_stats(left, max(0, l_steps - left_t), is_p0) if (left is not None and left_t > 0) else None
+            b_indices = [i for i in range(body_t) if (((l_steps + i) % 5 == 0) == is_p0)]
+            if not b_indices:
+                continue
+            for i in b_indices:
+                u = float(i + 1) / float(body_t + 1)
+                w = 0.5 * (1.0 - math.cos(math.pi * u))
+                if l_stats is not None:
+                    l_mu, l_std, _ = l_stats
+                    tgt_mu = (1.0 - w) * l_mu + w * r_mu
+                    tgt_std = (1.0 - w) * l_std + w * r_std
+                    # Converge cleanly to 1.0 at the right seam while keeping the left seam continuous
+                    eff_alpha = min(1.0, max(s * (0.35 + 0.65 * w), w * w) * (0.5 + 0.5 * w) + (w ** 4) * (1.0 - min(1.0, max(s * (0.35 + 0.65 * w), w * w) * (0.5 + 0.5 * w))))
+                else:
+                    tgt_mu = r_mu
+                    tgt_std = r_std
+                    eff_alpha = min(1.0, max(s, w * w) * w)
+
+                step = body[:, :, i:i + 1]
+                cur_mu, cur_std, _ = _phase_rgb_stats(step)
+                if float(cur_std.mean().item()) < 0.08:
+                    continue
+
+                d_mu = (tgt_mu - cur_mu).clamp(-float(max_rgb_shift), float(max_rgb_shift)) * eff_alpha
+                # Gentle contrast/saturation recovery strictly in 3D RGB subspace
+                ratio = (tgt_std / cur_std).clamp(0.88, 1.15)
+                eff_ratio = 1.0 + (ratio - 1.0) * eff_alpha
+
+                rgb_map = torch.einsum("bcthw,cd->bdthw", step, a) + bias.view(1, 3, 1, 1, 1)
+                rgb_new = (rgb_map - cur_mu.view(1, 3, 1, 1, 1)) * eff_ratio.view(1, 3, 1, 1, 1) + cur_mu.view(1, 3, 1, 1, 1) + d_mu.view(1, 3, 1, 1, 1)
+                d_rgb_map = rgb_new - rgb_map
+                dz_map = torch.einsum("bdthw,dc->bcthw", d_rgb_map, pinv)
+                body[:, :, i:i + 1] = step + dz_map
+
+        out = sampled_video.clone()
+        out[:, :, l_steps:k_steps] = body.to(dtype=sampled_video.dtype)
+        return out
+
+
+def make_bridge_outer_sample_wrapper(
+    lead_steps: int,
+    keep_steps: int,
+    strength: float = 0.55,
+):
+    """Build WrappersMP.OUTER_SAMPLE wrapper for phase-matched 3D RGB endpoint ramp calibration."""
+    def _outer_wrapper(executor, *args, **kwargs):
+        out = executor(*args, **kwargs)
+        try:
+            shapes = kwargs.get("latent_shapes", None)
+            multi = shapes is not None and len(shapes) > 1
+            if multi:
+                import comfy.utils
+                parts = [p.clone() for p in comfy.utils.unpack_latents(out, shapes)]
+            else:
+                parts = [out.clone()]
+            v = parts[0]
+            if v.ndim == 5 and v.shape[2] > keep_steps > lead_steps:
+                parts[0] = bridge_calibrate_video_latent(
+                    v,
+                    lead_steps=lead_steps,
+                    keep_steps=keep_steps,
+                    strength=strength,
+                )
+                if multi:
+                    import comfy.utils
+                    out = comfy.utils.pack_latents(parts)[0]
+                else:
+                    out = parts[0]
+        except Exception as exc:
+            logger.warning("[Bridge Calibration] OUTER_SAMPLE post-process fallback: %s", exc)
+        return out
+
+    return _outer_wrapper
+
+
+def attach_bridge_anchor_wrapper(
+    model_patcher: Any,
+    clean_video_prefix: Optional[torch.Tensor],
+    lead_steps: int,
+    keep_steps: int,
+    tail_noise_aug: float = 0.0,
+    root_spectral_baseline: Optional[Dict[str, torch.Tensor]] = None,
+    spectral_clamp_strength: float = 0.0,
+    dit_feature_guard: float = 0.0,
+    ref_lighting_balance: float = 1.0,
+    include_ref_img: bool = False,
+) -> Any:
+    """Attach anti-drift & target-lighting pull wrappers for two-sided / tail-connect bridge windows.
+
+    Keeps the frozen right-side target span `[keep_steps : T]` completely clean (zero aug, zero HF damp)
+    and uses it as the positive same-scene lighting/color anchor for the generated body `[lead_steps : keep_steps]`.
+    """
+    l_steps = max(0, int(lead_steps))
+    k_steps = max(l_steps, int(keep_steps))
+    clamp_s = max(0.0, min(1.0, float(spectral_clamp_strength or 0.0)))
+    guard_s = max(0.0, min(1.0, float(dit_feature_guard or 0.0)))
+    ref_bal = max(1.0, min(2.5, float(ref_lighting_balance or 1.0)))
+    need_dm = (
+        (l_steps > 0 and tail_noise_aug > 0.0 and clean_video_prefix is not None)
+        or (clamp_s > 0.0 and root_spectral_baseline is not None)
+    )
+    need_lighting = l_steps > 0 and ref_bal > 1.0 + 1e-4
+    need_outer = clamp_s > 0.0 and k_steps > l_steps
+    if model_patcher is None or (not need_dm and guard_s <= 0.0 and not need_lighting and not need_outer):
+        return model_patcher
+
+    cloned = model_patcher.clone() if hasattr(model_patcher, "clone") else model_patcher
+    try:
+        from comfy.patcher_extension import WrappersMP
+        dm_key = WrappersMP.DIFFUSION_MODEL
+        outer_key = WrappersMP.OUTER_SAMPLE
+    except ImportError:
+        dm_key = "diffusion_model"
+        outer_key = "outer_sample"
+
+    if hasattr(cloned, "remove_wrappers_with_key"):
+        cloned.remove_wrappers_with_key(dm_key, "minimax_h3_anchor_sink")
+        cloned.remove_wrappers_with_key(outer_key, "minimax_h3_keystone_outer")
+        cloned.remove_wrappers_with_key(outer_key, "minimax_h3_root_calib_outer")
+        cloned.remove_wrappers_with_key(outer_key, "minimax_h3_bridge_calib_outer")
+    if hasattr(cloned, "model_options") and isinstance(cloned.model_options, dict):
+        cloned.model_options = dict(cloned.model_options)
+        topts = dict(cloned.model_options.get("transformer_options") or {})
+        topts["minimax_h3_keystone_active"] = False
+        topts["minimax_h3_ref_lighting_active"] = False
+        topts["minimax_h3_bridge_lighting_active"] = False
+        cloned.model_options["transformer_options"] = topts
+
+    if need_dm:
+        dm_wrapper = make_anchor_sink_diffusion_wrapper(
+            clean_video_prefix=(clean_video_prefix[:, :, :l_steps] if (clean_video_prefix is not None and l_steps > 0) else None),
+            prefix_steps=l_steps,
+            effective_origin_frame=0,
+            tail_noise_aug=(float(tail_noise_aug) if l_steps > 0 else 0.0),
+            skip_first=False,
+            root_spectral_baseline=root_spectral_baseline,
+            spectral_clamp_strength=clamp_s,
+            bridge_keep_steps=k_steps,
+        )
+        if hasattr(cloned, "add_wrapper_with_key"):
+            cloned.add_wrapper_with_key(dm_key, "minimax_h3_anchor_sink", dm_wrapper)
+        elif hasattr(cloned, "add_wrapper"):
+            cloned.add_wrapper(dm_key, dm_wrapper)
+
+    if need_outer:
+        outer_wrapper = make_bridge_outer_sample_wrapper(
+            lead_steps=l_steps,
+            keep_steps=k_steps,
+            strength=clamp_s,
+        )
+        if hasattr(cloned, "add_wrapper_with_key"):
+            cloned.add_wrapper_with_key(outer_key, "minimax_h3_bridge_calib_outer", outer_wrapper)
+        elif hasattr(cloned, "add_wrapper"):
+            cloned.add_wrapper(outer_key, outer_wrapper)
+
+    if need_lighting:
+        patched_blocks = _attach_lighting_block_attention_patches(
+            cloned,
+            prefix_steps=l_steps,
+            balance=ref_bal,
+            mode="bridge_target",
+            include_ref_img=include_ref_img,
+            bridge_keep_steps=k_steps,
+        )
+        if patched_blocks > 0 and hasattr(cloned, "model_options") and isinstance(cloned.model_options, dict):
+            cloned.model_options = dict(cloned.model_options)
+            topts = dict(cloned.model_options.get("transformer_options") or {})
+            topts["minimax_h3_bridge_lighting_active"] = True
+            cloned.model_options["transformer_options"] = topts
+
+    attach_dit_feature_guard_patches(
+        cloned,
+        prefix_steps=l_steps,
+        strength=guard_s,
+        skip_first=False,
+        bridge_keep_steps=k_steps,
+    )
     return cloned

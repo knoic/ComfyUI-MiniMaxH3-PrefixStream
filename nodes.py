@@ -67,6 +67,7 @@ try:
         select_active_sink_anchors,
         inject_sink_anchor_keyframes,
         attach_anchor_sink_wrapper,
+        attach_bridge_anchor_wrapper,
         attach_fixed_shot_keystone_wrapper,
         match_keystone_spatial,
     )
@@ -157,6 +158,7 @@ except (ImportError, ValueError):
         select_active_sink_anchors,
         inject_sink_anchor_keyframes,
         attach_anchor_sink_wrapper,
+        attach_bridge_anchor_wrapper,
         attach_fixed_shot_keystone_wrapper,
         match_keystone_spatial,
     )
@@ -658,6 +660,45 @@ class MiniMaxPrefixCacheApplierNode:
                 if key in ctx_target:
                     masked[key] = ctx_target[key]
             masked["minimax_bridge"] = {key: value for key, value in resolved_bridge.items() if not torch.is_tensor(value)}
+
+            # Wire anti-drift, right-target lighting pull, and endpoint RGB ramp calibration for bridge/tail_connect
+            keep_steps_val = int(resolved_bridge["keep_steps"])
+            tail_aug = max(0.0, min(0.25, float(getattr(cfg, "tail_noise_aug", 0.0) or 0.0)))
+            spectral_clamp = max(0.0, min(1.0, float(getattr(cfg, "spectral_clamp_strength", 0.0) or 0.0)))
+            feature_guard = max(0.0, min(1.0, float(getattr(cfg, "dit_feature_guard", 0.0) or 0.0)))
+            ref_balance = max(1.0, min(2.5, float(getattr(cfg, "ref_lighting_balance", 1.0) or 1.0)))
+            root_spectral = ctx_target.get(ROOT_SPECTRAL_BASELINE_KEY)
+            if not root_spectral and v_ctx is not None:
+                root_spectral = extract_root_spectral_baseline(
+                    v_ctx,
+                    source_start_step=int(ctx_target.get("minimax_video_start_step", 0)),
+                )
+            if root_spectral:
+                masked[ROOT_SPECTRAL_BASELINE_KEY] = root_spectral
+            if tail_aug > 0.0 or spectral_clamp > 0.0 or feature_guard > 0.0 or ref_balance > 1.0 + 1e-4:
+                model = attach_bridge_anchor_wrapper(
+                    model,
+                    clean_video_prefix=out_v,
+                    lead_steps=lead_steps,
+                    keep_steps=keep_steps_val,
+                    tail_noise_aug=tail_aug,
+                    root_spectral_baseline=root_spectral,
+                    spectral_clamp_strength=spectral_clamp,
+                    dit_feature_guard=feature_guard,
+                    ref_lighting_balance=ref_balance,
+                    include_ref_img=False,
+                )
+                logger.info(
+                    "[Bridge Anchor] lead=%d steps | body=%d steps | right=%d steps | tail_noise_aug=%.3f | spectral_clamp=%.2f | dit_guard=%.2f | target_light=x%.1f",
+                    lead_steps,
+                    keep_steps_val - lead_steps,
+                    int(out_v.shape[2]) - keep_steps_val,
+                    tail_aug,
+                    spectral_clamp,
+                    feature_guard,
+                    ref_balance,
+                )
+
             sess.last_rolling_steps = lead_steps
             sess.last_rolling_frames = resolved_bridge["prefix_frames"]
             sess.is_current_clip_trimmed = False

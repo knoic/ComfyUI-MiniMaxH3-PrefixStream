@@ -14,6 +14,10 @@ ROOT_SPECTRAL_KEYS = ("hf_rms_p0", "hf_rms_p14", "ch_std_p0", "ch_std_p14")
 ROOT_SPECTRAL_OPTIONAL_KEYS = (
     "hf5_rms_p0",
     "hf5_rms_p14",
+    "flat_hf_rms_p0",
+    "flat_hf_rms_p14",
+    "flat_hf5_rms_p0",
+    "flat_hf5_rms_p14",
     "rgb_p90_p0",
     "rgb_p90_p14",
     "rgb_p95_p0",

@@ -47,6 +47,13 @@ https://github.com/user-attachments/assets/6366a7d1-8607-4f9c-bf29-95c7ac4cd92b
 
 <a id="import-video"></a>
 
+### v2.5.1 · Fix continuation color/brightness drift and loop seams
+
+- Updated H3 video RGB channel weights using measured `minimax_h3_video_vae_fp16` responses, and removed global background mean tinting when only a cross-scene reference image is used.
+- Tail-context / bridge continuations now run anti-degradation, target-side lighting rebalance, and endpoint RGB ramp calibration; `Fixed Shot Keystone` now also runs post-sample root photometric calibration.
+- Increased the right-side locked tail context cap from 22 to 39 frames (bounded by target clip length), and closed-loop exports now decode with wrap-around edge frames before cropping.
+- `spectral_clamp_strength` now defaults to `0.0` (optional).
+
 ### v2.5.0 · Import an existing video as a clip
 
 Choose a video in **MiniMax H3 Clip Bin Tree Picker** and click **Import**. The full video is selected by default. The plugin encodes video and audio in chunks, saves them as **one clip**, and selects it for continuation.
@@ -126,7 +133,7 @@ In traditional clip-by-clip video continuation, **most visible degradation (soft
 <summary><b>v2.1.0 Highlights: 60s+ Anti-Degradation Engine & Anchor Presets</b></summary>
 
 - **60s+ Zero-Cut One-Take Anti-Degradation Stack (Enabled Out-of-the-Box, Zero Extra NFE)**:
-  - **Shift-Invariant Dual-Scale Spectral Clamp + 3D RGB `p95/p15` White-Point & Shadow Lock (`spectral_clamp_strength`, default `0.0`)**: Replaces the raw-sigma window with a normalized step-progress bell invariant to `sigma_shift_video` (e.g. `12.0`, strictly skipping the final step), adds `3×3 + 5×5` flat-region HF overshoot capping, and uses the Tikhonov-regularized pseudoinverse ($\lambda=0.015$) of H3's 24ch→3D RGB projection to anchor highlights (`p95`) and one-sided shadow floor (`y_p15`) in-loop and in `OUTER_SAMPLE`—leaving the 21 orthogonal geometry/texture channels and fine edges untouched while auto-bypassing real scene cuts;
+  - **Shift-Invariant Dual-Scale Spectral Clamp + 3D RGB `p95/p15` White-Point & Shadow Lock (`spectral_clamp_strength`, default `0.0`)**: Replaces the raw-sigma window with a normalized step-progress bell invariant to `sigma_shift_video` (e.g. `12.0`, strictly skipping the final step), adds `3×3 + 5×5` flat-region HF overshoot capping, and uses the regularized pseudoinverse of H3's measured `minimax_h3_video_vae_fp16` 24ch→3D RGB response to anchor highlights (`p95`) and one-sided shadow floor (`y_p15`) in-loop and in `OUTER_SAMPLE`—leaving the 21 orthogonal geometry/texture channels and fine edges untouched while auto-bypassing real scene cuts;
   - **Seam-Guarded Lighting-Block Attention Tilt (`ref_lighting_balance`, default `x1.6`)**: Excludes the first generated latent step (`seam_guard=1`, 4 frames right across the seam) from tilting away from the prefix to eliminate seam jump-cuts, while rebalancing remaining generated video queries in blocks 31–47 toward crisp `ref_img` (and `Deep Sink` anchors) without diluting text or audio;
   - **DiT Feature Guard (`dit_feature_guard`, default `0.55`)**: Applies tapered spatial HF damping to inherited prefix hidden tokens across blocks 26–47 with zero extra SDPA and no cross-framing color cast;
   - **Measured 12-Clip (61.1s / 1,467-Frame) One-Take Benchmark (`shift=12`, `CFG=1`)**: The tested configuration (`Off + aug 0.0 + 0.55 / 0.55 / x1.6`) cut seam jump by 6× vs external `cond` anchoring (`seam ≈ 0.010–0.017`), ran ~15% faster, and held Clip 12 (61.1s) white-point `BG_RGB=(0.917,0.917,0.909)` and background mottling `0.00155` at or better than Clip 1. Legacy Clip Bins automatically backfill Segment-1 baselines on load.
