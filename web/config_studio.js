@@ -56,6 +56,10 @@ const CONFIG_I18N = {
         advCarryFull: "保留全部尾音",
         advFeather: "音频羽化 Ticks",
         advDenoise: "前缀视频去噪重绘",
+        maskCrop: "遮罩编辑 · 裁剪范围", maskAuto: "自动", maskFull: "全画面", maskFixed: "固定框",
+        maskPolarity: "重绘区域", maskWhite: "白色", maskBlack: "黑色（反选）",
+        mask_margin: "裁剪框比例", mask_expand: "遮罩扩张（像素）",
+        mask_temporal_expand: "时间扩张（帧）", mask_feather: "回贴羽化（像素）",
         sumKeystone: "固定机位",
         sumDeep: "60s+锚",
         sumRoPE: "运镜1f",
@@ -118,6 +122,10 @@ const CONFIG_I18N = {
         advCarryFull: "Full Prev Tail",
         advFeather: "Audio Feather Ticks",
         advDenoise: "Video Context Denoise",
+        maskCrop: "Mask edit · Crop", maskAuto: "Auto", maskFull: "Full", maskFixed: "Fixed",
+        maskPolarity: "Edit region", maskWhite: "White", maskBlack: "Black (invert)",
+        mask_margin: "Crop scale", mask_expand: "Expand (px)",
+        mask_temporal_expand: "Temporal expansion (frames)", mask_feather: "Blend (px)",
         sumKeystone: "Keystone",
         sumDeep: "Deep60s+",
         sumRoPE: "RoPE 1f",
@@ -256,6 +264,7 @@ function setupCacheConfigWidget(node) {
         "spectral_clamp_strength",
         "dit_feature_guard",
         "ref_lighting_balance",
+        "mask_crop", "mask_margin", "mask_expand", "mask_temporal_expand", "mask_feather", "mask_invert",
     ];
     managedNames.forEach(name => hideNativeConfigWidget(getWidget(name)));
 
@@ -623,6 +632,18 @@ function setupCacheConfigWidget(node) {
 
     const advFeather = createAdvSliderRow("audio_feather_ticks", 0, 16, 1, (v) => String(Math.round(v)));
     const advDenoise = createAdvSliderRow("video_context_denoise", 0, 1, 0.01, (v) => Number(v).toFixed(2));
+    const crop = createSegRow("maskCrop", ["Auto", "Full", "Fixed"].map(value =>
+        ({ widget: "mask_crop", value, labelKey: "mask" + value })));
+    const polarity = createSegRow("maskPolarity", [
+        { widget: "mask_invert", value: false, labelKey: "maskWhite" },
+        { widget: "mask_invert", value: true, labelKey: "maskBlack" },
+    ]);
+    const maskSliders = [
+        ["mask_margin", 1, 4, 0.05, 1.5], ["mask_expand", 0, 64, 1, 10],
+        ["mask_temporal_expand", 0, 24, 1, 4], ["mask_feather", 0, 48, 1, 8],
+    ].map(([name, min, max, step, fallback]) => ({
+        name, fallback, ...createAdvSliderRow(name, min, max, step, String),
+    }));
 
     container.appendChild(advDrawer);
 
@@ -741,11 +762,12 @@ function setupCacheConfigWidget(node) {
         if (denoise > 0.005) extraParts.push(tc("advSummaryDenoise", { v: denoise.toFixed(2) }));
         advMetaSpan.textContent = extraParts.join(" · ");
 
-        [segEngine, segAudioMode, segAudioCarry].forEach(seg => {
+        [segEngine, segAudioMode, segAudioCarry, crop, polarity].forEach(seg => {
             seg.labelEl.textContent = tc(seg.labelKey);
             seg.btns.forEach(({ btn, opt }) => {
                 btn.textContent = tc(opt.labelKey);
-                const cur = String(getWidget(opt.widget)?.value || "");
+                const cur = getWidget(opt.widget)?.value ??
+                    (opt.widget === "mask_crop" ? "Auto" : opt.widget === "mask_invert" ? false : undefined);
                 btn.className = "minimax-cfg-seg-btn" + (cur === opt.value ? " active" : "");
             });
         });
@@ -757,11 +779,16 @@ function setupCacheConfigWidget(node) {
         advDenoise.lbl.textContent = tc("advDenoise");
         advDenoise.badge.textContent = advDenoise.formatFn(denoise);
         advDenoise.slider.value = String(denoise);
+        for (const { name, fallback, lbl, slider, badge } of maskSliders) {
+            lbl.textContent = tc(name);
+            slider.value = String(getWidget(name)?.value ?? fallback);
+            badge.textContent = slider.value;
+        }
     }
 
     function estimatedDomHeight() {
         const extraRows = moreOverlapsOpen ? Math.ceil(EXTRA_OVERLAPS.length / 6) * 32 : 0;
-        const advHeight = advancedOpen ? 268 : 0;
+        const advHeight = advancedOpen ? 576 : 0;
         return 522 + extraRows + advHeight;
     }
 

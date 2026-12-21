@@ -1005,6 +1005,13 @@ dialog.minimax-import {
     font-size: 11px;
     color: #94a3b8;
 }
+.minimax-clip-lineage.minimax-repaint-source {
+    color: #fbbf58;
+    font-weight: 600;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
 
 .minimax-clip-metrics.with-details {
     display: flex;
@@ -1659,6 +1666,7 @@ dialog.minimax-import {
 }
 
 .minimax-clip-card.ghost-next-card.kind-continue,
+.minimax-clip-card.ghost-next-card.kind-mask_edit,
 .minimax-clip-card.ghost-next-card.kind-bridge {
     border-color: rgba(96, 165, 250, 0.72);
     background: rgba(30, 58, 138, 0.14);
@@ -1668,6 +1676,116 @@ dialog.minimax-import {
     border-color: rgba(56, 189, 248, 0.78);
     background: rgba(14, 116, 144, 0.16);
 }
+
+/* Transparent center keeps the poster available for canvas pan and zoom. */
+.minimax-mask-locks {
+    position: absolute;
+    grid-template-columns: var(--mask-rail) var(--mask-rail);
+    justify-content: space-between;
+    pointer-events: none;
+    transform-origin: top left;
+    inset: 0 auto auto 0;
+    overflow: hidden;
+    border-radius: 13px;
+}
+.minimax-mask-side {
+    pointer-events: auto;
+    height: 100%;
+}
+.minimax-mask-lock {
+    display: grid;
+    place-items: center;
+    width: 100%;
+    height: 100%;
+    padding: 0;
+    border: none;
+    border-radius: 0;
+    color: #d1d9e7;
+    background: rgba(10, 16, 27, .78);
+    cursor: pointer;
+    transition: background .14s, color .14s;
+}
+.minimax-mask-lock[data-side="left"] { border-right: 1px solid #ffffff20; }
+.minimax-mask-lock[data-side="right"] { border-left: 1px solid #ffffff20; }
+.minimax-mask-lock[aria-checked="true"] {
+    color: #fff;
+    background: linear-gradient(#194c9cc9, #2366ceeb 50%, #194c9cc9);
+    border-color: #91beff66;
+}
+.minimax-mask-lock:disabled {
+    color: #78879b;
+    background: #1c2330d9;
+    border-color: #ffffff12;
+    cursor: not-allowed;
+    pointer-events: none;
+}
+.minimax-mask-side[data-state="disabled"] { cursor: not-allowed; }
+.minimax-mask-lock:not(:disabled):hover { color: white; background: #377de4ed; }
+.minimax-mask-lock:focus-visible, .minimax-mask-neighbor:focus-visible { outline: 2px solid white; outline-offset: -3px; }
+.minimax-mask-lock svg { display: block; width: 15px; height: 15px; }
+.minimax-mask-side[data-state="locked"]::before {
+    content: "";
+    position: absolute;
+    top: 50%;
+    width: 4px;
+    height: 2px;
+    background: #98c6ff;
+    pointer-events: none;
+}
+.minimax-mask-side[data-side="left"]::before { left: 0; }
+.minimax-mask-side[data-side="right"]::before { right: 0; }
+.minimax-mask-neighbor {
+    position: absolute;
+    pointer-events: auto;
+    cursor: pointer;
+    left: calc(var(--mask-rail) + 7px);
+    bottom: 5px;
+    width: calc(100% - 2 * var(--mask-rail) - 14px);
+    border-radius: 5px;
+    height: 23px;
+    background: #263449;
+    color: #dbeafe;
+    font-size: 11px;
+    border: 1px solid #364c6c;
+    padding: 0 3px;
+}
+.minimax-clip-card.ghost-next-card.kind-mask_edit {
+    min-height: 174px;
+    padding-bottom: 9px;
+    background: #181f2d;
+    border: 1px dashed #69a4ff;
+    gap: 0;
+}
+.minimax-clip-card.kind-mask_edit[data-branches="multiple"] { padding-bottom: 42px; }
+.kind-mask_edit .minimax-mask-head {
+    position: relative;
+    height: 118px;
+    background: radial-gradient(ellipse at 50% 5%, #2b4368, #111927);
+    overflow: hidden;
+}
+.minimax-mask-head img { width: 100%; height: 100%; object-fit: cover; opacity: .78; }
+.minimax-mask-head b {
+    position: absolute;
+    z-index: 1;
+    top: 9px;
+    left: 35px;
+    padding: 4px 8px;
+    border-radius: 6px;
+    font-size: 11px;
+    color: #edf5ff;
+    background: #0b1221df;
+}
+.kind-mask_edit > strong {
+    padding: 0 35px;
+    text-overflow: ellipsis;
+    overflow: hidden;
+    white-space: nowrap;
+    font-size: 14px;
+    color: #f1f5fc;
+    line-height: 30px;
+}
+.kind-mask_edit .minimax-mask-neighbor { bottom: 10px; }
+.kind-mask_edit > small { padding: 0 35px; font-size: 11px; line-height: 16px; color: #aabdd7; text-wrap: balance; }
 
 .minimax-clip-card.ghost-next-card.kind-scene_cut {
     border-color: rgba(245, 158, 11, 0.78);

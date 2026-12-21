@@ -43,6 +43,12 @@
         "name": "DiT Feature Guard",
         "tooltip": "Mid-late DiT double_block prefix HF damping (blocks 26-47, zero extra SDPA, default 0.55): softens stale prefix micro-spots without cross-framing color shift."
       },
+      "mask_crop": { "name": "Crop mode", "tooltip": "Auto uses the full frame when the crop reaches 80% of the canvas." },
+      "mask_margin": { "name": "Crop scale", "tooltip": "Include more context without resizing." },
+      "mask_expand": { "name": "Mask expansion", "tooltip": "Expand the mask in source pixels." },
+      "mask_temporal_expand": { "name": "Temporal expansion", "tooltip": "Grow by this many frames in each direction." },
+      "mask_feather": { "name": "Blend", "tooltip": "Soften the inner boundary in latent space." },
+      "mask_invert": { "name": "Invert mask", "tooltip": "Repaint black regions. Protect time groups with missing detections." },
       "ref_lighting_balance": {
         "name": "Seam-Guarded Lighting Tilt",
         "tooltip": "One-Take anti-drift (default x1.6; 1.0=off): protects the first generated seam step against framing jump-cuts, then rebalances remaining generated video queries in blocks 31-47 toward crisp ref_img (and Deep Sink cond) without diluting text or audio."
@@ -79,6 +85,7 @@
         "name": "Target Latent",
         "tooltip": "Empty target latent from MiniMaxH3ReferenceToVideo."
       },
+      "mask": { "name": "Edit mask", "tooltip": "Connect a MASK and select Mask Edit in the storyboard." },
       "identity_latent": {
         "name": "Identity Latent",
         "tooltip": "Optional fixed character appearance reference VAE latent."
@@ -177,7 +184,7 @@
       "video_vae": { "name": "Video VAE", "tooltip": "Connect an H3 video VAE with an encoder for video import." },
       "audio_vae": { "name": "Audio VAE", "tooltip": "Connect the H3 audio VAE for video import, including silent clips." },
       "project_name": { "name": "Project", "tooltip": "Clip Bin project folder name." },
-      "mode": { "name": "Mode", "tooltip": "Auto creates fresh when empty and chains when populated; Force Initial ignores history; Strict Chaining requires an existing source." },
+      "mode": { "name": "Generation mode", "tooltip": "Mask Edit repaints the selected shot. Auto Continue skips the mask branch." },
       "filter_rating": { "name": "Rating Filter", "tooltip": "Only show clips meeting the minimum star rating." },
       "clip_selection": { "name": "Clip Selection", "tooltip": "Enter a clip_id, shot tag, 'latest', or 'initial'." },
       "custom_clip_path": { "name": "Custom Path", "tooltip": "Optional external folder path override to load a Clip Bin clip directly from disk." },
@@ -186,7 +193,8 @@
       "view_mode": { "name": "View Mode", "tooltip": "Switch between Storyboard Tree and Card Deck view." },
       "scene_cut_after_id": { "name": "Scene Cut After ID", "tooltip": "Optional clip_id placed immediately before a fresh scene cut so zero latent carries over while preserving full-film timeline order." },
       "export_replacement": { "name": "Export Route", "tooltip": "Select a two-sided take and its rejoin clip." },
-      "bridge_selection": { "name": "Two-Sided Regeneration", "tooltip": "Set in Clip Bin details." }
+      "bridge_selection": { "name": "Two-Sided Regeneration", "tooltip": "Set in Clip Bin details." },
+      "mask_locks": { "name": "Mask edit locks", "tooltip": "Choose neighbors on the repaint card." }
     },
     "outputs": {
       "0": { "name": "Latent", "tooltip": "Loaded (and optionally mid-clip truncated) joint AV latent." },
@@ -195,7 +203,8 @@
       "3": { "name": "Prompt", "tooltip": "Saved positive prompt text of the selected clip." },
       "4": { "name": "Clip ID", "tooltip": "Selected clip identifier (or initial generation marker)." },
       "5": { "name": "Lineage", "tooltip": "Serialized storyline path for Clip Bin Lineage Decode." },
-      "6": { "name": "Clip Context", "tooltip": "Shared context bus for Clip Bin Saver and Context VAE Decode." }
+      "6": { "name": "Clip Context", "tooltip": "Shared context bus for Clip Bin Saver and Context VAE Decode." },
+      "7": { "name": "Video Frames", "tooltip": "Connect to SAM images. Excludes the prefix and applies the branch cut." }
     }
   },
   "MiniMaxClipBinPicker": {
@@ -212,7 +221,8 @@
       "view_mode": { "name": "View Mode", "tooltip": "Switch between Card Deck and Storyboard Tree view." },
       "scene_cut_after_id": { "name": "Scene Cut After ID", "tooltip": "Optional clip_id placed immediately before a fresh scene cut so zero latent carries over while preserving full-film timeline order." },
       "export_replacement": { "name": "Export Route", "tooltip": "Select a two-sided take and its rejoin clip." },
-      "bridge_selection": { "name": "Two-Sided Regeneration", "tooltip": "Set in Clip Bin details." }
+      "bridge_selection": { "name": "Two-Sided Regeneration", "tooltip": "Set in Clip Bin details." },
+      "mask_locks": { "name": "Mask edit locks", "tooltip": "Choose neighbors on the repaint card." }
     },
     "outputs": {
       "0": { "name": "Latent", "tooltip": "Loaded (and optionally mid-clip truncated) joint AV latent." },
@@ -238,7 +248,8 @@
       "view_mode": { "name": "View Mode", "tooltip": "Switch between Card Deck and Storyboard Tree view." },
       "scene_cut_after_id": { "name": "Scene Cut After ID", "tooltip": "Optional clip_id placed immediately before a fresh scene cut so zero latent carries over while preserving full-film timeline order." },
       "export_replacement": { "name": "Export Route", "tooltip": "Select a two-sided take and its rejoin clip." },
-      "bridge_selection": { "name": "Two-Sided Regeneration", "tooltip": "Set in Clip Bin details." }
+      "bridge_selection": { "name": "Two-Sided Regeneration", "tooltip": "Set in Clip Bin details." },
+      "mask_locks": { "name": "Mask edit locks", "tooltip": "Choose neighbors on the repaint card." }
     },
     "outputs": {
       "0": { "name": "Latent", "tooltip": "Loaded (and optionally mid-clip truncated) joint AV latent." },

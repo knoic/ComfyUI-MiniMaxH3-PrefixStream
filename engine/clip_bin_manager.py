@@ -118,6 +118,7 @@ class ClipMeta:
     minimax_global_origin_frame: int = 0
     minimax_prefix_frames: Optional[int] = None
     bridge_original_clip_id: Optional[str] = None
+    mask_original_clip_id: Optional[str] = None
     bridge_rejoin_clip_id: Optional[str] = None
     bridge_rejoin_overlap_frames: Optional[int] = None
     minimax_identity_refs_json: str = "[]"
@@ -563,6 +564,7 @@ def save_clip_asset(
     link_type: str = "continue",
     bridge_links: Optional[Dict[str, Any]] = None,
     import_info: Optional[Dict[str, Any]] = None,
+    mask_original_clip_id: Optional[str] = None,
 ) -> Tuple[ClipMeta, str, Image.Image]:
     """Packages and persists a complete MiniMax Clip Bin asset.
     
@@ -573,7 +575,14 @@ def save_clip_asset(
         original_id = bridge_links.get("original_clip_id")
         rejoin_id = bridge_links["rejoin_clip_id"]
         by_id = {c["clip_id"]: c for c in load_project_index(project_name).get("clips", [])}
-        if original_id:
+        if mask_original_clip_id:
+            original, rejoin = by_id.get(original_id), by_id.get(rejoin_id)
+            if (original_id != mask_original_clip_id or not original or not rejoin
+                    or (original.get("parent_clip_id") or "") != (parent_clip_id or "")
+                    or not mask_can_rejoin(by_id, original_id, rejoin_id)
+                    or int(rejoin.get("parent_end_steps") or original["video_shape"][2]) != video_tensor.shape[2]):
+                raise ValueError("Masked rejoin route changed during sampling.")
+        elif original_id:
             original, rejoin = by_id.get(original_id, {}), by_id.get(rejoin_id, {})
             if (parent_clip_id not in by_id or original.get("parent_clip_id") != parent_clip_id
                     or rejoin.get("parent_clip_id") != original_id
@@ -615,6 +624,8 @@ def save_clip_asset(
         and (len(images) > 1 or (len(images) == 1 and latent_frame_count <= 1))
     ):
         frame_count = int(images.shape[0])
+    elif mask_original_clip_id:
+        frame_count = latent_frame_count - int((continuation_state or {}).get("minimax_prefix_frames") or 0)
     elif bridge_links:
         frame_count = latent_frame_count - bridge_links["prefix_frames"]
     else:
@@ -657,6 +668,7 @@ def save_clip_asset(
         minimax_global_origin_frame=int(state_metadata.get("minimax_global_origin_frame", 0)),
         minimax_prefix_frames=prefix_frames_val,
         bridge_original_clip_id=bridge_links["original_clip_id"] if bridge_links else None,
+        mask_original_clip_id=mask_original_clip_id,
         bridge_rejoin_clip_id=bridge_links["rejoin_clip_id"] if bridge_links else None,
         bridge_rejoin_overlap_frames=bridge_links["bridge_rejoin_overlap_frames"] if bridge_links else None,
         minimax_identity_refs_json=state_metadata["minimax_identity_refs_json"],
@@ -993,6 +1005,28 @@ def update_clip_order(
     return {**updated, "order_editable": can_edit_clip_order(target_entry)}
 
 
+def mask_can_rejoin(by_id, source_id, rejoin_id):
+    """Accept a direct successor or one already locked through every intervening edit."""
+    rejoin = by_id.get(rejoin_id)
+    if not rejoin or rejoin.get("link_type") == "scene_cut":
+        return False
+    seen = {rejoin_id}
+    while source_id in by_id and source_id not in seen:
+        if rejoin.get("parent_clip_id") == source_id:
+            return True
+        seen.add(source_id)
+        take = by_id[source_id]
+        original_id = take.get("mask_original_clip_id")
+        original = by_id.get(original_id)
+        if (not original or take.get("bridge_original_clip_id") != original_id
+                or take.get("bridge_rejoin_clip_id") != rejoin_id
+                or take.get("bridge_rejoin_overlap_frames") is None
+                or (take.get("parent_clip_id") or "") != (original.get("parent_clip_id") or "")):
+            return False
+        source_id = original_id
+    return False
+
+
 def get_merge_parents(by_id: Dict[str, Any]) -> Dict[str, List[str]]:
     """Derive merge edges from sampled takes whose generation route is still valid."""
     parents: Dict[str, List[str]] = {}
@@ -1004,6 +1038,10 @@ def get_merge_parents(by_id: Dict[str, Any]) -> Dict[str, List[str]]:
         if original_id:
             rejoin, original = by_id.get(rejoin_id, {}), by_id.get(original_id, {})
             fork_id = original.get("parent_clip_id")
+            if candidate.get("mask_original_clip_id") == original_id:
+                if mask_can_rejoin(by_id, candidate_id, rejoin_id):
+                    parents.setdefault(rejoin_id, []).append(candidate_id)
+                continue
             if (candidate_id not in (original_id, rejoin_id)
                     and fork_id in by_id and candidate.get("parent_clip_id") == fork_id
                     and rejoin.get("parent_clip_id") == original_id

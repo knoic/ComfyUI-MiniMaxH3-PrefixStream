@@ -7,13 +7,13 @@
 生成第一个镜头后，逐段续写画面和声音。想试试另一种走向时，可以从镜头中途分叉，保留原来的版本。最后在镜头树中选定路线，连续解码并导出。
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.5.2-blue.svg)]()
+[![Version](https://img.shields.io/badge/version-2.6.0-blue.svg)]()
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-green.svg)]()
 [![Model](https://img.shields.io/badge/model-MiniMax--H3-orange.svg)]()
 
 [English](README_EN.md) · **[English Node Guide](docs/USER_GUIDE_EN.md)** · **[中文节点指南](docs/USER_GUIDE_CN.md)**
 
-[演示视频](#-演示视频) · [核心功能](#-核心功能) · [首尾闭环](#tail-context) · [导入视频](#import-video) · [双端重生成](#two-sided-retake) · [核心节点](#-核心节点) · [安装与验证](#-安装与验证) · [更新日志](#-更新日志)
+[演示视频](#-演示视频) · [核心功能](#-核心功能) · [遮罩重绘](#mask-edit) · [首尾闭环](#tail-context) · [导入视频](#import-video) · [双端重生成](#two-sided-retake) · [核心节点](#-核心节点) · [安装与验证](#-安装与验证) · [更新日志](#-更新日志)
 
 ![PrefixStream 工作流总览：生成首个镜头、设置续写参数、逐段续写音画、从中途分叉并导出选中路线](assets/readme/overview-zh.gif)
 
@@ -136,6 +136,64 @@ https://github.com/user-attachments/assets/6366a7d1-8607-4f9c-bf29-95c7ac4cd92b
 
 ## 🧩 核心节点
 
+<a id="mask-edit"></a>
+
+### 遮罩重绘（实验）
+
+**已有续写工作流和遮罩生成流程？只加两根线。**
+
+1. 树谱的 **视频帧**（`video_frames`）→ 遮罩工作流的 **图像输入**（`images`）。
+2. 遮罩工作流的 **`MASK` 输出** → 续写应用器的 **重绘遮罩**（`mask`）。
+
+原有 Latent、采样、解码和归档接线保持不变。选中镜头，点击 **遮罩重绘**，修改提示词后运行。想继续生成时，切回 **自动续写** 即可，无需拔线。
+
+![两根新增连线、局部换帆及切回自动续写的操作演示](assets/readme/mask-edit-zh.gif)
+
+[查看两根线的接法](assets/readme/mask-wiring-zh.png) · [下载 SAM 3.1 遮罩重绘示例工作流](examples/MiniMaxH3_Mask_Edit_SAM31.json) · 动图使用树谱界面，追踪、重绘和归档为模拟演示。
+
+<details>
+<summary>还没有遮罩工作流？展开 SAM 3.1 和 H3 的完整接线说明</summary>
+
+#### 1. 确认树谱的输出
+
+选中要修改的镜头。树谱的 **视频帧** 给 SAM 看，**Latent** 给 H3 作重绘底图。原有续写流程通常已接好 Latent。
+
+| 从输出端拉线 | 接到输入端 | 作用 |
+|---|---|---|
+| 故事板树谱 → 视频帧 `video_frames` | Run SAM3 Video Track → `images` | 发送整批可见帧，无需额外解码节点 |
+| 故事板树谱 → `latent` | 续写应用器 → 上一段 Latent `context_latent` | 提供原片完整画面和音频 |
+
+如果归档视频缺失或与镜头不匹配，请给树谱接上 **视频 VAE**。124 帧中有 39 帧前缀时，SAM 收到 85 帧，应用器会自动对齐前缀。
+
+#### 2. 追踪目标，把遮罩接回续写应用器
+
+1. 用 **Load Checkpoint** 加载 SAM 3.1。将它的 `MODEL` 接到 **Run SAM3 Video Track → model**，`CLIP` 接到 **CLIP Text Encode → clip**。输入识别词 `red sail`，将编码结果接到追踪节点的 `conditioning`。
+2. 将 **Run SAM3 Video Track → track_data** 接到 **SAM3 Track to Mask → track_data**。需要确认对象编号时，另接 **SAM3 Track Preview** 的 `track_data` 和树谱的 `video_frames → images`。在 `object_indices` 填入目标编号，留空会合并全部目标。
+3. 将 **SAM3 Track to Mask → masks** 接到 **续写应用器 → 重绘遮罩 `mask`**。默认白色重绘，黑色保留。其他工具若已输出标准 `MASK`，可直接从这一步接入。
+
+#### 3. 用 H3 采样，分别预览和归档
+
+H3 提示词描述**改完后的画面**，例如“主帆为蓝色，中央有一枚白色四角星”。续写应用器的 `model` 使用 **H3 模型**。保留原有噪声、采样器和调度器接线，选择 **Native Masked AV**。
+
+| 从输出端拉线 | 接到输入端 |
+|---|---|
+| MiniMaxH3ReferenceToVideo → `positive`、空 `LATENT` | 续写应用器 → 正向条件 `conditioning`、目标 Latent `target_latent` |
+| 续写应用器 → `model`、`conditioning` | Basic Guider → `model`、`conditioning` |
+| Basic Guider → `GUIDER` | SamplerCustomAdvanced → `guider` |
+| 续写应用器 → 遮罩 Latent `masked_latent` | SamplerCustomAdvanced → `latent_image` |
+| SamplerCustomAdvanced → **`output`** | 上下文音视频无损解码 → 当前 Latent `curr_latent` |
+| SamplerCustomAdvanced → **同一个 `output`** | 媒体库归档器 → `latent` |
+| 故事板树谱 → `clip_context` | 媒体库归档器 → `clip_context` |
+| 上下文音视频无损解码 → `images` | 媒体库归档器 → `images`，用于缩略图 |
+
+给解码器接上视频和音频 VAE，将 `images`、`audio` 接到视频合成节点。局部采样时，普通 VAE 可能只显示裁剪区域。PrefixStream 的上下文解码器和归档器都会自动将结果回贴到完整画幅。
+
+重绘卡左侧锁前，右侧锁后。没有可接续的相邻镜头时，对应开关置灰。可在续写配置的高级设置中调整裁剪、扩张和羽化。
+
+</details>
+
+### 续写与归档
+
 下图以从 Shot 9 续写 Shot 10 为例。**预览**只显示新增的 85 帧，**归档**保留含 39 帧重叠的完整采样结果。
 
 ![六个核心节点的输入和输出，从选择上一段、设置重叠到预览、归档和导出](assets/readme/core-nodes-zh.svg)
@@ -181,6 +239,7 @@ https://github.com/user-attachments/assets/6366a7d1-8607-4f9c-bf29-95c7ac4cd92b
 | 工作流 | 说明 |
 | :--- | :--- |
 | [`MiniMaxH3_PrefixStream_v1.0.json`](examples/MiniMaxH3_PrefixStream_v1.0.json) | **完整续写 + 一键导出（推荐）** |
+| [`MiniMaxH3_Mask_Edit_SAM31.json`](examples/MiniMaxH3_Mask_Edit_SAM31.json) | **遮罩重绘（SAM 3.1 追踪 + H3 局部重绘 + 自动切回续写）** |
 | [`MiniMaxH3_LatentChain_ContinuousDecode.json`](examples/MiniMaxH3_LatentChain_ContinuousDecode.json) | 轻量独立全量导出（无 DiT） |
 | [中文节点指南](docs/USER_GUIDE_CN.md) · [English Node Guide](docs/USER_GUIDE_EN.md) | 图解续写、重拍、导出和节点接线 |
 
@@ -201,8 +260,9 @@ pip install -r requirements.txt
 <summary><b>本地单元测试</b></summary>
 
 ```bash
-python -m unittest tests/test_anchor_sink.py tests/test_h3_grid.py tests/test_latent_stitcher.py tests/test_nodes_and_pipeline.py tests/test_clip_bin.py tests/test_clip_bin_api.py tests/test_clip_bin_storage.py tests/test_clip_bin_import.py tests/test_regressions.py -v
+python -m unittest tests/test_anchor_sink.py tests/test_h3_grid.py tests/test_latent_stitcher.py tests/test_nodes_and_pipeline.py tests/test_clip_bin.py tests/test_clip_bin_api.py tests/test_clip_bin_storage.py tests/test_clip_bin_import.py tests/test_region_edit.py tests/test_clip_frames.py tests/test_mask_switch.py tests/test_regressions.py -v
 node tests/test_clip_bin_frontend.cjs
+node tests/test_continuation_ui.mjs
 ```
 
 </details>
@@ -210,6 +270,13 @@ node tests/test_clip_bin_frontend.cjs
 ---
 
 ## 📋 更新日志
+
+### v2.6.0 · 遮罩重绘（实验）与 SAM 3.1 示例工作流
+
+- 新增[遮罩重绘（实验）](#mask-edit)：在故事板树谱切至 **遮罩重绘** 模式，仅需增加两根线（`video_frames → images`、`MASK → mask`）即可对已有镜头做局部音画保留重绘，切回 **自动续写** 时服务端自动跳过私有遮罩分支，无需断线。
+- 支持自动局部裁剪、像素/时间扩张、Latent 空间内向羽化、反选（缺帧自动保护）以及上下文解码器与归档器的完整画幅自动回贴。
+- 待重绘卡片支持独立的**锁前 / 锁后**邻接镜头锁定，重绘新版可作为独立版本另存并无损接回后续镜头。
+- 新增开箱即用的 SAM 3.1 遮罩重绘示例工作流 [`examples/MiniMaxH3_Mask_Edit_SAM31.json`](examples/MiniMaxH3_Mask_Edit_SAM31.json)。
 
 ### v2.5.2 · 自动居中裁切导入、去周期闪烁与闭环接缝修复
 

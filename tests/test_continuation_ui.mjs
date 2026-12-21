@@ -17,6 +17,7 @@ test("old workflow inputs are removed while current connections and session outp
     class Node {
         onConfigure() { this.originalCalled = true; return 42; }
         removeInput(index) { this.removed.push(index); this.inputs.splice(index, 1); }
+        addInput(name, type) { this.inputs.push({ name, type }); }
         computeSize() { return [200, this.inputs.length * 20 + 60]; }
         setSize(size) { this.size = size; }
         setDirtyCanvas() { this.redraws++; }
@@ -37,7 +38,8 @@ test("old workflow inputs are removed while current connections and session outp
     assert.equal(node.onConfigure(), 42);
     assert.equal(node.originalCalled, true);
     assert.deepEqual(node.inputs.map(input => input.name), ["model", "conditioning", "cache_config",
-        "context_latent", "target_latent", "identity_latent", "continuation_model"]);
+        "context_latent", "target_latent", "identity_latent", "continuation_model", "mask"]);
+    assert.equal(node.inputs.at(-1).type, "MASK");
     assert.equal(node.inputs[3], contextLink);
     assert.equal(node.inputs[4], targetLink);
     assert.deepEqual(node.outputs[2], { name: "session", links: [500] });

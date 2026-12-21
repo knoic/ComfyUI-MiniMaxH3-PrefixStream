@@ -5,6 +5,7 @@ import json
 import logging
 import asyncio
 from .video_path_security import validate_video_path
+from .clip_frames import route_storyboard_prompt
 from urllib.parse import urlencode
 from typing import Dict, Any, List, Optional
 
@@ -338,6 +339,8 @@ def register_clip_bin_routes() -> None:
         return
 
     routes = prompt_server.routes
+    if hasattr(prompt_server, "add_on_prompt_handler"):
+        prompt_server.add_on_prompt_handler(route_storyboard_prompt)
 
     @routes.get("/minimax/clip_bin/list")
     async def handle_list_clips(request):

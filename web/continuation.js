@@ -13,6 +13,10 @@ function removeRetiredInputs(node) {
             changed = true;
         }
     }
+    if (node.addInput && !node.inputs?.some(input => input.name === "mask")) {
+        node.addInput("mask", "MASK");
+        changed = true;
+    }
     if (changed) {
         node.setSize([node.size[0], node.computeSize()[1]]);
         node.setDirtyCanvas(true, true);

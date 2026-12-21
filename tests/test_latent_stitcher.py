@@ -509,7 +509,7 @@ class TestLatentStitcher(unittest.TestCase):
 
             picker = nodes.MiniMaxClipBinTreePickerNode()
             settings = {"project": project, "left_clip_id": root, "original_clip_id": old_second, "rejoin_clip_id": shared}
-            source, _, _, _, _, _, context = picker.pick_clip(
+            source, _, _, _, _, _, context, _ = picker.pick_clip(
                 project_name=project, clip_selection=root, bridge_selection=json.dumps(settings),
             )["result"]
             target = nodes.pack_av_latent(torch.zeros(1, 24, 2, 2, 2), torch.zeros(1, 32, 2, 8))
@@ -842,7 +842,7 @@ class TestLatentStitcher(unittest.TestCase):
 
             # 1. Cross-branch head-to-tail into a continuation clip (Shot 201 -> Bridge -> Shot 17)
             tc_req = {"mode": "tail_connect", "project": project, "left_clip_id": branch_a, "rejoin_clip_id": shot_17}
-            source, _, _, _, _, _, context = picker.pick_clip(
+            source, _, _, _, _, _, context, _ = picker.pick_clip(
                 project_name=project, clip_selection=branch_a, bridge_selection=json.dumps(tc_req),
             )["result"]
             target = nodes.pack_av_latent(torch.zeros(1, 24, 17, 2, 2), torch.zeros(1, 32, 2, 93))
@@ -893,7 +893,7 @@ class TestLatentStitcher(unittest.TestCase):
 
             # 2. Head-to-tail into a ROOT clip (Shot 201 -> Bridge Root -> Root B, right_phase == 0, overlap == 0)
             root_req = {"mode": "tail_connect", "project": project, "left_clip_id": branch_a, "rejoin_clip_id": root_b}
-            src_r, _, _, _, _, _, ctx_r = picker.pick_clip(
+            src_r, _, _, _, _, _, ctx_r, _ = picker.pick_clip(
                 project_name=project, clip_selection=branch_a, bridge_selection=json.dumps(root_req),
             )["result"]
             with patch.object(nodes, "_require_native_masked_av_support"):
@@ -926,7 +926,7 @@ class TestLatentStitcher(unittest.TestCase):
 
             # 3. Seamless self-loop (Shot 201 -> Loop -> Shot 201) + branch_cut_frames allowed
             loop_req = {"mode": "tail_connect", "project": project, "left_clip_id": branch_a, "rejoin_clip_id": branch_a}
-            src_l, _, _, _, _, _, ctx_l = picker.pick_clip(
+            src_l, _, _, _, _, _, ctx_l, _ = picker.pick_clip(
                 project_name=project, clip_selection=branch_a, branch_cut_frames=56, bridge_selection=json.dumps(loop_req),
             )["result"]
             with patch.object(nodes, "_require_native_masked_av_support"):
@@ -946,7 +946,7 @@ class TestLatentStitcher(unittest.TestCase):
 
             # 4. Tail-only opening (Fresh Initial -> Root B, zero left context, frozen right tail)
             init_req = {"mode": "tail_connect", "project": project, "left_clip_id": "", "rejoin_clip_id": root_b}
-            src_i, _, _, _, cid_i, _, ctx_i = picker.pick_clip(
+            src_i, _, _, _, cid_i, _, ctx_i, _ = picker.pick_clip(
                 project_name=project, mode="Force Initial (强制全新首段)", bridge_selection=json.dumps(init_req),
             )["result"]
             self.assertEqual(cid_i, "[INITIAL_GENERATION]")

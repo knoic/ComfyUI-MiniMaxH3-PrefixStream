@@ -115,6 +115,12 @@ class KVCacheConfig:
     spectral_clamp_strength: float = 0.0
     dit_feature_guard: float = 0.55
     ref_lighting_balance: float = 1.6
+    mask_crop: str = "Auto"
+    mask_margin: float = 1.5
+    mask_expand: int = 10
+    mask_temporal_expand: int = 4
+    mask_feather: int = 8
+    mask_invert: bool = False
 
     _rolling_latent_frames: Optional[int] = None
     _anchor_latent_frames: Optional[int] = None

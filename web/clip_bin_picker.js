@@ -119,7 +119,7 @@ const I18N = {
         projTriggerTitle: "点击切换或新建项目库",
         projCount: "{count} 镜头",
         projLibrary: "项目库",
-        sectionMode: "续写模式",
+        sectionMode: "生成模式",
         modeAutoLabel: "自动续写",
         modeCutLabel: "切镜新场景",
         modeInitialLabel: "独立新片头",
@@ -216,6 +216,32 @@ const I18N = {
         bridgeSaved: "新版本已归档并接回原路线",
         versionOriginal: "原版",
         versionRetake: "新版",
+        versionMaskEdit: "重绘版",
+        repaintSource: "重绘自 {clip}",
+        repaintAgain: "再次重绘 {clip}",
+        maskEditLabel: "遮罩重绘",
+        lockLeft: "锁前", lockRight: "锁后",
+        lockNone: "不锁定", lockPrev: "仅锁前", lockNext: "仅锁后", lockBoth: "前后锁定",
+        lockMissingLeft: "无相邻前镜", lockMissingRight: "无相邻后镜",
+        lockPrevHelp: "锁定上一镜头的结尾", lockNextHelp: "锁定下一镜头的开头并建立回接路线",
+        lockBranch: "选择回接镜头", lockRejoin: "另存新版并接回下一镜头",
+        maskEditActive: "当前重绘源",
+        maskEditLatest: "重绘最新镜头",
+        maskEditEnd: "重绘截止位置",
+        maskEditHere: "重绘到当前画面",
+        maskEditReset: "已恢复整段重绘",
+        maskEditChoose: "设为重绘源",
+        maskEditTitle: "重绘 {clip}",
+        maskEditSub: "保留原片和音频",
+        maskEditCut: "重绘前 {sec} 秒，保留原片",
+        maskEditHint: "排队后另存为新版本",
+        maskEditMode: "使用外部遮罩重绘当前镜头。点击自动续写可跳过遮罩分支。",
+        maskWireHint: "请把树谱 Latent 接到应用器的上一段 Latent，并连接重绘遮罩。",
+        maskRestart: "当前 ComfyUI 后端未加载遮罩功能。请完整重启 ComfyUI，再按 Ctrl+F5 刷新。",
+        maskDirect: "当前是直接重绘。要切换模式，请把树谱 Latent 接到应用器的上一段 Latent。",
+        maskEditConflict: "请先取消接尾或重生成设置",
+        maskEditSelect: "请先选择已有镜头",
+        maskEditSaved: "重绘版已归档，原片已保留",
         versionTailConnect: "接续",
         tailConnectBadge: "⏳ 即将生成 · 首尾接续",
         tailConnectLoopBadge: "⏳ 即将生成 · 闭环接续",
@@ -328,7 +354,7 @@ const I18N = {
         projTriggerTitle: "Click to switch or create project",
         projCount: "{count} clips",
         projLibrary: "Projects",
-        sectionMode: "Continuation",
+        sectionMode: "Generation mode",
         modeAutoLabel: "Auto Continue",
         modeCutLabel: "New Scene Cut",
         modeInitialLabel: "Independent Root",
@@ -425,6 +451,32 @@ const I18N = {
         bridgeSaved: "New take saved and linked to the original route",
         versionOriginal: "Original",
         versionRetake: "Retake",
+        versionMaskEdit: "Repaint",
+        repaintSource: "Repaint of {clip}",
+        repaintAgain: "Repaint {clip} again",
+        maskEditLabel: "Mask Edit",
+        lockLeft: "Previous", lockRight: "Next",
+        lockNone: "Unlocked", lockPrev: "Previous only", lockNext: "Next only", lockBoth: "Both locked",
+        lockMissingLeft: "No previous shot", lockMissingRight: "No next shot",
+        lockPrevHelp: "Lock the end of the preceding shot", lockNextHelp: "Lock and rejoin the start of the following shot",
+        lockBranch: "Choose a rejoin shot", lockRejoin: "Save and rejoin the next shot",
+        maskEditActive: "Edit source",
+        maskEditLatest: "Repaint latest shot",
+        maskEditEnd: "Repaint until",
+        maskEditHere: "Repaint up to this frame",
+        maskEditReset: "Full shot selected for repainting",
+        maskEditChoose: "Select for repainting",
+        maskEditTitle: "Repaint {clip}",
+        maskEditSub: "Keep original and audio",
+        maskEditCut: "Repaint first {sec}s, keep original",
+        maskEditHint: "Queue to save a new version",
+        maskEditMode: "Repaint the selected shot. Auto Continue skips the mask branch.",
+        maskWireHint: "Connect the storyboard latent to the Applier context and connect its edit mask.",
+        maskRestart: "Restart the ComfyUI server, then hard-refresh the page to load mask editing.",
+        maskDirect: "Direct editing is active. Connect the storyboard latent to the Applier context to switch modes.",
+        maskEditConflict: "Cancel the bridge or retake first",
+        maskEditSelect: "Select an existing clip first",
+        maskEditSaved: "Repaint saved as a new version",
         versionTailConnect: "Bridge",
         tailConnectBadge: "⏳ Next · Head-to-Tail",
         tailConnectLoopBadge: "⏳ Next · Seamless Loop",
@@ -696,10 +748,79 @@ if (!document.getElementById(styleId)) {
     document.head.appendChild(link);
 }
 
+// Follow the latent input to the actual picker. Merely previewing a SAM
+// mask or connecting a different picker's frames does not arm a repaint.
+function pickerMaskWiring(picker) {
+    const graph = picker.graph || app.graph;
+    const nodes = graph?._nodes || [];
+    const type = n => n?.comfyClass || n?.type || "";
+    function source(node, name) {
+        const seen = new Set();
+        let slot = node.inputs?.findIndex(i => i.name === name);
+        const expected = node.inputs?.[slot]?.type || (name === "mask" ? "MASK" : "LATENT");
+        while (node && !seen.has(node)) {
+            seen.add(node);
+            const id = node.inputs?.[slot]?.link;
+            if (id == null) return null;
+            const link = graph.links?.get?.(id) ?? graph.links?.[id];
+            const output = Number(link?.origin_slot ?? 0);
+            node = node.getInputNode?.(slot) || graph.getNodeById?.(link?.origin_id)
+                || nodes.find(n => n.id === link?.origin_id);
+            if (!node || node.mode === 2) return null;
+            if (node.mode === 4) {
+                const inputs = node.inputs || [];
+                const outType = node.outputs?.[output]?.type || expected;
+                const compatible = (a, b) => globalThis.LiteGraph?.isValidConnection?.(a, b)
+                    ?? (a === b || a === "*" || b === "*");
+                const accepts = i => i && compatible(i.type, expected) && compatible(i.type, outType);
+                slot = accepts(inputs[output]) ? output : inputs.findIndex(i => i.type === expected);
+                if (slot < 0) slot = inputs.findIndex(accepts);
+            } else if (type(node) === "GetNode") {
+                const variable = node.widgets?.[0]?.value;
+                node = variable && nodes.find(n => n.mode !== 2 && type(n) === "SetNode" && n.widgets?.[0]?.value === variable);
+                slot = 0;
+            } else if (type(node) === "Reroute") {
+                slot = 0;
+            } else {
+                return node === picker && output !== 0 ? null : node;
+            }
+        }
+        return null;
+    }
+    let direct = false;
+    const switchable = nodes.some(applier => {
+        if (type(applier) !== "MiniMaxPrefixCacheApplier" || [2, 4].includes(applier.mode)
+            || !source(applier, "mask")) return false;
+        const prev = source(applier, "context_latent");
+        const target = source(applier, "target_latent");
+        if (target === picker) {
+            direct ||= !prev || prev === picker;
+            return false;
+        }
+        return prev === picker && (!target || type(target) === "MiniMaxH3ReferenceToVideo");
+    });
+    return switchable ? "switchable" : direct ? "direct" : "none";
+}
+
 app.registerExtension({
     name: "MiniMaxH3.ClipBinPicker",
 
     async beforeRegisterNodeDef(nodeType, nodeData, appInstance) {
+        if (nodeData.name === "MiniMaxPrefixCacheApplier") {
+            for (const event of ["onConnectionsChange", "onRemoved", "onModeChange"]) {
+                const original = nodeType.prototype[event];
+                nodeType.prototype[event] = function (...args) {
+                    const graph = this.graph || app.graph;
+                    const result = original?.apply(this, args);
+                    // LiteGraph updates both ends of a link during the current event.
+                    setTimeout(() => {
+                        for (const n of graph?._nodes || []) n._minimaxSyncMaskRoute?.();
+                    }, 0);
+                    return result;
+                };
+            }
+            return;
+        }
         if (nodeData.name === "MiniMaxClipBinSaver" || nodeData.name === "PrefixStreamClipBinSaver") {
             const onNodeCreated = nodeType.prototype.onNodeCreated;
             nodeType.prototype.onNodeCreated = function () {
@@ -724,10 +845,13 @@ app.registerExtension({
             return;
         }
 
+        const missingBackend = nodeData.name === "MiniMaxClipBinTreePicker"
+            && Array.isArray(nodeData.output_name) && !nodeData.output_name.includes("video_frames");
         const onNodeCreated = nodeType.prototype.onNodeCreated;
         nodeType.prototype.onNodeCreated = function () {
             const r = onNodeCreated ? onNodeCreated.apply(this, arguments) : undefined;
             this.imgs = null;
+            this._minimaxMaskBackendMissing = missingBackend;
             setupClipBinPickerWidget(this);
             return r;
         };
@@ -736,6 +860,11 @@ app.registerExtension({
         nodeType.prototype.onConfigure = function () {
             const r = onConfigure ? onConfigure.apply(this, arguments) : undefined;
             this.imgs = null;
+            // Older serialized workflows may still supply exactly seven slots.
+            if (!missingBackend && nodeData.name === "MiniMaxClipBinTreePicker" && this.outputs?.length === 7
+                && !this.outputs.some(o => o.name === "video_frames")) {
+                this.addOutput("video_frames", "IMAGE");
+            }
             this._minimaxHideNativeWidgets?.();
             this._minimaxReloadClips?.();
             return r;
@@ -755,6 +884,7 @@ app.registerExtension({
     }
 });
 
+const MASK_MODE = "Mask Edit (遮罩重绘)";
 const MODE_OPTIONS = [
     { key: "auto", labelKey: "modeAutoLabel", value: "Auto (首段全新 / 后续自动接力)", titleKey: "modeAutoTitle" },
     { key: "cut", labelKey: "modeCutLabel", value: "Auto (首段全新 / 后续自动接力)", titleKey: "modeCutTitle" },
@@ -1243,13 +1373,14 @@ function setupClipBinPickerWidget(node) {
     const customPathWidget = node.widgets?.find(w => w.name === "custom_clip_path");
     const exportStartWidget = node.widgets?.find(w => w.name === "export_start_clip_id");
     const bridgeWidget = node.widgets?.find(w => w.name === "bridge_selection");
+    const lockWidget = node.widgets?.find(w => w.name === "mask_locks");
     const exportReplacementWidget = node.widgets?.find(w => w.name === "export_replacement");
     const branchCutWidget = node.widgets?.find(w => w.name === "branch_cut_frames");
     const sceneCutAfterWidget = node.widgets?.find(w => w.name === "scene_cut_after_id");
     const viewModeWidget = node.widgets?.find(w => w.name === "view_mode");
 
     function hideAllNativeWidgets() {
-        [projectWidget, modeWidget, ratingFilterWidget, selectionWidget, customPathWidget, exportStartWidget, exportReplacementWidget, bridgeWidget, branchCutWidget, sceneCutAfterWidget, viewModeWidget]
+        [projectWidget, modeWidget, ratingFilterWidget, selectionWidget, customPathWidget, exportStartWidget, exportReplacementWidget, bridgeWidget, lockWidget, branchCutWidget, sceneCutAfterWidget, viewModeWidget]
             .forEach(hideNativeWidget);
     }
 
@@ -1305,6 +1436,19 @@ function setupClipBinPickerWidget(node) {
     let lastLoadedClips = [];
     const bridgeSuccessors = new Map();
     const versionRejoins = new Map();
+    const maskOriginals = new Set();
+    const repaintLabels = new Map();
+    let maskWiring = pickerMaskWiring(node);
+    const editingMask = () => isTreePickerNode && maskWiring !== "direct"
+        ? modeWidget?.value === MASK_MODE : maskWiring !== "none";
+    let maskRoute = editingMask();
+    function versionLabel(clip) {
+        if (clip.mask_original_clip_id) return t("versionMaskEdit");
+        if (versionRejoins.has(clip.clip_id) && clip.bridge_rejoin_clip_id) {
+            return t(clip.bridge_original_clip_id ? "versionRetake" : "versionTailConnect");
+        }
+        return versionRejoins.has(clip.clip_id) || maskOriginals.has(clip.clip_id) ? t("versionOriginal") : "";
+    }
     let activeMergeChoices = new Map();
     const seenClipIds = new Set();
 
@@ -1405,7 +1549,11 @@ function setupClipBinPickerWidget(node) {
         initial: { icon: "✦", labelKey: "modeInitialLabel", titleKey: "modeInitialTitle" },
         strict: { icon: "⛓", labelKey: "modeStrictLabel", titleKey: "modeStrictTitle" },
     };
-    MODE_OPTIONS.forEach(opt => {
+    const modes = [...MODE_OPTIONS];
+    if (isTreePickerNode) modes.splice(1, 0, {
+        key: "mask", value: MASK_MODE, labelKey: "maskEditLabel", titleKey: "maskEditMode",
+    });
+    modes.forEach(opt => {
         const meta = RAIL_MODE_META[opt.key] || { icon: "•", labelKey: opt.labelKey, titleKey: opt.titleKey };
         const btn = document.createElement("button");
         btn.className = "minimax-seg-btn minimax-rail-mode-btn";
@@ -1414,6 +1562,14 @@ function setupClipBinPickerWidget(node) {
         btn.title = t(meta.titleKey || opt.titleKey);
         btn.onclick = (e) => {
             e?.stopPropagation?.();
+            const wasEditing = maskRoute;
+            if (opt.key === "mask" && node._minimaxMaskBackendMissing) return showCanvasToast(t("maskRestart"));
+            if (isTreePickerNode && pickerMaskWiring(node) === "direct") return showCanvasToast(t("maskDirect"));
+            if (opt.key === "mask") {
+                if (pickerMaskWiring(node) !== "switchable") return showCanvasToast(t("maskWireHint"));
+                if (!lastLoadedClips.length) return showCanvasToast(t("maskEditSelect"));
+            }
+            if (opt.key === "mask" || wasEditing) node.graph?.beforeChange?.();
             if (modeWidget) {
                 modeWidget.value = opt.value;
                 modeWidget.callback?.(opt.value);
@@ -1436,15 +1592,28 @@ function setupClipBinPickerWidget(node) {
             } else if (opt.key === "initial") {
                 selectSourceClip("initial", 0, "");
                 updateSelectionDisplay("initial");
+            } else if (opt.key === "mask") {
+                const clip = maskSourceClip(selectionWidget?.value) || maskSourceClip("latest");
+                const sameShot = clip.clip_id === selectionWidget?.value;
+                selectSourceClip(clip.clip_id, sameShot ? Number(branchCutWidget?.value || 0) : 0);
+                updateSelectionDisplay(clipSelectionLabel(clip));
             } else if (opt.key === "auto") {
-                selectSourceClip("latest", 0, "");
-                updateSelectionDisplay("latest");
+                const selected = wasEditing && selectionWidget?.value !== "initial"
+                    ? selectionWidget?.value || "latest" : "latest";
+                selectSourceClip(selected, 0, "");
+                updateSelectionDisplay(selected);
             } else {
                 setSceneCutAfter("");
                 setBranchCutFrames(0);
             }
             pendingFocusGhost = true;
             syncToolbarState();
+            if (opt.key === "mask" || wasEditing) {
+                node.graph?.afterChange?.();
+                node.setDirtyCanvas?.(true, true);
+                loadClips();
+                return;
+            }
             refreshGhostPreview();
             if (currentView === "tree" && treeScene?.ghostNode) {
                 focusCanvasOnGhost(true);
@@ -1458,6 +1627,31 @@ function setupClipBinPickerWidget(node) {
     });
     modeSection.appendChild(modeGroup);
     studioRail.appendChild(modeSection);
+
+    const locks = document.createElement("div");
+    locks.className = "minimax-mask-locks";
+    locks.style.display = "none";
+    for (const event of ["pointerdown", "mousedown", "click", "dblclick", "keydown"]) {
+        locks.addEventListener(event, e => e.stopPropagation());
+    }
+    const lockRows = ["left", "right"].map(side => {
+        const group = document.createElement("div");
+        group.className = "minimax-mask-side";
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "minimax-mask-lock";
+        button.dataset.side = side;
+        button.setAttribute("role", "switch");
+        const glyph = document.createElement("span");
+        glyph.className = "minimax-mask-glyph";
+        button.appendChild(glyph);
+        group.appendChild(button);
+        locks.appendChild(group);
+        return { side, group, button, glyph };
+    });
+    const neighborSelect = document.createElement("select");
+    neighborSelect.className = "minimax-mask-neighbor";
+    locks.appendChild(neighborSelect);
 
     // 3. View & Filter Controls
     const filterSection = document.createElement("div");
@@ -1742,8 +1936,10 @@ function setupClipBinPickerWidget(node) {
         projTriggerBtn.title = t("projTriggerTitle");
         modeLabel.textContent = t("sectionMode");
         modeButtons.forEach(({ btn, opt, meta }) => {
-            btn.innerText = `${meta.icon}  ${t(meta.labelKey || opt.labelKey)}`;
-            btn.title = t(meta.titleKey || opt.titleKey);
+            const editing = opt.key === "mask" || (maskRoute && opt.key === "auto" && !isTreePickerNode);
+            btn.innerText = editing ? `⟳  ${t("maskEditLabel")}` : `${meta.icon}  ${t(meta.labelKey || opt.labelKey)}`;
+            btn.title = t(editing ? (node._minimaxMaskBackendMissing ? "maskRestart" : "maskEditMode")
+                : meta.titleKey || opt.titleKey);
         });
         filterLabel.textContent = t("sectionViewFilter");
         treeBtn.innerText = t("viewTree");
@@ -1757,7 +1953,7 @@ function setupClipBinPickerWidget(node) {
         });
         focusPathBtn.innerText = t("focusMainline");
         focusPathBtn.title = t("focusMainlineTitle");
-        branchCutLabel.textContent = t("branchCutLabel");
+        branchCutLabel.textContent = t(maskRoute ? "maskEditEnd" : "branchCutLabel");
         branchCutResetBtn.innerText = t("branchCutResetBtn");
         advInput.placeholder = t("advPathPlaceholder");
         refreshBtn.innerText = t("btnRefresh");
@@ -1790,11 +1986,12 @@ function setupClipBinPickerWidget(node) {
     }
 
     function syncToolbarState() {
+        maskRoute = editingMask();
         applyLocaleTexts();
         const mVal = String(modeWidget?.value || "Auto");
         const sVal = String(selectionWidget?.value || "latest").trim().toLowerCase();
         const cutAfterVal = String(sceneCutAfterWidget?.value || "").trim();
-        const activeModeKey = mVal.startsWith("Strict")
+        const activeModeKey = isTreePickerNode && maskRoute ? "mask" : mVal.startsWith("Strict")
             ? "strict"
             : ((mVal.startsWith("Force Initial") || sVal === "initial") ? (cutAfterVal ? "cut" : "initial") : "auto");
         modeButtons.forEach(({ btn, opt }) => {
@@ -1913,6 +2110,8 @@ function setupClipBinPickerWidget(node) {
     const TREE_TITLE_H = 28;
     const TREE_META_H = 26;
     const TREE_CARD_H = TREE_POSTER_H + TREE_TITLE_H + TREE_META_H;
+    const MASK_RAIL_W = 26;
+    locks.style.setProperty?.("--mask-rail", MASK_RAIL_W + "px");
     const TREE_STAR_STEP = 15;
     const TREE_COL_GAP = 54;
     const TREE_ROW_GAP = 24;
@@ -2390,7 +2589,7 @@ function setupClipBinPickerWidget(node) {
             cursorRight -= pinW;
             btns.push({ type: "pin", label: pinLabel, x: cursorRight, y: btnY, w: pinW, h: btnH, activeStart: isStartNode });
         }
-        if (bridgeSuccessors.has(clip.clip_id)) {
+        if (!maskRoute && bridgeSuccessors.has(clip.clip_id)) {
             const bridgeW = 58;
             cursorRight -= (isInPath ? 6 : 0) + bridgeW;
             btns.push({ type: "bridge", label: t("bridgeShortcut"), x: cursorRight, y: btnY, w: bridgeW, h: btnH });
@@ -2523,9 +2722,75 @@ function setupClipBinPickerWidget(node) {
         return null;
     }
 
+    function positionMaskControls() {
+        if (currentView !== "tree" || locks.parentNode !== treeContainer) return;
+        const ghost = treeScene?.ghostNode;
+        if (ghost?.spec.kind !== "mask_edit") {
+            locks.style.display = "none";
+            return;
+        }
+        const x = camX + ghost.x * treeZoom;
+        const y = camY + ghost.y * treeZoom;
+        locks.style.transform = `translate(${x}px, ${y}px) scale(${treeZoom})`;
+    }
+
+    function drawMaskCard(ctx, { x, y, spec }) {
+        ctx.save();
+        ctx.translate(x, y);
+        roundRectPath(ctx, 0, 0, TREE_CARD_W, TREE_CARD_H, 13);
+        ctx.save();
+        ctx.clip();
+        ctx.fillStyle = "#181f2d";
+        ctx.fillRect(0, 0, TREE_CARD_W, TREE_CARD_H);
+        const poster = getCachedPoster(spec.originalClip.tail_frame_url || spec.originalClip.thumbnail_url);
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(0, 0, TREE_CARD_W, TREE_POSTER_H);
+        ctx.clip();
+        if (poster) drawImageCover(ctx, poster, 0, 0, TREE_CARD_W, TREE_POSTER_H);
+        const shade = ctx.createLinearGradient(0, 0, 0, TREE_POSTER_H);
+        shade.addColorStop(0, poster ? "rgba(5,12,24,.18)" : "#293e60");
+        shade.addColorStop(1, poster ? "rgba(5,12,24,.45)" : "#101726");
+        ctx.fillStyle = shade;
+        ctx.fillRect(0, 0, TREE_CARD_W, TREE_POSTER_H);
+        ctx.restore();
+        ctx.textBaseline = "middle";
+        ctx.font = "600 11px system-ui, sans-serif";
+        ctx.textAlign = "left";
+        const inset = MASK_RAIL_W + 9;
+        roundRectPath(ctx, inset, 9, ctx.measureText(spec.badge).width + 28, 23, 7);
+        ctx.fillStyle = "rgba(10,16,30,.88)";
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(inset + 11, 20.5, 3, 0, Math.PI * 2);
+        ctx.fillStyle = "#74b7ff";
+        ctx.fill();
+        ctx.fillStyle = "#eef5ff";
+        ctx.fillText(spec.badge, inset + 19, 21);
+        ctx.font = "600 14px system-ui, sans-serif";
+        const width = TREE_CARD_W - 2 * inset;
+        ctx.fillText(fitClipTitle(ctx, spec.title, width), inset, TREE_POSTER_H + 15);
+        if (spec.neighbors.successors.length < 2) {
+            ctx.font = "11px system-ui, sans-serif";
+            ctx.fillStyle = "#aabdd7";
+            ctx.fillText(spec.subtitle, inset, TREE_POSTER_H + 37, width);
+        }
+        ctx.restore();
+        roundRectPath(ctx, 0, 0, TREE_CARD_W, TREE_CARD_H, 13);
+        ctx.strokeStyle = "#69a4ff";
+        ctx.setLineDash([6, 4]);
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        ctx.restore();
+    }
+
     function drawGhostCanvasNode(ctx, ghost, pulseActive = false, pulseT = 1) {
         if (!ghost || !ghost.spec) return;
         const { x, y, spec } = ghost;
+        if (spec.kind === "mask_edit") {
+            drawMaskCard(ctx, ghost);
+            return;
+        }
         const R = 13;
         const isTwoSided = spec.kind === "bridge" || spec.kind === "tail_connect";
 
@@ -2663,6 +2928,7 @@ function setupClipBinPickerWidget(node) {
     }
 
     function drawTreeCanvas(now) {
+        positionMaskControls();
         if (typeof treeCanvas.getContext !== "function") return;
         const ctx = treeCanvas.getContext("2d");
         if (!ctx) return;
@@ -2819,6 +3085,34 @@ function setupClipBinPickerWidget(node) {
             ctx.restore();
         }
 
+        // Version links never enter the temporal / export path. A second take
+        // branches around the first one instead of crossing its poster.
+        for (const marker of treeScene.repaintMarkers || []) {
+            const { x, top, bottom } = marker;
+            const mid = bottom - TREE_ROW_GAP / 2;
+            ctx.save();
+            ctx.setLineDash([]);
+            ctx.lineWidth = marker.pending && marker.routed ? 1.5 : 2;
+            ctx.lineJoin = "round";
+            ctx.strokeStyle = "#fbbf58";
+            ctx.beginPath();
+            ctx.moveTo(x, top);
+            if (marker.routed) {
+                const gutter = x - TREE_CARD_W / 2 - 13;
+                ctx.lineTo(x, top + TREE_ROW_GAP / 2);
+                ctx.lineTo(gutter, top + TREE_ROW_GAP / 2);
+                ctx.lineTo(gutter, mid);
+                ctx.lineTo(x, mid);
+            }
+            ctx.lineTo(x, bottom);
+            ctx.stroke();
+            ctx.translate(x, mid);
+            ctx.rotate(Math.PI / 4);
+            ctx.fillStyle = "#fbbf58";
+            ctx.fillRect(-3.5, -3.5, 7, 7);
+            ctx.restore();
+        }
+
         // 3. Storyboard Poster Cards
         updateCardLifts(now);
         for (const entry of cardsInPaintOrder()) {
@@ -2838,7 +3132,10 @@ function setupClipBinPickerWidget(node) {
             const stepNum = treeScene.exportOrderMap ? treeScene.exportOrderMap.get(clip.clip_id) : null;
 
             ctx.save();
-            if (!isInPath && treeScene.pathIds.size > 0 && !isHovered) {
+            const sourceLabel = repaintLabels.get(clip.clip_id);
+            if (!isInPath && treeScene.pathIds.size > 0 && !isHovered &&
+                !treeScene.pathIds.has(clip.mask_original_clip_id) &&
+                treeScene.activeRepaintSource !== clip.clip_id) {
                 ctx.globalAlpha = isInHoverBranch ? 0.94 : 0.68;
             }
 
@@ -2900,6 +3197,23 @@ function setupClipBinPickerWidget(node) {
                     ctx.textBaseline = "middle";
                     ctx.fillText("🎬", x + TREE_CARD_W / 2, y + TREE_POSTER_H / 2);
                 }
+            }
+
+            if (sourceLabel && !isPlayingLiveVid && !isScrubbingThis) {
+                ctx.save();
+                ctx.font = "600 12px system-ui, sans-serif";
+                const tag = fitClipTitle(ctx, sourceLabel, TREE_CARD_W - 48);
+                const w = ctx.measureText(tag).width + 29;
+                roundRectPath(ctx, x + 9, y + 9, w, 23, 6);
+                ctx.fillStyle = "rgba(24, 19, 12, .91)";
+                ctx.fill();
+                ctx.fillStyle = "#fbbf58";
+                ctx.textAlign = "left";
+                ctx.textBaseline = "middle";
+                ctx.fillText("◆", x + 16, y + 21);
+                ctx.fillStyle = "#ffe2aa";
+                ctx.fillText(tag, x + 29, y + 21);
+                ctx.restore();
             }
 
             // Visual Kept-vs-Discarded Track on Active Card when Mid-Clip Branching is Set
@@ -3020,11 +3334,11 @@ function setupClipBinPickerWidget(node) {
             const durationWidth = Math.min(40, ctx.measureText(durText).width);
             ctx.fillStyle = "#9eaab9";
             ctx.fillText(durText, durationRight, metaY, durationWidth);
-            if (versionRejoins.has(clip.clip_id)) {
+            const version = versionLabel(clip);
+            if (version && !sourceLabel) {
                 const versionX = x + 94;
                 ctx.textAlign = "left";
-                ctx.fillText(t(clip.bridge_rejoin_clip_id ? (clip.bridge_original_clip_id ? "versionRetake" : "versionTailConnect") : "versionOriginal"),
-                    versionX, metaY, durationRight - durationWidth - versionX - 10);
+                ctx.fillText(version, versionX, metaY, durationRight - durationWidth - versionX - 10);
             }
             ctx.restore(); // end clip
 
@@ -4499,8 +4813,140 @@ function setupClipBinPickerWidget(node) {
         try { return JSON.parse(bridgeWidget?.value || "null"); } catch { return null; }
     }
 
+    function maskSourceClip(selection) {
+        const id = String(selection || "").trim();
+        if (!["latest", "auto", "", "0", "default"].includes(id.toLowerCase())) {
+            return lastLoadedClips.find(c => c.clip_id === id);
+        }
+        // Search text is display-only. Match the backend's latest-by-rating rule.
+        const min = String(ratingFilterWidget?.value || "").split("⭐").length - 1;
+        return lastLoadedClips.find(c => (c.rating ?? 3) >= min) || lastLoadedClips[0];
+    }
+
+    function maskNeighbors(clip) {
+        const project = projectWidget?.value || "Default_Project";
+        const left = clip.link_type !== "scene_cut" && Number(clip.minimax_prefix_frames) > 0
+            ? lastLoadedClips.find(c => c.clip_id === clip.parent_clip_id) : null;
+        const points = computeClipCutPoints(clip);
+        const cut = Number(branchCutWidget?.value || 0);
+        const end = points.find(p => p.bodyFrames === cut) || points.at(-1);
+        const successors = lastLoadedClips.filter(c => (c.parent_clip_id === clip.clip_id ||
+            (clip.mask_original_clip_id && clip.bridge_rejoin_clip_id === c.clip_id &&
+             c.merge_parent_clip_ids?.includes(clip.clip_id))) &&
+            c.link_type !== "scene_cut" && (c.parent_end_steps
+                ? Number(c.parent_end_steps) === end?.endSteps : end?.isEnd !== false));
+        let saved;
+        try { saved = JSON.parse(lockWidget?.value || "null"); } catch { /* Old workflow */ }
+        const match = saved?.source === clip.clip_id && saved.project === project;
+        const right = match && successors.find(c => c.clip_id === (saved.right || saved.branch));
+        return {
+            project, left, successors, right: right || successors[0],
+            lockLeft: Boolean(left && (!match || saved.left === left.clip_id)),
+            lockRight: Boolean(match && right && saved.right),
+        };
+    }
+
+    function syncMaskControls(spec, host) {
+        if (spec.kind !== "mask_edit") {
+            locks.style.display = "none";
+            return;
+        }
+        const { originalClip, neighbors: n } = spec;
+        const tree = host === treeContainer;
+        if (locks.parentNode !== host) host.appendChild(locks);
+        locks.style.display = "grid";
+        locks.style.width = tree ? TREE_CARD_W + "px" : "100%";
+        locks.style.height = tree ? TREE_CARD_H + "px" : "100%";
+        locks.style.transform = "";
+        const save = (left, right) => {
+            if (!lockWidget) return;
+            if (selectionWidget) selectionWidget.value = originalClip.clip_id;
+            const value = JSON.stringify({
+                project: n.project, source: originalClip.clip_id,
+                left: left ? n.left.clip_id : "", right: right || "",
+                branch: right || n.right?.clip_id || "",
+            });
+            if (value === lockWidget.value) return;
+            lockWidget.value = value;
+            lockWidget.callback?.(value);
+            node.setDirtyCanvas?.(true, true);
+        };
+        const change = (left, right) => {
+            save(left, right);
+            refreshGhostPreview();
+        };
+        const rightId = n.lockRight ? n.right.clip_id : "";
+        if (lockWidget?.value || n.lockLeft) save(n.lockLeft, rightId);
+        for (const { side, group, button, glyph } of lockRows) {
+            const isLeft = side === "left";
+            const neighbor = isLeft ? n.left : n.right;
+            const active = isLeft ? n.lockLeft : n.lockRight;
+            const missing = t(isLeft ? "lockMissingLeft" : "lockMissingRight");
+            const label = neighbor ? clipName(neighbor) || neighbor.clip_id.slice(-8) : missing;
+            const title = t(isLeft ? "lockLeft" : "lockRight");
+            glyph.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="4" y="10" width="16" height="11" rx="3"/>
+                <path d="${active ? "M7 10V7a5 5 0 0 1 10 0v3" : "M13 10V6a4.5 4.5 0 0 1 9 0"}M12 15v2"/></svg>`;
+            group.dataset.side = side;
+            group.dataset.state = !neighbor ? "disabled" : active ? "locked" : "open";
+            button.disabled = !neighbor || !lockWidget;
+            button.setAttribute("aria-checked", String(active));
+            button.setAttribute("aria-label", title + " · " + label);
+            group.title = button.title = neighbor ? t(isLeft ? "lockPrevHelp" : "lockNextHelp") + " · " + label : missing;
+            button.onclick = () => {
+                if (button.disabled) return;
+                if (isLeft) change(!active, rightId);
+                else change(n.lockLeft, active ? "" : neighbor.clip_id);
+            };
+        }
+        const multiple = n.successors.length > 1;
+        neighborSelect.style.display = multiple ? "block" : "none";
+        if (!tree) host.dataset.branches = multiple ? "multiple" : "single";
+        neighborSelect.setAttribute("aria-label", t("lockBranch"));
+        neighborSelect.title = t("lockBranch");
+        neighborSelect.innerHTML = "";
+        for (const clip of n.successors) {
+            const option = document.createElement("option");
+            option.value = clip.clip_id;
+            option.textContent = "↪  " + (clipName(clip) || clip.clip_id.slice(-8));
+            option.title = clipSelectionLabel(clip);
+            neighborSelect.appendChild(option);
+        }
+        neighborSelect.value = n.right?.clip_id || "";
+        neighborSelect.onchange = () => change(n.lockLeft, neighborSelect.value);
+        if (tree) positionMaskControls();
+    }
+
     function computeNextGhostSpec(allClips, currentSelection) {
         const bridge = readBridgeSelection();
+        if (maskRoute) {
+            const originalClip = maskSourceClip(currentSelection);
+            if (maskWiring === "none" || bridge || !originalClip || String(modeWidget?.value).startsWith("Force Initial")) {
+                return {
+                    kind: "blocked", accent: "#ef4444", bg: "rgba(42, 16, 18, 0.88)",
+                    pillBg: "#7f1d1d", pillText: "#fecaca", icon: "⚠",
+                    badge: t("maskEditLabel"), title: t(maskWiring === "none" ? "maskWireHint" : bridge ? "maskEditConflict" : "maskEditSelect"),
+                    subtitle: "", hint: "",
+                };
+            }
+            const neighbors = maskNeighbors(originalClip);
+            const { lockLeft, lockRight } = neighbors;
+            const cut = Number(branchCutWidget?.value || 0);
+            return {
+                kind: "mask_edit", originalClip, neighbors,
+                parentClip: lockLeft ? neighbors.left : null,
+                rejoinClip: lockRight ? neighbors.right : null,
+                accent: "#60a5fa", bg: "rgba(18, 26, 45, 0.90)", pillBg: "#1d4ed8", pillText: "#dbeafe",
+                icon: "⟳", badge: t("maskEditLabel"),
+                title: t(maskOriginals.has(originalClip.clip_id) ? "repaintAgain" : "maskEditTitle",
+                    { clip: clipName(originalClip) || originalClip.clip_id.slice(-8) }),
+                subtitle: (cut > 0 ? (cut / (originalClip.fps || 24)).toFixed(1) + "s · " : "") +
+                    t(lockLeft ? (lockRight ? "lockBoth" : "lockPrev") : (lockRight ? "lockNext" : "lockNone")) +
+                    " · " + t(lockRight ? "lockRejoin" : "maskEditSub"),
+                hint: t("maskEditHint"),
+            };
+        }
         if (bridge?.project === (projectWidget?.value || "Default_Project") && bridge.left_clip_id === currentSelection) {
             if (bridge.mode === "tail_connect") {
                 const parentClip = lastLoadedClips.find(c => c.clip_id === bridge.left_clip_id);
@@ -4718,10 +5164,17 @@ function setupClipBinPickerWidget(node) {
             parentEntry = placed.find(p => p.item.id === spec.parentClip.clip_id) || null;
         }
         const originalEntry = spec.originalClip && placed.find(p => p.item.id === spec.originalClip.clip_id);
-        if (parentEntry) {
+        if (originalEntry || parentEntry) {
             col = originalEntry?.col ?? parentEntry.col + 1;
             const occupiedRows = new Set(placed.filter(p => p.col === col).map(p => p.row));
             row = originalEntry ? originalEntry.row + 1 : parentEntry.row;
+            if (spec.kind === "mask_edit" && originalEntry) {
+                for (const take of placed) {
+                    if (take.col === col && take.item.clip.mask_original_clip_id === originalEntry.item.id) {
+                        row = Math.max(row, take.row + 1);
+                    }
+                }
+            }
             while (occupiedRows.has(row)) {
                 row += 1;
             }
@@ -4745,6 +5198,23 @@ function setupClipBinPickerWidget(node) {
         const gx = TREE_PAD_X + col * (TREE_CARD_W + TREE_COL_GAP);
         const gy = TREE_PAD_Y + row * (TREE_CARD_H + TREE_ROW_GAP);
         const ghostNode = { x: gx, y: gy, col, row, spec };
+        const repaintMarkers = [];
+        const positions = new Map(placed.map(p => [p.item.id, p]));
+        function markRepaint(source, take, pending) {
+            if (!source || source.col !== take.col || source.row >= take.row) return;
+            repaintMarkers.push({
+                sourceId: source.item.id, takeId: take.item?.id, pending,
+                x: take.x + TREE_CARD_W / 2, top: source.y + TREE_CARD_H, bottom: take.y,
+                routed: take.row !== source.row + 1,
+            });
+        }
+        for (const take of placed) {
+            const sourceId = take.item.clip.mask_original_clip_id;
+            if (sourceId) markRepaint(positions.get(sourceId), take, false);
+        }
+        if (spec.kind === "mask_edit") {
+            markRepaint(originalEntry, ghostNode, true);
+        }
         const ghostEdge = parentEntry ? {
             from: parentEntry,
             toX: gx,
@@ -4762,12 +5232,27 @@ function setupClipBinPickerWidget(node) {
             kind: spec.kind,
             accent: spec.accent,
         } : null;
-        return { placed, edges, ghostSpec: spec, ghostNode, ghostEdge, ghostRejoinEdge };
+        return { placed, edges, ghostSpec: spec, ghostNode, ghostEdge, ghostRejoinEdge, repaintMarkers };
     }
 
     function applyDeckGhostContent(cardEl, spec) {
         if (!cardEl || !spec) return;
         cardEl.className = `minimax-clip-card ghost-next-card kind-${spec.kind}`;
+        if (spec.kind === "mask_edit") {
+            cardEl.innerHTML = `
+                <div class="minimax-mask-head"><b>${escapeHTML(spec.badge)}</b></div>
+                <strong>${escapeHTML(spec.title)}</strong>
+                <small>${escapeHTML(spec.subtitle)}</small>`;
+            const url = spec.originalClip.tail_frame_url || spec.originalClip.thumbnail_url;
+            if (url) {
+                const poster = document.createElement("img");
+                poster.src = url;
+                poster.alt = "";
+                cardEl.querySelector(".minimax-mask-head").appendChild(poster);
+            }
+            syncMaskControls(spec, cardEl);
+            return;
+        }
         cardEl.innerHTML = `
             <div class="minimax-ghost-thumb">
                 <div class="minimax-ghost-pill">${escapeHTML(spec.badge)}</div>
@@ -4825,6 +5310,8 @@ function setupClipBinPickerWidget(node) {
             treeScene.ghostNode = gState.ghostNode;
             treeScene.ghostEdge = gState.ghostEdge;
             treeScene.ghostRejoinEdge = gState.ghostRejoinEdge;
+            treeScene.repaintMarkers = gState.repaintMarkers;
+            syncMaskControls(gState.ghostSpec, treeContainer);
             requestCanvasDraw();
         }
         if (deckGhostCardEl && currentView === "deck") {
@@ -4876,7 +5363,7 @@ function setupClipBinPickerWidget(node) {
             const dropSec = Math.max(0.1, totalSec - pt.sec);
             branchCutCard.className = "minimax-branch-cut-card is-cut";
             branchCutResetBtn.style.display = "inline-flex";
-            branchCutStatus.textContent = t("branchCutAtMid", {
+            branchCutStatus.textContent = t(maskRoute ? "maskEditCut" : "branchCutAtMid", {
                 sec: pt.sec.toFixed(1),
                 drop: dropSec.toFixed(1),
             });
@@ -4909,7 +5396,7 @@ function setupClipBinPickerWidget(node) {
             const dropSec = Math.max(0.1, totalSec - pt.sec);
             branchCutCard.className = "minimax-branch-cut-card is-cut";
             branchCutResetBtn.style.display = "inline-flex";
-            branchCutStatus.textContent = t("branchCutAtMid", {
+            branchCutStatus.textContent = t(maskRoute ? "maskEditCut" : "branchCutAtMid", {
                 sec: pt.sec.toFixed(1),
                 drop: dropSec.toFixed(1),
             });
@@ -4929,7 +5416,7 @@ function setupClipBinPickerWidget(node) {
         syncDeckScrubPreview(null, null, 0);
         if (activeScrubClip) renderBranchCutCard(activeScrubClip);
         refreshGhostPreview();
-        showCanvasToast(t("toastBranchReset"));
+        showCanvasToast(t(maskRoute ? "maskEditReset" : "toastBranchReset"));
         requestCanvasDraw();
     };
 
@@ -4947,6 +5434,7 @@ function setupClipBinPickerWidget(node) {
     }
 
     function selectVersionRoute(clip, projectName) {
+        if (maskRoute) return false; // Edit the clicked take, not its export endpoint.
         const rejoins = versionRejoins.get(clip.clip_id);
         if (!rejoins?.length) return false;
 
@@ -5542,7 +6030,7 @@ function setupClipBinPickerWidget(node) {
 
         const selectBtn = document.createElement("button");
         selectBtn.className = "minimax-modal-select-btn";
-        selectBtn.innerHTML = escapeHTML(t("modalSelectBtn"));
+        selectBtn.innerHTML = escapeHTML(t(maskRoute ? "maskEditChoose" : "modalSelectBtn"));
         selectBtn.onclick = () => {
             selectSourceClip(clip.clip_id, 0);
             updateSelectionDisplay(clipSelectionLabel(clip));
@@ -5563,8 +6051,8 @@ function setupClipBinPickerWidget(node) {
             const syncModalBranchBtn = () => {
                 const pt = resolveModalCutPoint();
                 branchHereBtn.innerText = pt && !pt.isEnd
-                    ? t("modalBranchBtnAt", { sec: pt.sec.toFixed(1) })
-                    : t("modalBranchBtnDefault");
+                    ? t(maskRoute ? "maskEditCut" : "modalBranchBtnAt", { sec: pt.sec.toFixed(1) })
+                    : t(maskRoute ? "maskEditHere" : "modalBranchBtnDefault");
             };
             syncModalBranchBtn();
             video.addEventListener("timeupdate", syncModalBranchBtn);
@@ -5577,7 +6065,7 @@ function setupClipBinPickerWidget(node) {
                 updateSelectionDisplay(clipSelectionLabel(clip));
                 triggerSelectionPulse(clip.clip_id);
                 showCanvasToast(cutFrames > 0
-                    ? t("toastBranchCut", { sec: pt.sec.toFixed(1), tag: clipName(clip) || clip.clip_id.slice(-6) })
+                    ? t(maskRoute ? "maskEditCut" : "toastBranchCut", { sec: pt.sec.toFixed(1), tag: clipName(clip) || clip.clip_id.slice(-6) })
                     : t("toastSelected", { tag: clipName(clip) || clip.clip_id.slice(-6) }));
                 closeModal();
                 loadClips();
@@ -5663,6 +6151,7 @@ function setupClipBinPickerWidget(node) {
     let loadVersion = 0;
     async function loadClips() {
         if (disposed) return;
+        maskWiring = pickerMaskWiring(node);
         const version = ++loadVersion;
         const currentProject = projectWidget?.value || "Default_Project";
         let currentSelection = (selectionWidget?.value || "latest").trim();
@@ -5687,9 +6176,22 @@ function setupClipBinPickerWidget(node) {
                 updateProjectTriggerLabel();
             }
             const clips = data.clips || [];
+            const previousSource = maskRoute && maskSourceClip(currentSelection)?.clip_id;
             lastLoadedClips = clips;
             const byId = new Map(clips.map(c => [c.clip_id, c]));
             versionRejoins.clear();
+            maskOriginals.clear();
+            repaintLabels.clear();
+            for (const clip of clips) {
+                const sourceId = clip.mask_original_clip_id;
+                if (!sourceId) continue;
+                maskOriginals.add(sourceId);
+                repaintLabels.set(clip.clip_id, t("repaintSource", {
+                    clip: clipName(byId.get(sourceId)) || sourceId.slice(-8),
+                }));
+            }
+            if (previousSource && seenClipIds.size && clips.some(c => c.mask_original_clip_id === previousSource
+                && !seenClipIds.has(c.clip_id))) showCanvasToast(t("maskEditSaved"));
             if (exportReplacementWidget && selectionWidget) {
                 for (const shared of clips) {
                     const alternatives = shared.merge_parent_clip_ids?.filter(id => byId.has(id));
@@ -5782,7 +6284,9 @@ function setupClipBinPickerWidget(node) {
             bridgeChoice.style.display = "none";
             bridgePrepare.style.display = "none";
             bridgePrepare.onclick = null;
-            bridgeCard.style.display = (bridge && bridge.mode !== "tail_connect") ? "" : "none";
+            if (bridge && maskRoute) bridgeStatus.textContent = t("maskEditConflict");
+            bridgeCancel.innerText = t(bridge?.mode === "tail_connect" ? "tailConnectCancelBtn" : "bridgeCancel");
+            bridgeCard.style.display = (bridge && (maskRoute || bridge.mode !== "tail_connect")) ? "" : "none";
             syncTailConnectCard(clips, currentSelection, bridge);
 
             // Auto-resume Auto Continue right after generating a armed Scene-Cut clip
@@ -5815,8 +6319,11 @@ function setupClipBinPickerWidget(node) {
             else if (rfVal.includes("⭐⭐⭐")) minRating = 3;
 
             const bridgeIds = bridge ? new Set([bridge.left_clip_id, bridge.original_clip_id, bridge.rejoin_clip_id]) : null;
+            const editSource = maskRoute && maskSourceClip(currentSelection);
             const filteredClips = clips.filter(c => {
                 if (bridgeIds?.has(c.clip_id)) return true;
+                if (editSource && (c === editSource || c.clip_id === editSource.parent_clip_id
+                    || c.parent_clip_id === editSource.clip_id || c.clip_id === editSource.bridge_rejoin_clip_id)) return true;
                 if ((c.rating || 3) < minRating) return false;
                 if (!searchQuery) return true;
                 const hay = `${c.display_name || ""} ${c.shot_tag || ""} ${c.prompt || ""} ${c.clip_id || ""}`.toLowerCase();
@@ -5851,19 +6358,20 @@ function setupClipBinPickerWidget(node) {
         autoCard.innerHTML = `
             <div class="minimax-clip-thumb-wrap">
                 <div class="minimax-clip-thumb-placeholder">⚡</div>
-                ${isAutoActive ? `<div class="minimax-clip-active-badge">${escapeHTML(t("deckActiveBadge"))}</div>` : ""}
+                ${isAutoActive ? `<div class="minimax-clip-active-badge">${escapeHTML(t(maskRoute ? "maskEditActive" : "deckActiveBadge"))}</div>` : ""}
             </div>
             <div class="minimax-clip-body">
                 <div class="minimax-clip-shot-name">${escapeHTML(t("deckAutoTitle"))}</div>
                 <div class="minimax-clip-metrics">
-                    <span>${escapeHTML(t("deckAutoMetrics"))}</span>
+                    <span>${escapeHTML(t(maskRoute ? "maskEditLatest" : "deckAutoMetrics"))}</span>
                 </div>
-                <div class="minimax-clip-lineage">${escapeHTML(t("deckAutoLineage"))}</div>
+                <div class="minimax-clip-lineage">${escapeHTML(t(maskRoute ? "maskEditSub" : "deckAutoLineage"))}</div>
             </div>
         `;
         autoCard.onclick = () => {
-            selectSourceClip("latest", 0);
-            updateSelectionDisplay("latest");
+            const selected = maskRoute ? maskSourceClip("latest")?.clip_id || "latest" : "latest";
+            selectSourceClip(selected, 0);
+            updateSelectionDisplay(selected);
             loadClips();
         };
         deck.appendChild(autoCard);
@@ -5872,6 +6380,7 @@ function setupClipBinPickerWidget(node) {
         initialCard.className = "minimax-clip-card initial-card" + (currentSelection.toLowerCase() === "initial" ? " active" : "");
         initialCard.innerHTML = `<div class="minimax-clip-body"><div class="minimax-clip-shot-name">${escapeHTML(t("deckInitialTitle"))}</div><div class="minimax-clip-lineage">${escapeHTML(t("deckInitialLineage"))}</div></div>`;
         initialCard.onclick = () => {
+            if (modeWidget?.value === MASK_MODE) modeWidget.value = MODE_OPTIONS[0].value;
             selectSourceClip("initial", 0);
             updateSelectionDisplay("initial");
             loadClips();
@@ -5879,13 +6388,11 @@ function setupClipBinPickerWidget(node) {
         deck.appendChild(initialCard);
 
         const ghostCard = document.createElement("div");
-        applyDeckGhostContent(ghostCard, computeNextGhostSpec(filteredClips, currentSelection));
+        const spec = computeNextGhostSpec(filteredClips, currentSelection);
+        applyDeckGhostContent(ghostCard, spec);
         deckGhostCardEl = ghostCard;
-        deck.appendChild(ghostCard);
-        if (pendingFocusGhost) {
-            pendingFocusGhost = false;
-            ghostCard.scrollIntoView?.({ behavior: "smooth", block: "nearest", inline: "center" });
-        }
+        const afterId = spec.originalClip?.clip_id;
+        if (!afterId) deck.appendChild(ghostCard);
 
         if (filteredClips.length === 0) {
             const emptyMsg = document.createElement("div");
@@ -5990,7 +6497,7 @@ function setupClipBinPickerWidget(node) {
             if (isActive) {
                 const badge = document.createElement("div");
                 badge.className = "minimax-clip-active-badge";
-                badge.innerText = t("deckActiveBadge");
+                badge.innerText = t(maskRoute ? "maskEditActive" : "deckActiveBadge");
                 thumbWrap.appendChild(badge);
             }
 
@@ -6072,9 +6579,8 @@ function setupClipBinPickerWidget(node) {
             const shotName = document.createElement("span");
             shotName.className = "minimax-clip-shot-name";
             shotName.innerText = (clip.import_info ? "📥 " : "") + (clipName(clip) || t("shotFallback"));
-            if (versionRejoins.has(clip.clip_id)) {
-                shotName.innerText += ` · ${t(clip.bridge_rejoin_clip_id ? (clip.bridge_original_clip_id ? "versionRetake" : "versionTailConnect") : "versionOriginal")}`;
-            }
+            const version = versionLabel(clip);
+            if (version) shotName.innerText += ` · ${version}`;
             titleButton.title = `${shotName.innerText}\n${t("renameClip")}`;
             const pencil = document.createElement("span");
             pencil.className = "minimax-clip-title-pencil";
@@ -6114,7 +6620,7 @@ function setupClipBinPickerWidget(node) {
             metrics.appendChild(detailsBtn);
             body.appendChild(metrics);
 
-            if (bridgeSuccessors.has(clip.clip_id)) {
+            if (!maskRoute && bridgeSuccessors.has(clip.clip_id)) {
                 const bridgeBtn = document.createElement("button");
                 bridgeBtn.type = "button";
                 bridgeBtn.className = "minimax-modal-branch-btn minimax-clip-bridge-btn";
@@ -6127,6 +6633,13 @@ function setupClipBinPickerWidget(node) {
                 body.appendChild(bridgeBtn);
             }
 
+            if (repaintLabels.has(clip.clip_id)) {
+                const source = document.createElement("div");
+                source.className = "minimax-clip-lineage minimax-repaint-source";
+                source.textContent = "◆ " + repaintLabels.get(clip.clip_id);
+                source.title = source.textContent;
+                body.appendChild(source);
+            }
             // Lineage / Parent
             if (clip.parent_clip_id) {
                 const lineage = document.createElement("div");
@@ -6165,7 +6678,12 @@ function setupClipBinPickerWidget(node) {
             };
 
             deck.appendChild(card);
+            if (clip.clip_id === afterId) deck.appendChild(ghostCard);
         });
+        if (pendingFocusGhost) {
+            pendingFocusGhost = false;
+            ghostCard.scrollIntoView?.({ behavior: "smooth", block: "nearest", inline: "center" });
+        }
 
         // Apply active mid-clip cut overlay & scrub preview immediately after Deck cards mount
         if (activeScrubClip && activeCutPoints.length >= 2) {
@@ -6181,12 +6699,15 @@ function setupClipBinPickerWidget(node) {
     }
 
     function renderTree(filteredClips, currentSelection, currentProject, bridge) {
+        const previousEdit = treeScene?.ghostSpec?.kind === "mask_edit"
+            ? treeScene.ghostSpec.originalClip.clip_id : null;
         const keepCamera = keepRouteInView;
         keepRouteInView = false;
         stopCanvasHoverVideo();
 
         if (!filteredClips || filteredClips.length === 0) {
             const gEmpty = buildGhostCanvasState([], [], 0, [], currentSelection);
+            syncMaskControls(gEmpty.ghostSpec, treeContainer);
             treeScene = {
                 placed: [], edges: [], projectName: currentProject, currentSelection,
                 latestActiveId: null, customStartId: "", hasValidCustomStart: false,
@@ -6299,8 +6820,35 @@ function setupClipBinPickerWidget(node) {
             if (cmp !== 0) return cmp;
             return String(a.id || "").localeCompare(String(b.id || ""));
         }
-        roots.sort((a, b) => (rootSortDesc ? compareChronologicalAsc(b, a) : compareChronologicalAsc(a, b)));
-        clipMap.forEach(item => item.children.sort(compareChronologicalAsc));
+        // Keep repaints beside their source without creating playback edges.
+        const sources = new Map();
+        function sortTakes(items, descending = false) {
+            if (items.length < 2) return;
+            for (const item of items) {
+                const chain = [item];
+                const seen = new Set(chain);
+                for (let take = item; take.clip.mask_original_clip_id;) {
+                    const source = clipMap.get(take.clip.mask_original_clip_id);
+                    if (!source || source.parent !== item.parent || seen.has(source)) break;
+                    chain.push(source);
+                    seen.add(source);
+                    take = source;
+                }
+                sources.set(item, chain.reverse());
+            }
+            items.sort((a, b) => {
+                const left = sources.get(a), right = sources.get(b);
+                for (let i = 0; i < Math.min(left.length, right.length); i++) {
+                    if (left[i] === right[i]) continue;
+                    // Newest retake first, but a source always precedes its own edits.
+                    return (i || descending) ? compareChronologicalAsc(right[i], left[i])
+                        : compareChronologicalAsc(left[i], right[i]);
+                }
+                return left.length - right.length;
+            });
+        }
+        sortTakes(roots, rootSortDesc);
+        clipMap.forEach(item => sortTakes(item.children));
 
         // The shared node is laid out under its original parent, even when the alternate route is selected.
         const layoutPathIds = new Set([...pathIds, ...originalPath.map(c => c.clip_id)]);
@@ -6308,6 +6856,11 @@ function setupClipBinPickerWidget(node) {
             for (const id of shared.merge_parent_clip_ids || []) layoutPathIds.add(id);
         }
         const bridgePathIds = new Set(traceClipPath(routeById, bridge?.rejoin_clip_id).map(c => c.clip_id));
+        const pendingEdit = maskRoute ? computeNextGhostSpec(filteredClips, currentSelection).originalClip : null;
+        if (pendingEdit) {
+            for (const clip of traceClipPath(routeById, pendingEdit.clip_id)) bridgePathIds.add(clip.clip_id);
+            for (const clip of maskNeighbors(pendingEdit).successors) bridgePathIds.add(clip.clip_id);
+        }
         for (const id of bridgePathIds) layoutPathIds.add(id);
         const visibleRoots = focusPathOnly && pathIds.size > 0
             ? roots.filter(r => layoutPathIds.has(r.id))
@@ -6324,6 +6877,17 @@ function setupClipBinPickerWidget(node) {
             return item.children;
         }
 
+        // Reserve the next edit slot after saved versions, never between a
+        // newly completed take and the shot it came from.
+        const editItem = pendingEdit && clipMap.get(pendingEdit.clip_id);
+        let reserveAfter = editItem;
+        if (editItem) {
+            const siblings = editItem.parent ? getVisibleChildren(editItem.parent) : visibleRoots;
+            for (const sibling of siblings) {
+                if (sources.get(sibling)?.includes(editItem)) reserveAfter = sibling;
+            }
+        }
+
         function layoutSubtree(item, col, startRow) {
             const x = TREE_PAD_X + col * (TREE_CARD_W + TREE_COL_GAP);
             const y = TREE_PAD_Y + startRow * (TREE_CARD_H + TREE_ROW_GAP);
@@ -6331,7 +6895,8 @@ function setupClipBinPickerWidget(node) {
             placed.push(entry);
 
             const children = getVisibleChildren(item);
-            if (children.length === 0) return startRow + 1;
+            const reserve = item === reserveAfter ? 1 : 0;
+            if (children.length === 0) return startRow + 1 + reserve;
 
             let cursorRow = startRow;
             children.forEach(ch => {
@@ -6357,7 +6922,7 @@ function setupClipBinPickerWidget(node) {
                     cutSec,
                 });
             });
-            return cursorRow;
+            return cursorRow + reserve;
         }
 
         let totalRows = 0;
@@ -6409,8 +6974,11 @@ function setupClipBinPickerWidget(node) {
             ghostNode: gPopulated.ghostNode,
             ghostEdge: gPopulated.ghostEdge,
             ghostRejoinEdge: gPopulated.ghostRejoinEdge,
+            repaintMarkers: gPopulated.repaintMarkers,
+            activeRepaintSource: curr?.clip.mask_original_clip_id,
             _ghostLayoutMeta: { placed, edges, totalRows, clips: filteredClips, selection: currentSelection },
         };
+        syncMaskControls(gPopulated.ghostSpec, treeContainer);
         node._minimaxTreeScene = treeScene;
         node._minimaxHitTestTree = hitTestCanvas;
         node._minimaxGetCanvasSnapRange = getCameraSnapRange;
@@ -6418,6 +6986,24 @@ function setupClipBinPickerWidget(node) {
 
         if (activeNameEditor) {
             requestCanvasDraw();
+            return;
+        }
+        // Keep the original and pending take in view together when the source changes.
+        const original = pendingEdit && placedById.get(pendingEdit.clip_id);
+        if (original && (pendingFocusGhost || previousEdit !== original.item.id || lastCamProject !== currentProject)) {
+            pendingFocusGhost = false;
+            hasInitializedCam = true;
+            lastCamProject = currentProject;
+            const { w, h } = getCanvasCssSize();
+            const { top, bottom } = getCanvasSafeInsets();
+            const pairHeight = Math.min(treeScene.ghostNode.y - original.y + TREE_CARD_H,
+                                        2 * TREE_CARD_H + TREE_ROW_GAP);
+            const zoom = Math.max(0.35, Math.min(treeZoom, (h - top - bottom) / pairHeight));
+            const bounds = getCameraSnapRange(zoom);
+            const x = w / 2 - (original.x + TREE_CARD_W / 2) * zoom;
+            const y = (h + top - bottom) / 2 - (original.y + pairHeight / 2) * zoom;
+            animateCameraTo(Math.max(bounds.minX, Math.min(bounds.maxX, x)),
+                Math.max(bounds.minY, Math.min(bounds.maxY, y)), zoom, 210);
             return;
         }
         if (pendingFocusGhost) {
@@ -6510,6 +7096,10 @@ function setupClipBinPickerWidget(node) {
     }
 
     node._minimaxReloadClips = loadClips;
+    node._minimaxSyncMaskRoute = () => {
+        if (!disposed && maskWiring !== pickerMaskWiring(node)) loadClips();
+    };
+    api.addEventListener("graphChanged", node._minimaxSyncMaskRoute);
     // Initial load
     setTimeout(loadClips, 200);
 
@@ -6530,6 +7120,7 @@ function setupClipBinPickerWidget(node) {
     const previousRemoved = node.onRemoved;
     node.onRemoved = function () {
         disposed = true;
+        api.removeEventListener("graphChanged", node._minimaxSyncMaskRoute);
         closeClipNameEditor();
         stopCameraPhysics();
         stopTailEdgePan();

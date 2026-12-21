@@ -7,13 +7,13 @@
 Generate the first shot, then extend the video and audio one clip at a time. Branch mid-clip to try a different take while keeping the original. Select a route in the storyboard tree and export it in one continuous decode pass.
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.5.2-blue.svg)]()
+[![Version](https://img.shields.io/badge/version-2.6.0-blue.svg)]()
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-green.svg)]()
 [![Model](https://img.shields.io/badge/model-MiniMax--H3-orange.svg)]()
 
 [简体中文](README.md) · **[English Node Guide](docs/USER_GUIDE_EN.md)** · [中文节点指南](docs/USER_GUIDE_CN.md)
 
-[Demo](#-demo-video) · [Core Features](#-core-features) · [Loops & Bridges](#tail-context) · [Import Video](#import-video) · [Two-Sided Retake](#two-sided-retake) · [Core Nodes](#-core-nodes) · [Installation](#-installation) · [Changelog](#-changelog)
+[Demo](#-demo-video) · [Core Features](#-core-features) · [Mask Edit](#mask-edit) · [Loops & Bridges](#tail-context) · [Import Video](#import-video) · [Two-Sided Retake](#two-sided-retake) · [Core Nodes](#-core-nodes) · [Installation](#-installation) · [Changelog](#-changelog)
 
 ![PrefixStream overview showing first-shot generation, continuation settings, successive clips, a mid-clip branch and export of the selected route](assets/readme/overview-en.gif)
 
@@ -136,6 +136,59 @@ In clip-by-clip video continuation, **much of the visible seam degradation (soft
 
 ## 🧩 Core Nodes
 
+<a id="mask-edit"></a>
+
+### Mask Edit (experimental)
+
+**Already have a continuation workflow and a mask generator? Add just two cables.**
+
+1. Clip Bin Tree Picker **Video Frames** (`video_frames`) → your mask workflow’s **`images`** input.
+2. Your mask workflow’s **`MASK`** output → Continuation Applier **Edit mask** (`mask`).
+
+Keep your existing latent, sampler, decoder and saver connections. Select a shot, click **Mask Edit**, describe the change and run. Switch back to **Auto Continue** without disconnecting the mask.
+
+![Two new connections, then a sail repaint and a switch back to Auto Continue](assets/readme/mask-edit-en.gif)
+
+[View the two cables](assets/readme/mask-wiring-en.png) · [Download SAM 3.1 Mask Edit workflow](examples/MiniMaxH3_Mask_Edit_SAM31.json) · The GIF uses the storyboard interface with simulated tracking, repainting and archiving.
+
+<details>
+<summary>Starting from scratch? Show the SAM 3.1 and H3 wiring</summary>
+
+#### 1. Connect both outputs of the Clip Bin Tree Picker
+
+Select the shot you want to change. Send `video_frames` to **Run SAM3 Video Track → images** for tracking. Send `latent` to **Continuation Applier → context_latent** to provide the original picture and audio.
+
+Connect the video VAE to the picker if the archived video is missing or does not match. A 124-frame clip with a 39-frame prefix sends 85 visible frames to SAM. The Applier aligns the resulting masks automatically.
+
+#### 2. Convert the tracks into a mask
+
+1. Load SAM 3.1 with **Load Checkpoint**. Connect its `MODEL` to the tracker's `model`, and its `CLIP` to **CLIP Text Encode → clip**. Enter `red sail` and connect the encoded output to the tracker's `conditioning`.
+2. Connect **Run SAM3 Video Track → track_data** to **SAM3 Track to Mask → track_data**. To check object IDs, also send the tracks and picker frames to **SAM3 Track Preview**. Set `object_indices` to the desired ID. Leaving it blank combines all objects.
+3. Connect **SAM3 Track to Mask → masks** to **Continuation Applier → mask**. White repaints and black protects by default. Any external generator that outputs a standard `MASK` can connect here directly.
+
+#### 3. Sample, preview and save
+
+Use the H3 model for the Applier and set **Native Masked AV**. Describe the desired result in the H3 prompt, for example, “A blue mainsail with a white four-pointed star in the center.” Keep the existing noise, sampler and schedule connections.
+
+| From | To |
+|---|---|
+| MiniMaxH3ReferenceToVideo → `positive`, empty `LATENT` | Continuation Applier → `conditioning`, `target_latent` |
+| Continuation Applier → `model`, `conditioning` | Basic Guider → `model`, `conditioning` |
+| Basic Guider → `GUIDER` | SamplerCustomAdvanced → `guider` |
+| Continuation Applier → `masked_latent` | SamplerCustomAdvanced → `latent_image` |
+| SamplerCustomAdvanced → **`output`** | Context AV VAE Decode → `curr_latent` |
+| SamplerCustomAdvanced → **same `output`** | Clip Bin Saver → `latent` |
+| Clip Bin Tree Picker → `clip_context` | Clip Bin Saver → `clip_context` |
+| Context AV VAE Decode → `images` | Clip Bin Saver → `images` for thumbnails |
+
+Connect both VAEs to the decoder and send its `images` and `audio` to your video output node. Both the PrefixStream decoder and saver restore the full frame. A generic VAE decoder may show only the sampled crop.
+
+The two edges of the pending card let you lock adjacent shots independently. A grey lock means there is no compatible neighbor.
+
+</details>
+
+### Continuation and storage
+
 In this example, Shot 10 continues Shot 9. The **preview** shows the 85 new frames. The **Saver** keeps all 124 frames, including the 39 shared with Shot 9.
 
 ![Inputs and outputs of the six core nodes, from selecting a clip and setting the overlap to preview, storage and export](assets/readme/core-nodes-en.svg)
@@ -181,6 +234,7 @@ Media library data (projects, latents, keyframes, videos and timeline state) def
 | Workflow | Description |
 | :--- | :--- |
 | [`MiniMaxH3_PrefixStream_v1.0.json`](examples/MiniMaxH3_PrefixStream_v1.0.json) | **Full Continuation + One-Click Export (Recommended)** |
+| [`MiniMaxH3_Mask_Edit_SAM31.json`](examples/MiniMaxH3_Mask_Edit_SAM31.json) | **Mask Edit (SAM 3.1 Tracking + H3 Local Repaint + Auto Switch Back)** |
 | [`MiniMaxH3_LatentChain_ContinuousDecode.json`](examples/MiniMaxH3_LatentChain_ContinuousDecode.json) | Lightweight Continuous Export Only (No DiT) |
 | [English Node Guide](docs/USER_GUIDE_EN.md) · [中文节点指南](docs/USER_GUIDE_CN.md) | Visual guide to continuation, retakes, export and wiring |
 
@@ -201,8 +255,9 @@ Restart ComfyUI to load the nodes.
 <summary><b>Local verification tests</b></summary>
 
 ```bash
-python -m unittest tests/test_anchor_sink.py tests/test_h3_grid.py tests/test_latent_stitcher.py tests/test_nodes_and_pipeline.py tests/test_clip_bin.py tests/test_clip_bin_api.py tests/test_clip_bin_storage.py tests/test_clip_bin_import.py tests/test_regressions.py -v
+python -m unittest tests/test_anchor_sink.py tests/test_h3_grid.py tests/test_latent_stitcher.py tests/test_nodes_and_pipeline.py tests/test_clip_bin.py tests/test_clip_bin_api.py tests/test_clip_bin_storage.py tests/test_clip_bin_import.py tests/test_region_edit.py tests/test_clip_frames.py tests/test_mask_switch.py tests/test_regressions.py -v
 node tests/test_clip_bin_frontend.cjs
+node tests/test_continuation_ui.mjs
 ```
 
 </details>
@@ -210,6 +265,13 @@ node tests/test_clip_bin_frontend.cjs
 ---
 
 ## 📋 Changelog
+
+### v2.6.0 · Mask Edit (Experimental) & SAM 3.1 Example Workflow
+
+- Added [Mask Edit (experimental)](#mask-edit): switch the Storyboard Tree Picker to **Mask Edit** and add just two cables (`video_frames → images`, `MASK → mask`) to repaint masked regions of an existing clip while preserving original framing and audio. Switching back to **Auto Continue** automatically skips the private mask branch without disconnecting wires.
+- Supports automatic local cropping, spatial/temporal mask expansion, inward latent-space feathering, mask inversion (with missing-frame protection), and automatic full-frame restoration in both `Context AV VAE Decode` and `Clip Bin Saver`.
+- Pending mask-edit cards support independent **left / right neighbor locking** so edited versions save alongside the original and rejoin downstream clips cleanly.
+- Added a ready-to-use SAM 3.1 mask-edit example workflow: [`examples/MiniMaxH3_Mask_Edit_SAM31.json`](examples/MiniMaxH3_Mask_Edit_SAM31.json).
 
 ### v2.5.2 · Auto center-crop import, reduced cycle flicker, and cleaner bridge seams
 

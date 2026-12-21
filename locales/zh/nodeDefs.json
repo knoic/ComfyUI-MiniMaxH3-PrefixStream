@@ -43,6 +43,12 @@
         "name": "DiT 隐层质感护盾",
         "tooltip": "DiT 中后层（blocks 26-47）前缀高频微斑阻尼（零额外 SDPA，默认 0.55）：柔化历史前缀斑纹，不引入跨构图色偏。"
       },
+      "mask_crop": { "name": "裁剪模式", "tooltip": "自动模式在裁剪框达到全画面 80% 时保留全画幅。" },
+      "mask_margin": { "name": "裁剪框比例", "tooltip": "保留更多上下文，不改变分辨率。" },
+      "mask_expand": { "name": "遮罩扩张", "tooltip": "在原片分辨率下扩张的像素数。" },
+      "mask_temporal_expand": { "name": "时间扩张", "tooltip": "向前后扩张的帧数。" },
+      "mask_feather": { "name": "回贴羽化", "tooltip": "在遮罩内侧柔化回贴边缘。" },
+      "mask_invert": { "name": "反选遮罩", "tooltip": "重绘黑色区域。目标丢失时保护对应时间组。" },
       "ref_lighting_balance": {
         "name": "接缝护盾光影层倾斜",
         "tooltip": "一镜到底防劣化（默认 x1.6，1.0=关闭）：在 H3 光影/肤质层（blocks 31-47）自动保护接缝首步防跳切，其余新生成视频帧 Query 将注意力迁回高清 ref_img（及 Deep Sink 锚点），不稀释文本与音频。"
@@ -76,9 +82,10 @@
         "tooltip": "上一段完整的 H3 音视频 Latent；首段全新生成时留空。"
       },
       "target_latent": {
-        "name": "目标空 Latent",
-        "tooltip": "连接参考图生成视频节点输出的目标 Latent。"
+        "name": "目标 Latent",
+        "tooltip": "接空目标以续写或重绘树谱选中的镜头，也可直接传入完整原片 AV Latent。"
       },
+      "mask": { "name": "重绘遮罩", "tooltip": "连接 SAM 等节点的 MASK，在树谱选择遮罩重绘。" },
       "identity_latent": {
         "name": "人物参考 Latent",
         "tooltip": "可选：固定人物外观参考图的 VAE Latent（仅作为辅助外观锚点）。"
@@ -177,7 +184,7 @@
       "video_vae": { "name": "视频 VAE", "tooltip": "导入视频时连接具备编码能力的 H3 视频 VAE。" },
       "audio_vae": { "name": "音频 VAE", "tooltip": "导入视频时连接 H3 音频 VAE，无声视频也需要。" },
       "project_name": { "name": "项目名称", "tooltip": "要浏览与加载镜头的媒体库项目文件夹名称。" },
-      "mode": { "name": "续写模式", "tooltip": "自动模式按库状态决定首段或接力；强制新建忽略历史；严格接力要求必须选中已有镜头。" },
+      "mode": { "name": "生成模式", "tooltip": "选择遮罩重绘修改当前镜头，切回自动续写时跳过遮罩专用分支。" },
       "filter_rating": { "name": "星级筛选", "tooltip": "仅展示不低于选定星级的候选镜头。" },
       "clip_selection": { "name": "选中镜头", "tooltip": "填写镜头 ID、镜头标签，或使用 latest（最新）/ initial（全新首段）。" },
       "custom_clip_path": { "name": "外部路径", "tooltip": "可选：指定磁盘任意目录加载外部 Clip Bin 镜头。" },
@@ -186,7 +193,8 @@
       "view_mode": { "name": "视图模式", "tooltip": "在关系树拓扑图与卡片流之间切换。" },
       "scene_cut_after_id": { "name": "切镜衔接镜头 ID", "tooltip": "可选：切镜新场景时记录紧接在哪段镜头之后，实现零潜空间继承、多场景有序全片导出。" },
       "export_replacement": { "name": "导出路线", "tooltip": "选择双端重生成版本和汇合片段。" },
-      "bridge_selection": { "name": "双端重生成", "tooltip": "由媒体库片段详情设置。" }
+      "bridge_selection": { "name": "双端重生成", "tooltip": "由媒体库片段详情设置。" },
+      "mask_locks": { "name": "重绘锁定", "tooltip": "通过卡片上的锁前和锁后按钮设置。" }
     },
     "outputs": {
       "0": { "name": "Latent", "tooltip": "选中镜头（或经分叉截断后）的完整 AV Latent。" },
@@ -195,7 +203,8 @@
       "3": { "name": "提示词", "tooltip": "选中镜头存档的正向提示词。" },
       "4": { "name": "镜头 ID", "tooltip": "当前选中的镜头 ID（或全新生成标记）。" },
       "5": { "name": "故事线", "tooltip": "传入无缝导出节点的血缘故事线路径。" },
-      "6": { "name": "上下文总线", "tooltip": "传入归档器与上下文解码器的共享总线数据。" }
+      "6": { "name": "上下文总线", "tooltip": "传入归档器与上下文解码器的共享总线数据。" },
+      "7": { "name": "视频帧", "tooltip": "连接 SAM 3.1 的 images，跳过前缀并应用分支截断。" }
     }
   },
   "MiniMaxClipBinPicker": {
@@ -212,7 +221,8 @@
       "view_mode": { "name": "视图模式", "tooltip": "在卡片流与关系树之间切换。" },
       "scene_cut_after_id": { "name": "切镜衔接镜头 ID", "tooltip": "可选：切镜新场景时记录紧接在哪段镜头之后，实现零潜空间继承、多场景有序全片导出。" },
       "export_replacement": { "name": "导出路线", "tooltip": "选择双端重生成版本和汇合片段。" },
-      "bridge_selection": { "name": "双端重生成", "tooltip": "由媒体库片段详情设置。" }
+      "bridge_selection": { "name": "双端重生成", "tooltip": "由媒体库片段详情设置。" },
+      "mask_locks": { "name": "重绘锁定", "tooltip": "通过卡片上的锁前和锁后按钮设置。" }
     },
     "outputs": {
       "0": { "name": "Latent", "tooltip": "选中镜头（或经分叉截断后）的完整 AV Latent。" },
@@ -238,7 +248,8 @@
       "view_mode": { "name": "视图模式", "tooltip": "在卡片流与关系树之间切换。" },
       "scene_cut_after_id": { "name": "切镜衔接镜头 ID", "tooltip": "可选：切镜新场景时记录紧接在哪段镜头之后，实现零潜空间继承、多场景有序全片导出。" },
       "export_replacement": { "name": "导出路线", "tooltip": "选择双端重生成版本和汇合片段。" },
-      "bridge_selection": { "name": "双端重生成", "tooltip": "由媒体库片段详情设置。" }
+      "bridge_selection": { "name": "双端重生成", "tooltip": "由媒体库片段详情设置。" },
+      "mask_locks": { "name": "重绘锁定", "tooltip": "通过卡片上的锁前和锁后按钮设置。" }
     },
     "outputs": {
       "0": { "name": "Latent", "tooltip": "选中镜头（或经分叉截断后）的完整 AV Latent。" },

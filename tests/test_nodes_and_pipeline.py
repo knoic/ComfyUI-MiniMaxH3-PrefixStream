@@ -56,7 +56,7 @@ class TestNodesAndPipeline(unittest.TestCase):
 
     def test_applier_exposes_only_continuation_inputs(self):
         optional = nodes.MiniMaxPrefixCacheApplierNode.INPUT_TYPES()["optional"]
-        self.assertEqual(set(optional), {"cache_config", "context_latent", "target_latent", "identity_latent", "continuation_model"})
+        self.assertEqual(set(optional), {"cache_config", "context_latent", "target_latent", "identity_latent", "continuation_model", "mask"})
         parameters = inspect.signature(nodes.MiniMaxPrefixCacheApplierNode.apply_cache).parameters
         self.assertFalse(any(p.kind == inspect.Parameter.VAR_KEYWORD for p in parameters.values()))
         self.assertTrue({"anchor_latent", "context_video_latent", "anchor_video_latent", "context_audio", "session"}.isdisjoint(parameters))
@@ -192,11 +192,13 @@ class TestNodesAndPipeline(unittest.TestCase):
 
         # Appending widgets preserves existing workflow widget indices.
         original = list(picker_types["optional"])
-        self.assertEqual(original[-3:], ["view_mode", "export_replacement", "bridge_selection"])
+        self.assertEqual(original[-4:], ["view_mode", "export_replacement", "bridge_selection", "mask_locks"])
         self.assertEqual(list(tree_types["optional"]), original + ["video_vae", "audio_vae"])
         for port in ("video_vae", "audio_vae"):
             self.assertEqual(tree_types["optional"][port][0], "VAE")
 
+        self.assertIn("Mask Edit (遮罩重绘)", tree_types["required"]["mode"][0])
+        self.assertEqual(tree_node.RETURN_NAMES[7], "video_frames")
         # Check default view_mode settings
         self.assertEqual(picker_types["optional"]["view_mode"][1]["default"], "Deck (卡片流)")
         self.assertEqual(tree_types["optional"]["view_mode"][1]["default"], "Tree (关系树)")

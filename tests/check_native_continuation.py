@@ -31,7 +31,9 @@ def check_scaled_audio_sampling():
     torch.manual_seed(42)
     video = torch.randn(1, 24, 52, 2, 2)
     audio = torch.randn(1, 32, 2, 292)
-    cfg, = nodes.MiniMaxPrefixCacheConfigNode().create_config(continuation_frames="22")
+    # This check needs all 37 ticks frozen. Auto feathers the final four.
+    cfg, = nodes.MiniMaxPrefixCacheConfigNode().create_config(
+        continuation_frames="22", audio_continuation_mode="Masked Prefix")
     _, _, _, masked = nodes.MiniMaxPrefixCacheApplierNode().apply_cache(
         object(), [], cache_config=cfg, context_latent=nodes.pack_av_latent(video, audio),
         target_latent=nodes.pack_av_latent(torch.zeros_like(video), torch.zeros_like(audio)))
@@ -155,5 +157,34 @@ def main():
     check_scaled_audio_sampling()
 
 
+def check_mask_edit_sampler():
+    """Exercise the installed sampler's metadata path without loading weights."""
+    from unittest.mock import patch
+    from comfy_extras.nodes_custom_sampler import SamplerCustomAdvanced
+    video = torch.randn(1, 24, 7, 40, 64)
+    audio = torch.randn(1, 32, 2, 37)
+    mask = torch.zeros(22, 40, 64)
+    mask[5, 2, 2] = 1
+    _, _, _, edit = nodes.MiniMaxPrefixCacheApplierNode().apply_cache(
+        object(), [], target_latent=nodes.pack_av_latent(video, audio), mask=mask)
+    noise = SimpleNamespace(seed=0, generate_noise=lambda latent: None)
+
+    def sample(noise, samples, sampler, sigmas, denoise_mask, **kwargs):
+        vm, am = denoise_mask.unbind()
+        v, a = samples.unbind()
+        assert v.shape[-1] < video.shape[-1] and vm.any() and not am.any()
+        return nodes._pack_nested_streams(torch.full_like(v, 10), torch.zeros_like(a))
+
+    guider = SimpleNamespace(model_patcher=object(), sample=sample)
+    with patch("latent_preview.prepare_callback", return_value=None):
+        result = SamplerCustomAdvanced.execute(noise, guider, None, torch.tensor([1., 0.]), edit)
+    for output in result.result:
+        restored, sound = nodes._unpack_latent(nodes._restore_edit(output))
+        assert torch.equal(sound, audio) and restored.shape == video.shape
+        assert torch.equal(restored[..., -1], video[..., -1]) and not torch.equal(restored, video)
+    print("PASS: SamplerCustomAdvanced mask edit, full geometry and original audio")
+
+
 if __name__ == "__main__":
+    check_mask_edit_sampler()
     main()

@@ -1,0 +1,2848 @@
+{
+  "id": "226b827a-fc0f-45f2-8fc3-49bc4bc08851",
+  "revision": 0,
+  "last_node_id": 31,
+  "last_link_id": 44,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "Note",
+      "pos": [
+        24,
+        96
+      ],
+      "size": [
+        1132,
+        140
+      ],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "title": "从这里开始  ·  Mask Edit",
+      "properties": {},
+      "widgets_values": [
+        "① 在下方树谱中切换已有项目并选中镜头，或点击“导入视频”导入自己的短片并选中。\n② 在右侧两处修改文字：SAM 写原片中已有的物体，H3 写想要的效果。\n③ 保持“遮罩重绘”模式，点击运行。原片保留，新版会出现在树谱中。切回“自动续写”无需断线。"
+      ],
+      "color": "#1A3A59",
+      "bgcolor": "#18283D"
+    },
+    {
+      "id": 2,
+      "type": "MiniMaxClipBinTreePicker",
+      "pos": [
+        24,
+        306
+      ],
+      "size": [
+        1132,
+        776
+      ],
+      "flags": {},
+      "order": 15,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "video_vae",
+          "type": "VAE",
+          "link": 1,
+          "shape": 7
+        },
+        {
+          "name": "audio_vae",
+          "type": "VAE",
+          "link": 5,
+          "shape": 7
+        },
+        {
+          "name": "project_name",
+          "type": "STRING",
+          "link": null,
+          "widget": {
+            "name": "project_name"
+          }
+        },
+        {
+          "name": "mode",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "mode"
+          }
+        },
+        {
+          "name": "filter_rating",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "filter_rating"
+          }
+        },
+        {
+          "name": "clip_selection",
+          "type": "STRING",
+          "link": null,
+          "widget": {
+            "name": "clip_selection"
+          }
+        },
+        {
+          "name": "custom_clip_path",
+          "type": "STRING",
+          "link": null,
+          "shape": 7,
+          "widget": {
+            "name": "custom_clip_path"
+          }
+        },
+        {
+          "name": "export_start_clip_id",
+          "type": "STRING",
+          "link": null,
+          "shape": 7,
+          "widget": {
+            "name": "export_start_clip_id"
+          }
+        },
+        {
+          "name": "branch_cut_frames",
+          "type": "INT",
+          "link": null,
+          "shape": 7,
+          "widget": {
+            "name": "branch_cut_frames"
+          }
+        },
+        {
+          "name": "scene_cut_after_id",
+          "type": "STRING",
+          "link": null,
+          "shape": 7,
+          "widget": {
+            "name": "scene_cut_after_id"
+          }
+        },
+        {
+          "name": "view_mode",
+          "type": "COMBO",
+          "link": null,
+          "shape": 7,
+          "widget": {
+            "name": "view_mode"
+          }
+        },
+        {
+          "name": "export_replacement",
+          "type": "STRING",
+          "link": null,
+          "shape": 7,
+          "widget": {
+            "name": "export_replacement"
+          }
+        },
+        {
+          "name": "bridge_selection",
+          "type": "STRING",
+          "link": null,
+          "shape": 7,
+          "widget": {
+            "name": "bridge_selection"
+          }
+        },
+        {
+          "name": "mask_locks",
+          "type": "STRING",
+          "link": null,
+          "shape": 7,
+          "widget": {
+            "name": "mask_locks"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "latent",
+          "type": "LATENT",
+          "links": [
+            23
+          ],
+          "slot_index": 0
+        },
+        {
+          "name": "tail_frame",
+          "type": "IMAGE",
+          "links": null,
+          "slot_index": 1
+        },
+        {
+          "name": "first_frame",
+          "type": "IMAGE",
+          "links": null,
+          "slot_index": 2
+        },
+        {
+          "name": "prompt",
+          "type": "STRING",
+          "links": null,
+          "slot_index": 3
+        },
+        {
+          "name": "clip_id",
+          "type": "STRING",
+          "links": null,
+          "slot_index": 4
+        },
+        {
+          "name": "lineage",
+          "type": "STRING",
+          "links": [
+            41
+          ],
+          "slot_index": 5
+        },
+        {
+          "name": "clip_context",
+          "type": "MINIMAX_CLIP_CONTEXT",
+          "links": [
+            34,
+            35
+          ],
+          "slot_index": 6
+        },
+        {
+          "name": "video_frames",
+          "type": "IMAGE",
+          "links": [
+            9,
+            44
+          ],
+          "slot_index": 7,
+          "label": "① 视频帧 · IMAGE"
+        }
+      ],
+      "title": "01   媒体库故事板树谱  ·  选中原片",
+      "properties": {
+        "Node name for S&R": "MiniMaxClipBinTreePicker",
+        "aux_id": "knoic/ComfyUI-MiniMaxH3-PrefixStream",
+        "clip_bin_view": "tree"
+      },
+      "widgets_values": [
+        "Mask_Demo",
+        "Mask Edit (遮罩重绘)",
+        "All (1-5 ⭐)",
+        "latest",
+        "",
+        "",
+        0,
+        "",
+        "Tree (关系树)",
+        "",
+        "",
+        ""
+      ],
+      "widgets_values_named": {
+        "project_name": "Mask_Demo",
+        "mode": "Mask Edit (遮罩重绘)",
+        "filter_rating": "All (1-5 ⭐)",
+        "clip_selection": "latest",
+        "custom_clip_path": "",
+        "export_start_clip_id": "",
+        "branch_cut_frames": 0,
+        "scene_cut_after_id": "",
+        "view_mode": "Tree (关系树)",
+        "export_replacement": "",
+        "bridge_selection": "",
+        "mask_locks": ""
+      },
+      "color": "#1A3A59",
+      "bgcolor": "#18283D"
+    },
+    {
+      "id": 3,
+      "type": "VAELoader",
+      "pos": [
+        -541,
+        100
+      ],
+      "size": [
+        472,
+        76
+      ],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "vae_name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "vae_name"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "VAE",
+          "type": "VAE",
+          "links": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "slot_index": 0
+        }
+      ],
+      "title": "H3   视频 VAE",
+      "properties": {
+        "Node name for S&R": "VAELoader",
+        "cnr_id": "comfy-core"
+      },
+      "widgets_values": [
+        "minimax_h3_video_vae_fp16.safetensors"
+      ],
+      "widgets_values_named": {
+        "vae_name": "minimax_h3_video_vae_fp16.safetensors"
+      },
+      "color": "#253344",
+      "bgcolor": "#192330"
+    },
+    {
+      "id": 4,
+      "type": "VAELoader",
+      "pos": [
+        -541,
+        244
+      ],
+      "size": [
+        472,
+        76
+      ],
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "vae_name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "vae_name"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "VAE",
+          "type": "VAE",
+          "links": [
+            5,
+            6,
+            7,
+            8
+          ],
+          "slot_index": 0
+        }
+      ],
+      "title": "H3   音频 VAE",
+      "properties": {
+        "Node name for S&R": "VAELoader",
+        "cnr_id": "comfy-core"
+      },
+      "widgets_values": [
+        "minimax_h3_audio_vae_fp32.safetensors"
+      ],
+      "widgets_values_named": {
+        "vae_name": "minimax_h3_audio_vae_fp32.safetensors"
+      },
+      "color": "#253344",
+      "bgcolor": "#192330"
+    },
+    {
+      "id": 5,
+      "type": "Note",
+      "pos": [
+        -541,
+        393
+      ],
+      "size": [
+        472,
+        263
+      ],
+      "flags": {},
+      "order": 3,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "title": "首次使用  ·  模型检查",
+      "properties": {},
+      "widgets_values": [
+        "请确认两个 H3 VAE、H3 扩散模型、文本编码器及 SAM 3.1 权重均已正确选择。\n\n使用已有项目时，先在树谱中切换项目再选中镜头。空项目需要先导入视频。\n\n重绘长度由所选原片决定。参考转视频的 length 可以保留默认值。"
+      ],
+      "color": "#253344",
+      "bgcolor": "#192330"
+    },
+    {
+      "id": 6,
+      "type": "CheckpointLoaderSimple",
+      "pos": [
+        1254,
+        464
+      ],
+      "size": [
+        340,
+        100
+      ],
+      "flags": {},
+      "order": 4,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "ckpt_name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "ckpt_name"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            10
+          ],
+          "slot_index": 0
+        },
+        {
+          "name": "CLIP",
+          "type": "CLIP",
+          "links": [
+            11
+          ],
+          "slot_index": 1
+        },
+        {
+          "name": "VAE",
+          "type": "VAE",
+          "links": null,
+          "slot_index": 2
+        }
+      ],
+      "title": "SAM 3.1   分割模型",
+      "properties": {
+        "Node name for S&R": "CheckpointLoaderSimple",
+        "cnr_id": "comfy-core"
+      },
+      "widgets_values": [
+        "sam3.1_multiplex_fp16.safetensors"
+      ],
+      "widgets_values_named": {
+        "ckpt_name": "sam3.1_multiplex_fp16.safetensors"
+      },
+      "color": "#12433E",
+      "bgcolor": "#122F31"
+    },
+    {
+      "id": 7,
+      "type": "CLIPTextEncode",
+      "pos": [
+        1254,
+        645
+      ],
+      "size": [
+        340,
+        150
+      ],
+      "flags": {},
+      "order": 16,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "link": 11
+        },
+        {
+          "name": "text",
+          "type": "STRING",
+          "link": null,
+          "widget": {
+            "name": "text"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "CONDITIONING",
+          "type": "CONDITIONING",
+          "links": [
+            12
+          ],
+          "slot_index": 0
+        }
+      ],
+      "title": "02   要选中什么？  ·  SAM",
+      "properties": {
+        "Node name for S&R": "CLIPTextEncode",
+        "cnr_id": "comfy-core"
+      },
+      "widgets_values": [
+        "red sail"
+      ],
+      "widgets_values_named": {
+        "text": "red sail"
+      },
+      "color": "#12433E",
+      "bgcolor": "#122F31"
+    },
+    {
+      "id": 8,
+      "type": "Note",
+      "pos": [
+        1254,
+        868
+      ],
+      "size": [
+        340,
+        212
+      ],
+      "flags": {},
+      "order": 5,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "title": "只改这处识别词",
+      "properties": {},
+      "widgets_values": [
+        "识别词用原片里已经存在的物体，例如 red sail、jacket 或 hat。\n\n右侧预览显示所有追踪目标的编号。object_indices 留空代表合并全部目标。只改一个时，填写对应编号。"
+      ],
+      "color": "#12433E",
+      "bgcolor": "#122F31"
+    },
+    {
+      "id": 9,
+      "type": "SAM3_VideoTrack",
+      "pos": [
+        1642,
+        464
+      ],
+      "size": [
+        302,
+        248
+      ],
+      "flags": {},
+      "order": 19,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "link": 9,
+          "label": "① 视频帧 · images"
+        },
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 10
+        },
+        {
+          "name": "initial_mask",
+          "type": "MASK",
+          "link": null,
+          "shape": 7
+        },
+        {
+          "name": "conditioning",
+          "type": "CONDITIONING",
+          "link": 12,
+          "shape": 7
+        },
+        {
+          "name": "detection_threshold",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "detection_threshold"
+          }
+        },
+        {
+          "name": "max_objects",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "max_objects"
+          }
+        },
+        {
+          "name": "detect_interval",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "detect_interval"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "track_data",
+          "type": "SAM3_TRACK_DATA",
+          "links": [
+            13,
+            14
+          ],
+          "slot_index": 0
+        }
+      ],
+      "title": "SAM 3.1   视频追踪",
+      "properties": {
+        "Node name for S&R": "SAM3_VideoTrack",
+        "cnr_id": "comfy-core"
+      },
+      "widgets_values": [
+        0.25,
+        4,
+        1
+      ],
+      "widgets_values_named": {
+        "detection_threshold": 0.25,
+        "max_objects": 4,
+        "detect_interval": 1
+      },
+      "color": "#12433E",
+      "bgcolor": "#122F31"
+    },
+    {
+      "id": 10,
+      "type": "SAM3_TrackToMask",
+      "pos": [
+        1992,
+        464
+      ],
+      "size": [
+        322,
+        126
+      ],
+      "flags": {},
+      "order": 21,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "track_data",
+          "type": "SAM3_TRACK_DATA",
+          "link": 13
+        },
+        {
+          "name": "object_indices",
+          "type": "STRING",
+          "link": null,
+          "widget": {
+            "name": "object_indices"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "masks",
+          "type": "MASK",
+          "links": [
+            15
+          ],
+          "slot_index": 0,
+          "label": "② 重绘遮罩 · MASK"
+        }
+      ],
+      "title": "提取目标  ·  Track to Mask",
+      "properties": {
+        "Node name for S&R": "SAM3_TrackToMask",
+        "cnr_id": "comfy-core"
+      },
+      "widgets_values": [
+        ""
+      ],
+      "widgets_values_named": {
+        "object_indices": ""
+      },
+      "color": "#12433E",
+      "bgcolor": "#122F31"
+    },
+    {
+      "id": 11,
+      "type": "SAM3_TrackPreview",
+      "pos": [
+        1992,
+        688
+      ],
+      "size": [
+        322,
+        380
+      ],
+      "flags": {},
+      "order": 22,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "track_data",
+          "type": "SAM3_TRACK_DATA",
+          "link": 14
+        },
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "link": 44,
+          "shape": 7
+        },
+        {
+          "name": "opacity",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "opacity"
+          }
+        },
+        {
+          "name": "fps",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "fps"
+          }
+        }
+      ],
+      "outputs": [],
+      "title": "追踪预览  ·  对象编号",
+      "properties": {
+        "Node name for S&R": "SAM3_TrackPreview",
+        "cnr_id": "comfy-core"
+      },
+      "widgets_values": [
+        0.8,
+        24.0
+      ],
+      "widgets_values_named": {
+        "opacity": 0.8,
+        "fps": 24.0
+      },
+      "color": "#12433E",
+      "bgcolor": "#122F31"
+    },
+    {
+      "id": 12,
+      "type": "Note",
+      "pos": [
+        1642,
+        810
+      ],
+      "size": [
+        302,
+        270
+      ],
+      "flags": {},
+      "order": 6,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "title": "替换遮罩生成器  ·  两根线",
+      "properties": {},
+      "widgets_values": [
+        "① 树谱的视频帧 → 生成器的图像输入。\n\n② 生成器的 MASK → 续写应用器的重绘遮罩。\n\n白色重绘，黑色保留。树谱原有的 Latent 接线不用动。"
+      ],
+      "color": "#12433E",
+      "bgcolor": "#122F31"
+    },
+    {
+      "id": 13,
+      "type": "UNETLoader",
+      "pos": [
+        1254,
+        -350
+      ],
+      "size": [
+        488,
+        90
+      ],
+      "flags": {},
+      "order": 7,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "unet_name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "unet_name"
+          }
+        },
+        {
+          "name": "weight_dtype",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "weight_dtype"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            16
+          ],
+          "slot_index": 0
+        }
+      ],
+      "title": "H3   Ref2VA 扩散模型",
+      "properties": {
+        "Node name for S&R": "UNETLoader",
+        "cnr_id": "comfy-core"
+      },
+      "widgets_values": [
+        "minimax_h3_ref2va_int8_convrot.safetensors",
+        "default"
+      ],
+      "widgets_values_named": {
+        "unet_name": "minimax_h3_ref2va_int8_convrot.safetensors",
+        "weight_dtype": "default"
+      },
+      "color": "#42325E",
+      "bgcolor": "#27223A"
+    },
+    {
+      "id": 14,
+      "type": "MiniMaxH3SigmaShift",
+      "pos": [
+        1815,
+        -350
+      ],
+      "size": [
+        499,
+        112
+      ],
+      "flags": {},
+      "order": 17,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 16
+        },
+        {
+          "name": "shift_video",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "shift_video"
+          }
+        },
+        {
+          "name": "shift_audio",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "shift_audio"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            17
+          ],
+          "slot_index": 0
+        }
+      ],
+      "title": "H3   Sigma Shift",
+      "properties": {
+        "Node name for S&R": "MiniMaxH3SigmaShift",
+        "cnr_id": "comfy-core"
+      },
+      "widgets_values": [
+        12.0,
+        3.0
+      ],
+      "widgets_values_named": {
+        "shift_video": 12.0,
+        "shift_audio": 3.0
+      },
+      "color": "#42325E",
+      "bgcolor": "#27223A"
+    },
+    {
+      "id": 15,
+      "type": "CLIPLoader",
+      "pos": [
+        1254,
+        -168
+      ],
+      "size": [
+        488,
+        125
+      ],
+      "flags": {},
+      "order": 8,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "clip_name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "clip_name"
+          }
+        },
+        {
+          "name": "type",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "type"
+          }
+        },
+        {
+          "name": "device",
+          "type": "COMBO",
+          "link": null,
+          "shape": 7,
+          "widget": {
+            "name": "device"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "CLIP",
+          "type": "CLIP",
+          "links": [
+            18
+          ],
+          "slot_index": 0
+        }
+      ],
+      "title": "H3   文本编码器",
+      "properties": {
+        "Node name for S&R": "CLIPLoader",
+        "cnr_id": "comfy-core"
+      },
+      "widgets_values": [
+        "qwen3vl_32b_minimax_h3_bf16.safetensors",
+        "minimax",
+        "default"
+      ],
+      "widgets_values_named": {
+        "clip_name": "qwen3vl_32b_minimax_h3_bf16.safetensors",
+        "type": "minimax",
+        "device": "default"
+      },
+      "color": "#42325E",
+      "bgcolor": "#27223A"
+    },
+    {
+      "id": 16,
+      "type": "PrimitiveStringMultiline",
+      "pos": [
+        1254,
+        40
+      ],
+      "size": [
+        488,
+        247
+      ],
+      "flags": {},
+      "order": 9,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "value",
+          "type": "STRING",
+          "link": null,
+          "widget": {
+            "name": "value"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "STRING",
+          "type": "STRING",
+          "links": [
+            19,
+            40
+          ],
+          "slot_index": 0
+        }
+      ],
+      "title": "03   想改成什么？  ·  H3",
+      "properties": {
+        "Node name for S&R": "PrimitiveStringMultiline",
+        "cnr_id": "comfy-core"
+      },
+      "widgets_values": [
+        "A sailboat glides steadily across a calm lake at sunset. The large mainsail is vivid cobalt blue with a single white four-pointed star in its center. Keep the small cream sail, boat, lighthouse, distant mountains and warm reflections unchanged. Preserve the original camera motion and composition."
+      ],
+      "widgets_values_named": {
+        "value": "A sailboat glides steadily across a calm lake at sunset. The large mainsail is vivid cobalt blue with a single white four-pointed star in its center. Keep the small cream sail, boat, lighthouse, distant mountains and warm reflections unchanged. Preserve the original camera motion and composition."
+      },
+      "color": "#42325E",
+      "bgcolor": "#27223A"
+    },
+    {
+      "id": 17,
+      "type": "MiniMaxH3ReferenceToVideo",
+      "pos": [
+        1815,
+        -149
+      ],
+      "size": [
+        499,
+        430
+      ],
+      "flags": {},
+      "order": 18,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "link": 18
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 4,
+          "shape": 7
+        },
+        {
+          "name": "audio_vae",
+          "type": "VAE",
+          "link": 8,
+          "shape": 7
+        },
+        {
+          "name": "ref_images.ref_image_0",
+          "type": "IMAGE",
+          "shape": 7,
+          "link": null
+        },
+        {
+          "name": "ref_videos.ref_video_0",
+          "type": "IMAGE",
+          "shape": 7,
+          "link": null
+        },
+        {
+          "name": "ref_video_audios.ref_video_audio_0",
+          "type": "AUDIO",
+          "shape": 7,
+          "link": null
+        },
+        {
+          "name": "ref_audios.ref_audio_0",
+          "type": "AUDIO",
+          "shape": 7,
+          "link": null
+        },
+        {
+          "name": "prompt",
+          "type": "STRING",
+          "link": 19,
+          "widget": {
+            "name": "prompt"
+          }
+        },
+        {
+          "name": "width",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "width"
+          }
+        },
+        {
+          "name": "height",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "height"
+          }
+        },
+        {
+          "name": "length",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "length"
+          }
+        },
+        {
+          "name": "ref_image_size",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "ref_image_size"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "positive",
+          "type": "CONDITIONING",
+          "links": [
+            20
+          ],
+          "slot_index": 0
+        },
+        {
+          "name": "LATENT",
+          "type": "LATENT",
+          "links": [
+            21
+          ],
+          "slot_index": 1
+        }
+      ],
+      "title": "H3   参考转视频  ·  保留空目标",
+      "properties": {
+        "Node name for S&R": "MiniMaxH3ReferenceToVideo",
+        "cnr_id": "comfy-core",
+        "ue_properties": {
+          "widget_ue_connectable": {
+            "prompt": true
+          },
+          "version": "7.8",
+          "input_ue_unconnectable": {}
+        }
+      },
+      "widgets_values": [
+        "",
+        896,
+        480,
+        124,
+        "match"
+      ],
+      "widgets_values_named": {
+        "prompt": "",
+        "width": 896,
+        "height": 480,
+        "length": 124,
+        "ref_image_size": "match"
+      },
+      "color": "#42325E",
+      "bgcolor": "#27223A"
+    },
+    {
+      "id": 18,
+      "type": "MiniMaxPrefixCacheConfig",
+      "pos": [
+        2425,
+        -346
+      ],
+      "size": [
+        505,
+        596
+      ],
+      "flags": {},
+      "order": 10,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "cache_mode",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "cache_mode"
+          }
+        },
+        {
+          "name": "continuation_frames",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "continuation_frames"
+          }
+        },
+        {
+          "name": "audio_tail_carryover",
+          "type": "COMBO",
+          "link": null,
+          "shape": 7,
+          "widget": {
+            "name": "audio_tail_carryover"
+          }
+        },
+        {
+          "name": "audio_feather_ticks",
+          "type": "INT",
+          "link": null,
+          "shape": 7,
+          "widget": {
+            "name": "audio_feather_ticks"
+          }
+        },
+        {
+          "name": "video_context_denoise",
+          "type": "FLOAT",
+          "link": null,
+          "shape": 7,
+          "widget": {
+            "name": "video_context_denoise"
+          }
+        },
+        {
+          "name": "audio_continuation_mode",
+          "type": "COMBO",
+          "link": null,
+          "shape": 7,
+          "widget": {
+            "name": "audio_continuation_mode"
+          }
+        },
+        {
+          "name": "anchor_sink_mode",
+          "type": "COMBO",
+          "link": null,
+          "shape": 7,
+          "widget": {
+            "name": "anchor_sink_mode"
+          }
+        },
+        {
+          "name": "tail_noise_aug",
+          "type": "FLOAT",
+          "link": null,
+          "shape": 7,
+          "widget": {
+            "name": "tail_noise_aug"
+          }
+        },
+        {
+          "name": "spectral_clamp_strength",
+          "type": "FLOAT",
+          "link": null,
+          "shape": 7,
+          "widget": {
+            "name": "spectral_clamp_strength"
+          }
+        },
+        {
+          "name": "dit_feature_guard",
+          "type": "FLOAT",
+          "link": null,
+          "shape": 7,
+          "widget": {
+            "name": "dit_feature_guard"
+          }
+        },
+        {
+          "name": "ref_lighting_balance",
+          "type": "FLOAT",
+          "link": null,
+          "shape": 7,
+          "widget": {
+            "name": "ref_lighting_balance"
+          }
+        },
+        {
+          "name": "mask_crop",
+          "type": "COMBO",
+          "link": null,
+          "shape": 7,
+          "widget": {
+            "name": "mask_crop"
+          }
+        },
+        {
+          "name": "mask_margin",
+          "type": "FLOAT",
+          "link": null,
+          "shape": 7,
+          "widget": {
+            "name": "mask_margin"
+          }
+        },
+        {
+          "name": "mask_expand",
+          "type": "INT",
+          "link": null,
+          "shape": 7,
+          "widget": {
+            "name": "mask_expand"
+          }
+        },
+        {
+          "name": "mask_temporal_expand",
+          "type": "INT",
+          "link": null,
+          "shape": 7,
+          "widget": {
+            "name": "mask_temporal_expand"
+          }
+        },
+        {
+          "name": "mask_feather",
+          "type": "INT",
+          "link": null,
+          "shape": 7,
+          "widget": {
+            "name": "mask_feather"
+          }
+        },
+        {
+          "name": "mask_invert",
+          "type": "BOOLEAN",
+          "link": null,
+          "shape": 7,
+          "widget": {
+            "name": "mask_invert"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "cache_config",
+          "type": "MINIMAX_CACHE_CONFIG",
+          "links": [
+            22
+          ],
+          "slot_index": 0
+        }
+      ],
+      "title": "H3   重绘设置  ·  高级设置内可调羽化",
+      "properties": {
+        "Node name for S&R": "MiniMaxPrefixCacheConfig",
+        "aux_id": "knoic/ComfyUI-MiniMaxH3-PrefixStream"
+      },
+      "widgets_values": [
+        "Native Masked AV (Recommended)",
+        "39",
+        "Match Video Handover",
+        0,
+        0.0,
+        "Auto (Recommended)",
+        "Off (Default)",
+        0.0,
+        0.0,
+        0.55,
+        1.6,
+        "Auto",
+        1.5,
+        10,
+        4,
+        8,
+        false
+      ],
+      "widgets_values_named": {
+        "cache_mode": "Native Masked AV (Recommended)",
+        "continuation_frames": "39",
+        "audio_tail_carryover": "Match Video Handover",
+        "audio_feather_ticks": 0,
+        "video_context_denoise": 0.0,
+        "audio_continuation_mode": "Auto (Recommended)",
+        "anchor_sink_mode": "Off (Default)",
+        "tail_noise_aug": 0.0,
+        "spectral_clamp_strength": 0.0,
+        "dit_feature_guard": 0.55,
+        "ref_lighting_balance": 1.6,
+        "mask_crop": "Auto",
+        "mask_margin": 1.5,
+        "mask_expand": 10,
+        "mask_temporal_expand": 4,
+        "mask_feather": 8,
+        "mask_invert": false
+      },
+      "color": "#283460",
+      "bgcolor": "#1F253D"
+    },
+    {
+      "id": 19,
+      "type": "MiniMaxPrefixCacheApplier",
+      "pos": [
+        2425,
+        444
+      ],
+      "size": [
+        505,
+        260
+      ],
+      "flags": {},
+      "order": 24,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 17
+        },
+        {
+          "name": "conditioning",
+          "type": "CONDITIONING",
+          "link": 20
+        },
+        {
+          "name": "cache_config",
+          "type": "MINIMAX_CACHE_CONFIG",
+          "link": 22,
+          "shape": 7
+        },
+        {
+          "name": "context_latent",
+          "type": "LATENT",
+          "link": 23,
+          "shape": 7
+        },
+        {
+          "name": "target_latent",
+          "type": "LATENT",
+          "link": 21,
+          "shape": 7
+        },
+        {
+          "name": "identity_latent",
+          "type": "LATENT",
+          "link": null,
+          "shape": 7
+        },
+        {
+          "name": "continuation_model",
+          "type": "MODEL",
+          "link": null,
+          "shape": 7
+        },
+        {
+          "name": "mask",
+          "type": "MASK",
+          "link": 15,
+          "shape": 7,
+          "label": "② 重绘遮罩 · mask"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "links": [
+            24,
+            26
+          ],
+          "slot_index": 0
+        },
+        {
+          "name": "conditioning",
+          "type": "CONDITIONING",
+          "links": [
+            25
+          ],
+          "slot_index": 1
+        },
+        {
+          "name": "session",
+          "type": "MINIMAX_SESSION",
+          "links": null,
+          "slot_index": 2
+        },
+        {
+          "name": "masked_latent",
+          "type": "LATENT",
+          "links": [
+            31
+          ],
+          "slot_index": 3
+        }
+      ],
+      "title": "04   续写应用器  ·  原片 + 遮罩",
+      "properties": {
+        "Node name for S&R": "MiniMaxPrefixCacheApplier",
+        "aux_id": "knoic/ComfyUI-MiniMaxH3-PrefixStream"
+      },
+      "widgets_values": [],
+      "widgets_values_named": {},
+      "color": "#283460",
+      "bgcolor": "#1F253D"
+    },
+    {
+      "id": 20,
+      "type": "Note",
+      "pos": [
+        2425,
+        810
+      ],
+      "size": [
+        505,
+        270
+      ],
+      "flags": {},
+      "order": 11,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "title": "重绘与续写  ·  树谱左侧切换",
+      "properties": {},
+      "widgets_values": [
+        "重绘时，应用器会使用树谱中选中的原片作为底图。默认自动裁剪，回贴由解码器和归档器完成。\n\n锁前、锁后在待重绘卡片两侧切换。没有相邻镜头时会置灰，不影响单段重绘。\n\n自动续写时跳过绿色遮罩分支。生成新镜头前，请检查 H3 画面尺寸和提示词。"
+      ],
+      "color": "#283460",
+      "bgcolor": "#1F253D"
+    },
+    {
+      "id": 21,
+      "type": "RandomNoise",
+      "pos": [
+        3039,
+        -349
+      ],
+      "size": [
+        317,
+        90
+      ],
+      "flags": {},
+      "order": 12,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "noise_seed",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "noise_seed"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "NOISE",
+          "type": "NOISE",
+          "links": [
+            27
+          ],
+          "slot_index": 0
+        }
+      ],
+      "title": "随机种子  ·  Fixed",
+      "properties": {
+        "Node name for S&R": "RandomNoise",
+        "cnr_id": "comfy-core"
+      },
+      "widgets_values": [
+        391732,
+        "fixed"
+      ],
+      "widgets_values_named": {
+        "noise_seed": 391732,
+        "control_after_generate": "fixed"
+      },
+      "color": "#253344",
+      "bgcolor": "#192330"
+    },
+    {
+      "id": 22,
+      "type": "KSamplerSelect",
+      "pos": [
+        3039,
+        -160
+      ],
+      "size": [
+        317,
+        80
+      ],
+      "flags": {},
+      "order": 13,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "sampler_name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "sampler_name"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "SAMPLER",
+          "type": "SAMPLER",
+          "links": [
+            29
+          ],
+          "slot_index": 0
+        }
+      ],
+      "title": "采样器",
+      "properties": {
+        "Node name for S&R": "KSamplerSelect",
+        "cnr_id": "comfy-core"
+      },
+      "widgets_values": [
+        "er_sde"
+      ],
+      "widgets_values_named": {
+        "sampler_name": "er_sde"
+      },
+      "color": "#253344",
+      "bgcolor": "#192330"
+    },
+    {
+      "id": 23,
+      "type": "BasicScheduler",
+      "pos": [
+        3039,
+        20
+      ],
+      "size": [
+        317,
+        132
+      ],
+      "flags": {},
+      "order": 25,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 26
+        },
+        {
+          "name": "scheduler",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "scheduler"
+          }
+        },
+        {
+          "name": "steps",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "steps"
+          }
+        },
+        {
+          "name": "denoise",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "denoise"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "SIGMAS",
+          "type": "SIGMAS",
+          "links": [
+            30
+          ],
+          "slot_index": 0
+        }
+      ],
+      "title": "调度器  ·  20 步",
+      "properties": {
+        "Node name for S&R": "BasicScheduler",
+        "cnr_id": "comfy-core"
+      },
+      "widgets_values": [
+        "beta",
+        20,
+        1.0
+      ],
+      "widgets_values_named": {
+        "scheduler": "beta",
+        "steps": 20,
+        "denoise": 1.0
+      },
+      "color": "#253344",
+      "bgcolor": "#192330"
+    },
+    {
+      "id": 24,
+      "type": "BasicGuider",
+      "pos": [
+        3039,
+        266
+      ],
+      "size": [
+        317,
+        88
+      ],
+      "flags": {},
+      "order": 26,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 24
+        },
+        {
+          "name": "conditioning",
+          "type": "CONDITIONING",
+          "link": 25
+        }
+      ],
+      "outputs": [
+        {
+          "name": "GUIDER",
+          "type": "GUIDER",
+          "links": [
+            28
+          ],
+          "slot_index": 0
+        }
+      ],
+      "title": "引导  ·  Basic Guider",
+      "properties": {
+        "Node name for S&R": "BasicGuider",
+        "cnr_id": "comfy-core"
+      },
+      "widgets_values": [],
+      "widgets_values_named": {},
+      "color": "#253344",
+      "bgcolor": "#192330"
+    },
+    {
+      "id": 25,
+      "type": "SamplerCustomAdvanced",
+      "pos": [
+        3416,
+        270
+      ],
+      "size": [
+        355,
+        204
+      ],
+      "flags": {},
+      "order": 27,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "noise",
+          "type": "NOISE",
+          "link": 27
+        },
+        {
+          "name": "guider",
+          "type": "GUIDER",
+          "link": 28
+        },
+        {
+          "name": "sampler",
+          "type": "SAMPLER",
+          "link": 29
+        },
+        {
+          "name": "sigmas",
+          "type": "SIGMAS",
+          "link": 30
+        },
+        {
+          "name": "latent_image",
+          "type": "LATENT",
+          "link": 31
+        }
+      ],
+      "outputs": [
+        {
+          "name": "output",
+          "type": "LATENT",
+          "links": [
+            32,
+            33
+          ],
+          "slot_index": 0
+        },
+        {
+          "name": "denoised_output",
+          "type": "LATENT",
+          "links": null,
+          "slot_index": 1
+        }
+      ],
+      "title": "05   H3 采样  ·  Advanced",
+      "properties": {
+        "Node name for S&R": "SamplerCustomAdvanced",
+        "cnr_id": "comfy-core"
+      },
+      "widgets_values": [],
+      "widgets_values_named": {},
+      "color": "#283460",
+      "bgcolor": "#1F253D"
+    },
+    {
+      "id": 26,
+      "type": "MiniMaxContextAVVAEDecode",
+      "pos": [
+        3881,
+        242
+      ],
+      "size": [
+        378,
+        152
+      ],
+      "flags": {},
+      "order": 28,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "video_vae",
+          "type": "VAE",
+          "link": 2
+        },
+        {
+          "name": "curr_latent",
+          "type": "LATENT",
+          "link": 32
+        },
+        {
+          "name": "audio_vae",
+          "type": "VAE",
+          "link": 6,
+          "shape": 7
+        },
+        {
+          "name": "prev_latent",
+          "type": "LATENT",
+          "link": null,
+          "shape": 7
+        },
+        {
+          "name": "clip_context",
+          "type": "MINIMAX_CLIP_CONTEXT",
+          "link": 34,
+          "shape": 7
+        }
+      ],
+      "outputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "links": [
+            36,
+            38
+          ],
+          "slot_index": 0
+        },
+        {
+          "name": "audio",
+          "type": "AUDIO",
+          "links": [
+            37
+          ],
+          "slot_index": 1
+        },
+        {
+          "name": "total_frames",
+          "type": "INT",
+          "links": null,
+          "slot_index": 2
+        }
+      ],
+      "title": "上下文音视频解码  ·  自动回贴",
+      "properties": {
+        "Node name for S&R": "MiniMaxContextAVVAEDecode",
+        "aux_id": "knoic/ComfyUI-MiniMaxH3-PrefixStream"
+      },
+      "widgets_values": [],
+      "widgets_values_named": {},
+      "color": "#533B24",
+      "bgcolor": "#342C22"
+    },
+    {
+      "id": 27,
+      "type": "VHS_VideoCombine",
+      "pos": [
+        4320,
+        -348
+      ],
+      "size": [
+        510,
+        800
+      ],
+      "flags": {},
+      "order": 29,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "link": 36
+        },
+        {
+          "name": "audio",
+          "type": "AUDIO",
+          "link": 37,
+          "shape": 7
+        },
+        {
+          "name": "meta_batch",
+          "type": "VHS_BatchManager",
+          "link": null,
+          "shape": 7
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": null,
+          "shape": 7
+        },
+        {
+          "name": "frame_rate",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "frame_rate"
+          }
+        },
+        {
+          "name": "loop_count",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "loop_count"
+          }
+        },
+        {
+          "name": "filename_prefix",
+          "type": "STRING",
+          "link": null,
+          "widget": {
+            "name": "filename_prefix"
+          }
+        },
+        {
+          "name": "format",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "format"
+          }
+        },
+        {
+          "name": "pingpong",
+          "type": "BOOLEAN",
+          "link": null,
+          "widget": {
+            "name": "pingpong"
+          }
+        },
+        {
+          "name": "save_output",
+          "type": "BOOLEAN",
+          "link": null,
+          "widget": {
+            "name": "save_output"
+          }
+        },
+        {
+          "name": "pix_fmt",
+          "type": "COMBO",
+          "widget": {
+            "name": "pix_fmt"
+          },
+          "link": null
+        },
+        {
+          "name": "crf",
+          "type": "INT",
+          "widget": {
+            "name": "crf"
+          },
+          "link": null
+        },
+        {
+          "name": "save_metadata",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "save_metadata"
+          },
+          "link": null
+        },
+        {
+          "name": "trim_to_audio",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "trim_to_audio"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "Filenames",
+          "type": "VHS_FILENAMES",
+          "links": [
+            39
+          ],
+          "slot_index": 0
+        }
+      ],
+      "title": "06   MP4 预览与保存  ·  24 fps",
+      "properties": {
+        "Node name for S&R": "VHS_VideoCombine",
+        "cnr_id": "comfyui-videohelpersuite"
+      },
+      "widgets_values": {
+        "frame_rate": 24.0,
+        "loop_count": 0,
+        "filename_prefix": "PrefixStream/MaskEdit",
+        "format": "video/h264-mp4",
+        "pingpong": false,
+        "save_output": true,
+        "pix_fmt": "yuv420p",
+        "crf": 16,
+        "save_metadata": false,
+        "trim_to_audio": false
+      },
+      "widgets_values_named": {
+        "frame_rate": 24.0,
+        "loop_count": 0,
+        "filename_prefix": "PrefixStream/MaskEdit",
+        "format": "video/h264-mp4",
+        "pingpong": false,
+        "save_output": true,
+        "pix_fmt": "yuv420p",
+        "crf": 16,
+        "save_metadata": false,
+        "trim_to_audio": false
+      },
+      "color": "#533B24",
+      "bgcolor": "#342C22"
+    },
+    {
+      "id": 28,
+      "type": "MiniMaxClipBinSaver",
+      "pos": [
+        4890,
+        242
+      ],
+      "size": [
+        422,
+        238
+      ],
+      "flags": {},
+      "order": 30,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "latent",
+          "type": "LATENT",
+          "link": 33
+        },
+        {
+          "name": "clip_context",
+          "type": "MINIMAX_CLIP_CONTEXT",
+          "link": 35,
+          "shape": 7
+        },
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "link": 38,
+          "shape": 7
+        },
+        {
+          "name": "video_file_name",
+          "type": "*",
+          "link": 39,
+          "shape": 7
+        },
+        {
+          "name": "prompt",
+          "type": "STRING",
+          "link": 40,
+          "shape": 7
+        },
+        {
+          "name": "project_name",
+          "type": "STRING",
+          "link": null,
+          "widget": {
+            "name": "project_name"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "clip_id",
+          "type": "STRING",
+          "links": null,
+          "slot_index": 0
+        },
+        {
+          "name": "preview_image",
+          "type": "IMAGE",
+          "links": null,
+          "slot_index": 1
+        },
+        {
+          "name": "bin_path",
+          "type": "STRING",
+          "links": null,
+          "slot_index": 2
+        }
+      ],
+      "title": "另存为新版本  ·  不覆盖原片",
+      "properties": {
+        "Node name for S&R": "MiniMaxClipBinSaver",
+        "aux_id": "knoic/ComfyUI-MiniMaxH3-PrefixStream"
+      },
+      "widgets_values": [
+        "Mask_Demo"
+      ],
+      "widgets_values_named": {
+        "project_name": "Mask_Demo"
+      },
+      "color": "#533B24",
+      "bgcolor": "#342C22"
+    },
+    {
+      "id": 29,
+      "type": "MiniMaxClipBinLineageDecode",
+      "pos": [
+        24,
+        1264
+      ],
+      "size": [
+        492,
+        142
+      ],
+      "flags": {},
+      "order": 20,
+      "mode": 2,
+      "inputs": [
+        {
+          "name": "video_vae",
+          "type": "VAE",
+          "link": 3
+        },
+        {
+          "name": "lineage",
+          "type": "STRING",
+          "link": 41
+        },
+        {
+          "name": "audio_vae",
+          "type": "VAE",
+          "link": 7,
+          "shape": 7
+        },
+        {
+          "name": "use_context_halo",
+          "type": "BOOLEAN",
+          "link": null,
+          "shape": 7,
+          "widget": {
+            "name": "use_context_halo"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "links": [
+            42
+          ],
+          "slot_index": 0
+        },
+        {
+          "name": "audio",
+          "type": "AUDIO",
+          "links": [
+            43
+          ],
+          "slot_index": 1
+        },
+        {
+          "name": "total_frames",
+          "type": "INT",
+          "links": null,
+          "slot_index": 2
+        },
+        {
+          "name": "export_report",
+          "type": "STRING",
+          "links": null,
+          "slot_index": 3
+        }
+      ],
+      "title": "主线解码  ·  仅导出时自动启用",
+      "properties": {
+        "Node name for S&R": "MiniMaxClipBinLineageDecode",
+        "aux_id": "knoic/ComfyUI-MiniMaxH3-PrefixStream"
+      },
+      "widgets_values": [
+        true
+      ],
+      "widgets_values_named": {
+        "use_context_halo": true
+      },
+      "color": "#253344",
+      "bgcolor": "#192330"
+    },
+    {
+      "id": 30,
+      "type": "VHS_VideoCombine",
+      "pos": [
+        616,
+        1264
+      ],
+      "size": [
+        510,
+        800
+      ],
+      "flags": {},
+      "order": 23,
+      "mode": 2,
+      "inputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "link": 42
+        },
+        {
+          "name": "audio",
+          "type": "AUDIO",
+          "link": 43,
+          "shape": 7
+        },
+        {
+          "name": "meta_batch",
+          "type": "VHS_BatchManager",
+          "link": null,
+          "shape": 7
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": null,
+          "shape": 7
+        },
+        {
+          "name": "frame_rate",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "frame_rate"
+          }
+        },
+        {
+          "name": "loop_count",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "loop_count"
+          }
+        },
+        {
+          "name": "filename_prefix",
+          "type": "STRING",
+          "link": null,
+          "widget": {
+            "name": "filename_prefix"
+          }
+        },
+        {
+          "name": "format",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "format"
+          }
+        },
+        {
+          "name": "pingpong",
+          "type": "BOOLEAN",
+          "link": null,
+          "widget": {
+            "name": "pingpong"
+          }
+        },
+        {
+          "name": "save_output",
+          "type": "BOOLEAN",
+          "link": null,
+          "widget": {
+            "name": "save_output"
+          }
+        },
+        {
+          "name": "pix_fmt",
+          "type": "COMBO",
+          "widget": {
+            "name": "pix_fmt"
+          },
+          "link": null
+        },
+        {
+          "name": "crf",
+          "type": "INT",
+          "widget": {
+            "name": "crf"
+          },
+          "link": null
+        },
+        {
+          "name": "save_metadata",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "save_metadata"
+          },
+          "link": null
+        },
+        {
+          "name": "trim_to_audio",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "trim_to_audio"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "Filenames",
+          "type": "VHS_FILENAMES",
+          "links": null,
+          "slot_index": 0
+        }
+      ],
+      "title": "整片 MP4  ·  仅导出时自动启用",
+      "properties": {
+        "Node name for S&R": "VHS_VideoCombine",
+        "cnr_id": "comfyui-videohelpersuite"
+      },
+      "widgets_values": {
+        "frame_rate": 24.0,
+        "loop_count": 0,
+        "filename_prefix": "PrefixStream/Lineage",
+        "format": "video/h264-mp4",
+        "pingpong": false,
+        "save_output": true,
+        "pix_fmt": "yuv420p",
+        "crf": 16,
+        "save_metadata": false,
+        "trim_to_audio": false
+      },
+      "widgets_values_named": {
+        "frame_rate": 24.0,
+        "loop_count": 0,
+        "filename_prefix": "PrefixStream/Lineage",
+        "format": "video/h264-mp4",
+        "pingpong": false,
+        "save_output": true,
+        "pix_fmt": "yuv420p",
+        "crf": 16,
+        "save_metadata": false,
+        "trim_to_audio": false
+      },
+      "color": "#533B24",
+      "bgcolor": "#342C22"
+    },
+    {
+      "id": 31,
+      "type": "Note",
+      "pos": [
+        24,
+        1488
+      ],
+      "size": [
+        492,
+        151
+      ],
+      "flags": {},
+      "order": 14,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "title": "此区域默认静音",
+      "properties": {},
+      "widgets_values": [
+        "想导出整条路线时，在树谱选中终点，再点击“仅导出”。无需手动启用这两个节点。"
+      ],
+      "color": "#253344",
+      "bgcolor": "#192330"
+    }
+  ],
+  "links": [
+    [
+      1,
+      3,
+      0,
+      2,
+      0,
+      "VAE"
+    ],
+    [
+      2,
+      3,
+      0,
+      26,
+      0,
+      "VAE"
+    ],
+    [
+      3,
+      3,
+      0,
+      29,
+      0,
+      "VAE"
+    ],
+    [
+      4,
+      3,
+      0,
+      17,
+      1,
+      "VAE"
+    ],
+    [
+      5,
+      4,
+      0,
+      2,
+      1,
+      "VAE"
+    ],
+    [
+      6,
+      4,
+      0,
+      26,
+      2,
+      "VAE"
+    ],
+    [
+      7,
+      4,
+      0,
+      29,
+      2,
+      "VAE"
+    ],
+    [
+      8,
+      4,
+      0,
+      17,
+      2,
+      "VAE"
+    ],
+    [
+      9,
+      2,
+      7,
+      9,
+      0,
+      "IMAGE"
+    ],
+    [
+      10,
+      6,
+      0,
+      9,
+      1,
+      "MODEL"
+    ],
+    [
+      11,
+      6,
+      1,
+      7,
+      0,
+      "CLIP"
+    ],
+    [
+      12,
+      7,
+      0,
+      9,
+      3,
+      "CONDITIONING"
+    ],
+    [
+      13,
+      9,
+      0,
+      10,
+      0,
+      "SAM3_TRACK_DATA"
+    ],
+    [
+      14,
+      9,
+      0,
+      11,
+      0,
+      "SAM3_TRACK_DATA"
+    ],
+    [
+      15,
+      10,
+      0,
+      19,
+      7,
+      "MASK"
+    ],
+    [
+      16,
+      13,
+      0,
+      14,
+      0,
+      "MODEL"
+    ],
+    [
+      17,
+      14,
+      0,
+      19,
+      0,
+      "MODEL"
+    ],
+    [
+      18,
+      15,
+      0,
+      17,
+      0,
+      "CLIP"
+    ],
+    [
+      19,
+      16,
+      0,
+      17,
+      7,
+      "STRING"
+    ],
+    [
+      20,
+      17,
+      0,
+      19,
+      1,
+      "CONDITIONING"
+    ],
+    [
+      21,
+      17,
+      1,
+      19,
+      4,
+      "LATENT"
+    ],
+    [
+      22,
+      18,
+      0,
+      19,
+      2,
+      "MINIMAX_CACHE_CONFIG"
+    ],
+    [
+      23,
+      2,
+      0,
+      19,
+      3,
+      "LATENT"
+    ],
+    [
+      24,
+      19,
+      0,
+      24,
+      0,
+      "MODEL"
+    ],
+    [
+      25,
+      19,
+      1,
+      24,
+      1,
+      "CONDITIONING"
+    ],
+    [
+      26,
+      19,
+      0,
+      23,
+      0,
+      "MODEL"
+    ],
+    [
+      27,
+      21,
+      0,
+      25,
+      0,
+      "NOISE"
+    ],
+    [
+      28,
+      24,
+      0,
+      25,
+      1,
+      "GUIDER"
+    ],
+    [
+      29,
+      22,
+      0,
+      25,
+      2,
+      "SAMPLER"
+    ],
+    [
+      30,
+      23,
+      0,
+      25,
+      3,
+      "SIGMAS"
+    ],
+    [
+      31,
+      19,
+      3,
+      25,
+      4,
+      "LATENT"
+    ],
+    [
+      32,
+      25,
+      0,
+      26,
+      1,
+      "LATENT"
+    ],
+    [
+      33,
+      25,
+      0,
+      28,
+      0,
+      "LATENT"
+    ],
+    [
+      34,
+      2,
+      6,
+      26,
+      4,
+      "MINIMAX_CLIP_CONTEXT"
+    ],
+    [
+      35,
+      2,
+      6,
+      28,
+      1,
+      "MINIMAX_CLIP_CONTEXT"
+    ],
+    [
+      36,
+      26,
+      0,
+      27,
+      0,
+      "IMAGE"
+    ],
+    [
+      37,
+      26,
+      1,
+      27,
+      1,
+      "AUDIO"
+    ],
+    [
+      38,
+      26,
+      0,
+      28,
+      2,
+      "IMAGE"
+    ],
+    [
+      39,
+      27,
+      0,
+      28,
+      3,
+      "VHS_FILENAMES"
+    ],
+    [
+      40,
+      16,
+      0,
+      28,
+      4,
+      "STRING"
+    ],
+    [
+      41,
+      2,
+      5,
+      29,
+      1,
+      "STRING"
+    ],
+    [
+      42,
+      29,
+      0,
+      30,
+      0,
+      "IMAGE"
+    ],
+    [
+      43,
+      29,
+      1,
+      30,
+      1,
+      "AUDIO"
+    ],
+    [
+      44,
+      2,
+      7,
+      11,
+      1,
+      "IMAGE"
+    ]
+  ],
+  "groups": [
+    {
+      "id": 1,
+      "title": "01   原片  /  选择或导入视频",
+      "bounding": [
+        0,
+        0,
+        1180,
+        1110
+      ],
+      "color": "#559CD6",
+      "font_size": 26,
+      "flags": {}
+    },
+    {
+      "id": 2,
+      "title": "模型  /  导入与解码",
+      "bounding": [
+        -565,
+        0,
+        520,
+        686
+      ],
+      "color": "#6D839C",
+      "font_size": 26,
+      "flags": {}
+    },
+    {
+      "id": 3,
+      "title": "02   SAM 3.1  /  找到原片中的目标",
+      "bounding": [
+        1230,
+        360,
+        1110,
+        750
+      ],
+      "color": "#4BAF9D",
+      "font_size": 26,
+      "flags": {}
+    },
+    {
+      "id": 4,
+      "title": "03   H3  /  描述重绘后的画面",
+      "bounding": [
+        1230,
+        -452,
+        1110,
+        770
+      ],
+      "color": "#9473D2",
+      "font_size": 26,
+      "flags": {}
+    },
+    {
+      "id": 5,
+      "title": "04   重绘  /  保留画幅和原音",
+      "bounding": [
+        2400,
+        -452,
+        555,
+        1562
+      ],
+      "color": "#7183D7",
+      "font_size": 26,
+      "flags": {}
+    },
+    {
+      "id": 6,
+      "title": "05   采样  /  Native Masked AV",
+      "bounding": [
+        3015,
+        -452,
+        782,
+        1138
+      ],
+      "color": "#6D839C",
+      "font_size": 26,
+      "flags": {}
+    },
+    {
+      "id": 7,
+      "title": "06   预览和归档  /  另存重绘版",
+      "bounding": [
+        3857,
+        -452,
+        1480,
+        1138
+      ],
+      "color": "#D79A4B",
+      "font_size": 26,
+      "flags": {}
+    },
+    {
+      "id": 8,
+      "title": "可选   整条路线导出  /  点击树谱的「仅导出」",
+      "bounding": [
+        0,
+        1158,
+        1180,
+        1024
+      ],
+      "color": "#6D839C",
+      "font_size": 26,
+      "flags": {}
+    }
+  ],
+  "config": {},
+  "extra": {
+    "frontendVersion": "1.51.9",
+    "ds": {
+      "scale": 0.49,
+      "offset": [
+        642,
+        550
+      ]
+    },
+    "VHS_KeepIntermediate": false,
+    "VHS_MetadataImage": false,
+    "VHS_latentpreview": false
+  },
+  "version": 0.4
+}

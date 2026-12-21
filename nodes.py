@@ -28,6 +28,13 @@ except ImportError:
 
 logger = logging.getLogger("minimax_prefix_stream")
 
+if __package__:
+    from .pipeline.region_edit import apply_neighbor_locks, normalize_mask_config, parse_mask_locks, prepare_region
+    from .engine.clip_frames import MASK_MODE, clip_video_path, visible_frames
+else:
+    from pipeline.region_edit import apply_neighbor_locks, normalize_mask_config, parse_mask_locks, prepare_region
+    from engine.clip_frames import MASK_MODE, clip_video_path, visible_frames
+
 try:
     from .engine.continuation_state import (
         encode_state,
@@ -284,6 +291,12 @@ class MiniMaxPrefixCacheConfigNode:
                     "default": 1.6, "min": 1.0, "max": 2.5, "step": 0.1,
                     "tooltip": "【接缝护盾光影层注意力倾斜（默认 x1.6，设为 1.0 关闭）】在 H3 光影/肤质层（blocks 31-47）自动保护接缝首步（前 4 帧完全锁定前缀防跳切），其余新生成视频帧 Query 将注意力迁回高清 ref_img（及 Deep Sink 锚点），守恒不稀释文本与音频。"
                 }),
+                "mask_crop": (["Auto", "Full", "Fixed"],),
+                "mask_margin": ("FLOAT", {"default": 1.5, "min": 1.0, "max": 4.0, "step": 0.05}),
+                "mask_expand": ("INT", {"default": 10, "min": 0, "max": 64}),
+                "mask_temporal_expand": ("INT", {"default": 4, "min": 0, "max": 24}),
+                "mask_feather": ("INT", {"default": 8, "min": 0, "max": 48}),
+                "mask_invert": ("BOOLEAN", {"default": False}),
             }
         }
 
@@ -305,6 +318,12 @@ class MiniMaxPrefixCacheConfigNode:
         spectral_clamp_strength: float = 0.0,
         dit_feature_guard: float = 0.55,
         ref_lighting_balance: float = 1.6,
+        mask_crop: str = "Auto",
+        mask_margin: float = 1.5,
+        mask_expand: int = 10,
+        mask_temporal_expand: int = 4,
+        mask_feather: int = 8,
+        mask_invert: bool = False,
         **kwargs
     ) -> Tuple[KVCacheConfig]:
         # Accept a saved legacy rolling_frames value if an old workflow sends it.
@@ -326,8 +345,11 @@ class MiniMaxPrefixCacheConfigNode:
             spectral_clamp_strength=max(0.0, min(1.0, float(spectral_clamp_strength or 0.0))),
             dit_feature_guard=max(0.0, min(1.0, float(dit_feature_guard or 0.0))),
             ref_lighting_balance=max(1.0, min(2.5, float(ref_lighting_balance or 1.0))),
+            mask_crop=mask_crop, mask_margin=mask_margin, mask_expand=mask_expand,
+            mask_temporal_expand=mask_temporal_expand, mask_feather=mask_feather,
+            mask_invert=mask_invert,
         )
-        return (config,)
+        return (normalize_mask_config(config),)
 
 
 
@@ -503,6 +525,145 @@ def _require_native_masked_av_support() -> None:
         )
 
 
+def _check_edit_metadata(latent, input_name, graph=None, node_id=None, clip_context=None):
+    """Trace latent links only, stopping at the nearest generation boundary."""
+    if not isinstance(latent, dict):
+        raise ValueError(f"{input_name} requires an H3 LATENT dictionary.")
+    if latent.get("minimax_edit") is not None or latent.get("minimax_edit_provenance") is not None:
+        return
+    import sys
+    mapping = getattr(sys.modules.get("nodes"), "NODE_CLASS_MAPPINGS", {})
+    graph = graph if isinstance(graph, dict) else {}
+    pending = [graph.get(str(node_id), {}).get("inputs", {}).get(input_name)]
+    visited = set()
+    found_applier = False
+    sampled = False
+    while pending:
+        link = pending.pop()
+        if (not isinstance(link, (list, tuple)) or len(link) != 2 or not isinstance(link[1], int)
+                or str(link[0]) in visited):
+            continue
+        key = str(link[0])
+        visited.add(key)
+        node = graph.get(key, {})
+        inputs = node.get("inputs", {})
+        sampled |= "latent_image" in inputs or "sampler" in str(node.get("class_type", "")).lower()
+        if node.get("class_type") == "MiniMaxPrefixCacheApplier":
+            found_applier = True
+            if inputs.get("mask") is not None:
+                raise ValueError("Mask edit metadata lost. Use SamplerCustomAdvanced directly before decode/save.")
+            continue
+        for port, edge in inputs.items():
+            if not isinstance(edge, (list, tuple)) or len(edge) != 2 or not isinstance(edge[1], int):
+                continue
+            producer = graph.get(str(edge[0]), {})
+            types = getattr(mapping.get(producer.get("class_type")), "RETURN_TYPES", ())
+            if isinstance(types, (tuple, list)) and 0 <= edge[1] < len(types):
+                if str(types[edge[1]]) in ("LATENT", "*"):
+                    pending.append(edge)
+            elif port in ("samples", "latent", "latent_image", "video_latent", "curr_latent", "input_latent"):
+                pending.append(edge)
+    previous = clip_context.get("prev_latent") if isinstance(clip_context, dict) else None
+    if (not found_applier and isinstance(previous, dict) and previous.get("minimax_mask_requested")
+            and not latent.get("minimax_clip_source") and (sampled or (not graph and input_name == "latent"))):
+        raise ValueError("Mask edit metadata lost. 无法确认重绘来源，请直接连接采样器输出。")
+
+
+def _restore_edit(latent):
+    """Materialize full AV without mutating the sampler's cached output."""
+    if latent is None or "minimax_edit" not in latent:
+        return latent
+    state = latent["minimax_edit"]
+    video, audio = state.restore(*_unpack_latent(latent))
+    result = pack_av_latent(video, audio, latent)
+    result.pop("minimax_edit")
+    result.pop("minimax_mask_requested", None)
+    result["minimax_edit_provenance"] = state.provenance()
+    result.pop("noise_mask", None)
+    return result
+
+
+def _has_spatial_control(model):
+    opts = getattr(model, "model_options", {}) or {}
+    replacements = opts.get("transformer_options", {}).get("patches_replace", {}).get("dit", {})
+    seen = set()
+    for patch in replacements.values():
+        while patch is not None and id(patch) not in seen:
+            seen.add(id(patch))
+            if getattr(patch, "control_patch", None) is not None:
+                return True
+            patch = getattr(patch, "previous", None)
+    return False
+
+
+def _prepare_edit(model, conditioning, sess, cfg, context, target, mask, anchor, continuation_model):
+    if not cfg.is_native_masked_av_mode():
+        raise ValueError("MASK requires Native Masked AV mode.")
+    if any((item or {}).get("minimax_bridge_context") or (item or {}).get("minimax_bridge")
+           for item in (target, context)):
+        raise ValueError("Mask editing cannot share a two-sided retake or tail-connect window.")
+    _require_native_masked_av_support()
+    video, audio = _unpack_latent(target)
+    if context and context.get("minimax_clip_source") and (
+            target is context or target is None or (video is not None and not torch.any(video))):
+        target, context = context, None
+        video, audio = _unpack_latent(target)
+    if (video is None or video.ndim != 5 or video.shape[0] != 1 or audio is None
+            or audio.ndim != 4 or audio.shape[0] != 1 or not torch.any(video)):
+        raise ValueError("MASK needs an encoded full H3 AV clip in target_latent or a selected Picker clip.")
+    if int(target.get("minimax_video_start_step", 0)) % 5:
+        raise ValueError("Edit the original phase-aligned H3 clip before trimming.")
+    base = dict(target)
+    source = base.pop("minimax_clip_source", None)
+    base.pop("minimax_mask_requested", None)
+    previous_edit = base.pop("minimax_edit_provenance", None)
+    if previous_edit and source is None:
+        source = previous_edit.source
+    conditioning, references = prepare_identity_references(conditioning, context or target, anchor)
+    base.update(references)
+    prefix = int(base.get("minimax_prefix_frames") or (source or {}).get("prefix") or 0)
+    if context is not None:
+        if continuation_model is not None:
+            model = continuation_model
+        prev_v, prev_a = _unpack_latent(context)
+        if prev_v is None or prev_a is None:
+            raise ValueError("Previous context must include both video and audio.")
+        previous = context.get("minimax_clip_source") or {}
+        if (source and source.get("clip_id") and source.get("clip_id") == previous.get("clip_id")
+                and source.get("project") == previous.get("project")):
+            raise ValueError("The same clip cannot be its own previous context.")
+        video, audio, _, _, plan = apply_native_masked_av(
+            video, audio, prev_v, prev_a, context_frames=cfg.rolling_frames,
+            source_start_step=int(context.get("minimax_video_start_step", 0)),
+            source_audio_start_tick=int(context.get("minimax_audio_start_tick", 0)))
+        if prefix and prefix != plan["actual_context_frames"]:
+            raise ValueError("Edit overlap must match the original clip prefix.")
+        prefix = plan["actual_context_frames"]
+        base["minimax_global_origin_frame"] = int(context.get("minimax_global_origin_frame", 0)) + plan["source_start_frame"]
+        start = int(context.get("minimax_video_start_step", 0))
+        base[SINK_ANCHORS_KEY] = context.get(SINK_ANCHORS_KEY) or extract_sink_anchors(
+            prev_v, max_anchors=4, source_start_step=start)
+        base[ROOT_SPECTRAL_BASELINE_KEY] = context.get(ROOT_SPECTRAL_BASELINE_KEY) or extract_root_spectral_baseline(
+            prev_v, source_start_step=start)
+        source = None
+    base["minimax_prefix_frames"] = prefix
+    conditioning = _keep_window_keyframes(conditioning, prefix)
+    guides = _has_spatial_control(model) or any(
+        extra.get("minimax_keyframes") or extra.get("area") or extra.get("mask") is not None
+        or extra.get("control") is not None for _, extra in conditioning or [])
+    crop, vm, state = prepare_region(video, audio, mask, prefix, cfg, source, force_full=guides)
+    crop, sample_audio, vm, am, state = apply_neighbor_locks(state, crop, vm, prefix)
+    out = pack_av_latent(crop, sample_audio, base)
+    out["minimax_edit"] = state
+    out["noise_mask"] = _pack_nested_streams(vm, am)
+    sess.last_rolling_frames = prefix
+    sess.last_rolling_steps = latent_boundaries(video.shape[2]).index(prefix)
+    sess.is_current_clip_trimmed = False
+    logger.info("[Mask edit] Full %s, latent window %s, protected prefix %d frames",
+                tuple(video.shape), state.box, prefix)
+    return model, conditioning, sess, out
+
+
 class MiniMaxPrefixCacheApplierNode:
     """Builds Native Masked AV sampling input or Safe Native fallback conditioning."""
 
@@ -519,6 +680,7 @@ class MiniMaxPrefixCacheApplierNode:
                 "target_latent": ("LATENT", {"tooltip": "连接 MiniMaxH3ReferenceToVideo 的目标 LATENT；Native Masked AV 会输出带独立音视频 noise_mask 的采样 latent。"}),
                 "identity_latent": ("LATENT", {"tooltip": "可选的固定人物/外观参考：原始参考图经 H3 VAE 编码的 latent，或首段完整 latent（仅取首帧）。续写时作为独立参考，不覆盖运动前缀。"}),
                 "continuation_model": ("MODEL", {"tooltip": "可选，仅在有 context_latent 的续写段使用。可连接经原生 LoRA 节点加载纠偏 LoRA 的模型；首段仍使用 model。不会自动下载或加载 LoRA。"}),
+                "mask": ("MASK", {"tooltip": "白色重绘，黑色保护。使用树谱时选择遮罩重绘模式。"}),
             }
         }
 
@@ -536,14 +698,14 @@ class MiniMaxPrefixCacheApplierNode:
         target_latent: Optional[Dict[str, Any]] = None,
         identity_latent: Optional[Dict[str, Any]] = None,
         continuation_model: Optional[Any] = None,
+        mask: Optional[torch.Tensor] = None,
     ) -> Tuple[Any, Any, LongVideoSession, Optional[Dict[str, Any]]]:
         cfg = cache_config or KVCacheConfig()
         sess = LongVideoSession(cfg)
-        ctx_target = context_latent
+        ctx_target = _restore_edit(context_latent)
+        target_latent = _restore_edit(target_latent)
         # Unpack video and audio from latents (supports ComfyUI NestedTensor from H3ContinuousLoadLatent)
         v_ctx, a_ctx_from_latent = _unpack_latent(ctx_target)
-        if v_ctx is not None and continuation_model is not None:
-            model = continuation_model
         a_ctx = a_ctx_from_latent
         anchor = None
         if identity_latent is not None:
@@ -553,9 +715,17 @@ class MiniMaxPrefixCacheApplierNode:
             if anchor is None or anchor.ndim != 5:
                 raise ValueError("identity_latent requires an H3 video latent [B, C, T, H, W]")
             anchor = anchor[:, :, :1].clone()
+        if mask is not None:
+            return _prepare_edit(model, conditioning, sess, cfg, ctx_target, target_latent,
+                                 mask, anchor, continuation_model)
+        if (ctx_target or {}).get("minimax_mask_requested"):
+            raise ValueError("已选择遮罩重绘，请连接应用器的重绘遮罩，或切换到自动续写。")
+        if v_ctx is not None and continuation_model is not None:
+            model = continuation_model
         conditioning, reference_state = prepare_identity_references(conditioning, ctx_target, anchor)
         if target_latent is not None:
             target_latent = dict(target_latent)
+            target_latent.pop("minimax_edit_provenance", None)
             target_latent.pop(ANCHOR_KEY, None)
             target_latent.pop("minimax_prefix_frames", None)
             target_latent.pop("minimax_bridge", None)
@@ -1042,7 +1212,7 @@ class MiniMaxTrimPrefixLatentNode:
 
         # 3. Latent trimming (fallback / passthrough)
         out_latent = None
-        target_latent = latent if latent is not None else video_latent
+        target_latent = _restore_edit(latent if latent is not None else video_latent)
         if target_latent is not None:
             trim_steps = 0
             if actual_trim_frames > 0:
@@ -1279,6 +1449,7 @@ class MiniMaxSaveLatentNode:
         if latent is None:
             raise ValueError("MiniMaxSaveLatent: 'latent' input is required.")
 
+        latent = _restore_edit(latent)
         video, audio = _unpack_latent(latent)
         if video is None:
             raise ValueError("MiniMaxSaveLatent: latent contains no video samples.")
@@ -1451,7 +1622,8 @@ class MiniMaxClipBinSaverNode:
                 "images": ("IMAGE", {"tooltip": "【渲染像素画面】连接当前片段解码后的画面，用于生成首尾帧缩略图。"}),
                 "video_file_name": (any_type, {"forceInput": True, "tooltip": "【关联合成视频名】连接 VHS_VideoCombine 的 Filenames 输出，直接归档带音轨的 MP4。"}),
                 "prompt": ("STRING", {"forceInput": True, "tooltip": "【本段正向提示词】连接提示词文本，自动记录到镜头详情中。"}),
-            }
+            },
+            "hidden": {"graph": "PROMPT", "node_id": "UNIQUE_ID"},
         }
 
     RETURN_TYPES = ("STRING", "IMAGE", "STRING")
@@ -1477,6 +1649,8 @@ class MiniMaxClipBinSaverNode:
     ) -> Dict[str, Any]:
         if latent is None:
             raise ValueError("MiniMaxClipBinSaver: 'latent' input is required.")
+        _check_edit_metadata(latent, "latent", kwargs.get("graph"), kwargs.get("node_id"), clip_context)
+        latent = _restore_edit(latent)
 
         parent_end_steps: Optional[int] = None
         parent_end_frames: Optional[int] = None
@@ -1502,7 +1676,21 @@ class MiniMaxClipBinSaverNode:
                 if raw_pef is not None and int(raw_pef) > 0:
                     parent_end_frames = int(raw_pef)
 
+        edit = latent.get("minimax_edit_provenance")
+        if edit is not None and edit.source:
+            src = edit.source
+            if isinstance(clip_context, dict) and (
+                    clip_context.get("project_name") != src["project"] or
+                    clip_context.get("clip_id") != src["clip_id"]):
+                raise ValueError("Connect the edited Picker's clip_context to Clip Bin Saver.")
+            project_name = src["project"]
+            parent_clip_id = src["parent_clip_id"]
+            link_type = src["link_type"]
+            parent_end_steps = src["parent_end_steps"]
+            parent_end_frames = src["parent_end_frames"]
         video, audio_lat = _unpack_latent(latent)
+        if edit is not None:
+            edit.validate_archive(video, audio_lat)
         if video is None:
             raise ValueError("MiniMaxClipBinSaver: latent contains no video samples.")
 
@@ -1575,7 +1763,8 @@ class MiniMaxClipBinSaverNode:
             parent_end_steps=parent_end_steps,
             parent_end_frames=parent_end_frames,
             link_type=link_type,
-            bridge_links=bridge,
+            bridge_links=edit.rejoin if edit is not None else bridge,
+            mask_original_clip_id=edit.source["clip_id"] if edit is not None and edit.source else None,
         )
 
         preview_tensor = pil_to_tensor(preview_pil)
@@ -1717,6 +1906,7 @@ class MiniMaxClipBinPickerNode:
                     "default": "",
                     "tooltip": "双端重生成设置，由媒体库的片段详情填写。",
                 }),
+                "mask_locks": ("STRING", {"default": "", "tooltip": "由重绘卡片的锁前和锁后按钮设置。"}),
             }
         }
 
@@ -1752,10 +1942,53 @@ class MiniMaxClipBinPickerNode:
             str(scene_cut_after_id or ""),
             str(export_replacement or ""),
             str(bridge_selection or ""),
+            str(kwargs.get("mask_locks") or ""),
         ]
         try:
             proj_dir = get_project_dir(p_name)
             idx_path = os.path.join(proj_dir, ".bin_index.json")
+            try:
+                locks = parse_mask_locks(kwargs.get("mask_locks"))
+            except ValueError:
+                locks = {}
+            neighbors = [locks.get(side) for side in ("left", "right") if locks.get(side)]
+            for neighbor in neighbors:
+                try:
+                    folder = get_clip_dir(p_name, neighbor, ensure=False)
+                except (OSError, ValueError):
+                    sig_parts.append("invalid_neighbor")
+                    locks = {}
+                    break
+                for filename in ("latent.safetensors", "meta.json"):
+                    try:
+                        st = os.stat(os.path.join(folder, filename), follow_symlinks=False)
+                        sig_parts.append(f"{neighbor}/{filename}:{st.st_mtime_ns}:{st.st_size}")
+                    except OSError:
+                        sig_parts.append(f"{neighbor}/{filename}:missing")
+            selected = (clip_selection or "").strip()
+            if ((kwargs.get("frames_requested") or mode == MASK_MODE) and selected.startswith("clip_")
+                    and (locks or not kwargs.get("mask_locks"))
+                    and not custom_clip_path and not bridge_selection and not scene_cut_after_id
+                    and not export_replacement and os.path.isfile(idx_path)):
+                clips = load_project_index(p_name).get("clips", [])
+                by_id = {item["clip_id"]: item for item in clips}
+                if selected in by_id:
+                    for neighbor in neighbors:
+                        sig_parts.append(json.dumps(by_id.get(neighbor), sort_keys=True))
+                    folder = get_clip_dir(p_name, selected, ensure=False)
+                    signature = []
+                    with os.scandir(folder) as files:
+                        for entry in files:
+                            if entry.is_file(follow_symlinks=False):
+                                stat = entry.stat(follow_symlinks=False)
+                                signature.append((entry.name, stat.st_mtime_ns, stat.st_size))
+                    seen = set()
+                    while selected in by_id and selected not in seen:
+                        seen.add(selected)
+                        item = by_id[selected]
+                        sig_parts.append(json.dumps(item, sort_keys=True))
+                        selected = item.get("parent_clip_id")
+                    return "|".join(sig_parts + [folder, str(sorted(signature))])
             if os.path.isfile(idx_path):
                 st = os.stat(idx_path)
                 sig_parts.append(f"{st.st_mtime_ns}:{st.st_size}")
@@ -1837,6 +2070,8 @@ class MiniMaxClipBinPickerNode:
 
             # Explicit root selection must not resolve to the latest saved clip.
             selected_initial = (clip_selection or "").strip().lower() == "initial"
+            if mode == MASK_MODE and (selected_initial or not clips):
+                raise ValueError("遮罩重绘需要先选中一个已有镜头。")
             if selected_initial and mode.startswith("Strict Chaining"):
                 raise ValueError("Strict Chaining requires a clip; choose Auto or Force Initial to generate a new root.")
             is_initial_mode = mode.startswith("Force Initial") or (
@@ -1936,13 +2171,16 @@ class MiniMaxClipBinPickerNode:
                 target_clip_id = target_clip["clip_id"]
             else:
                 # Substring / exact match
-                matched = [c for c in clips if sel in c.get("clip_id", "") or sel in c.get("shot_tag", "")]
+                matched = [c for c in clips if c.get("clip_id") == sel]
+                if not matched:
+                    matched = [c for c in clips if sel in c.get("clip_id", "") or sel in c.get("shot_tag", "")]
                 if matched:
                     target_clip_id = matched[0]["clip_id"]
                 else:
                     target_clip_id = sel
 
         video, audio, tail_tensor, first_tensor, meta_dict = load_clip_asset(p_name, target_clip_id)
+        original_steps = int(video.shape[2])
 
         parent_end_steps: Optional[int] = None
         parent_end_frames: Optional[int] = None
@@ -1963,12 +2201,11 @@ class MiniMaxClipBinPickerNode:
                     cut_audio_ticks = min(int(audio.shape[-1]), int(round(cut_full_frames * 40.0 / 24.0)))
                     if cut_audio_ticks > 0:
                         audio = audio[..., :cut_audio_ticks].contiguous()
-                video_file = str(meta_dict.get("video_file") or "").strip()
-                if video_file:
+                video_path = clip_video_path(get_clip_dir(p_name, target_clip_id), meta_dict.get("video_file"))
+                if video_path and not kwargs.get("frames_requested"):
                     try:
-                        clip_dir = get_clip_dir(p_name, target_clip_id)
                         extracted = _extract_video_frame_tensor(
-                            os.path.join(clip_dir, video_file),
+                            str(video_path),
                             max(0, cut_body_frames - 1),
                         )
                         if extracted is not None:
@@ -1987,6 +2224,18 @@ class MiniMaxClipBinPickerNode:
 
         out_latent = pack_av_latent(video, audio)
         out_latent.update(decode_state(meta_dict, meta_dict))
+        if mode == MASK_MODE:
+            out_latent["minimax_mask_requested"] = True
+        out_latent["minimax_clip_source"] = {
+            "project": p_name, "clip_id": target_clip_id,
+            "original_steps": original_steps, "video_file": meta_dict.get("video_file"),
+            "mask_locks": kwargs.get("mask_locks", ""),
+            "prefix": int(meta_dict.get("minimax_prefix_frames") or 0),
+            "parent_clip_id": meta_dict.get("parent_clip_id") or "",
+            "link_type": meta_dict.get("link_type") or "continue",
+            "parent_end_steps": meta_dict.get("parent_end_steps"),
+            "parent_end_frames": meta_dict.get("parent_end_frames"),
+        }
 
         # Legacy Clip Bin backfill: if this continuation clip predates 4-point framing-matched sink anchors
         # or v2.2 spectral/photometric baseline persistence, walk parent_clip_id back to Segment 1.
@@ -2113,11 +2362,16 @@ class MiniMaxClipBinTreePickerNode(MiniMaxClipBinPickerNode):
     an interactive branching DAG tree view for exploring non-linear story branches.
     """
 
+    RETURN_TYPES = MiniMaxClipBinPickerNode.RETURN_TYPES + ("IMAGE",)
+    RETURN_NAMES = MiniMaxClipBinPickerNode.RETURN_NAMES + ("video_frames",)
+
     @classmethod
     def INPUT_TYPES(cls):
         types = super().INPUT_TYPES()
         import copy
         types = copy.deepcopy(types)
+        types["required"]["mode"][0].append(MASK_MODE)
+        types["hidden"] = {"frames_requested": "BOOLEAN"}
         for port in ("video_vae", "audio_vae"):
             types["optional"][port] = ("VAE", {"tooltip": "H3 VAE for video import (optional)"})
         types["optional"]["view_mode"] = ([
@@ -2128,6 +2382,27 @@ class MiniMaxClipBinTreePickerNode(MiniMaxClipBinPickerNode):
             "tooltip": "【界面展现模式】分支血缘拓扑树 或 卡片横向滚动流（亦可在节点界面顶部一键切换）"
         })
         return types
+
+    def pick_clip(self, *args, **kwargs):
+        output = super().pick_clip(*args, **kwargs)
+        result = output["result"]
+        frames = None
+        if kwargs.get("frames_requested"):
+            latent = result[0]
+            source = (latent or {}).get("minimax_clip_source")
+            if not source:
+                raise ValueError("视频帧输出需要选中已有镜头。请检查是否有独立预览在读取 video_frames。")
+            video, _ = _unpack_latent(latent)
+            phase = int(latent.get("minimax_video_start_step", 0))
+            bounds = latent_boundaries(source["original_steps"], phase)
+            directory = get_clip_dir(source["project"], source["clip_id"], ensure=False)
+            path = clip_video_path(directory, source["video_file"])
+            frames = visible_frames(path, video, bounds[-1], source["prefix"], bounds[video.shape[2]],
+                                    kwargs.get("video_vae"), decode_video_continuous)
+            if video.shape[2] < source["original_steps"]:
+                result = (latent, frames[-1:].clone(), *result[2:])
+        output["result"] = (*result, frames)
+        return output
 
     CATEGORY = "MiniMaxH3/ClipBin"
 
@@ -2160,6 +2435,7 @@ class MiniMaxSafeVAEDecodeNode:
             logger.info("[Safe VAE Decode] No previous video latent provided (Initial Clip Mode). Passing through empty.")
             return (torch.empty((0, 768, 1344, 3), dtype=torch.float32),)
 
+        samples = _restore_edit(samples)
         v, _ = _unpack_latent(samples)
         if v is None:
             raw_s = samples.get("samples")
@@ -2203,6 +2479,7 @@ class MiniMaxSafeVAEDecodeAudioNode:
             logger.info("[Safe VAE Decode Audio] No previous audio latent provided (Initial Clip Mode). Passing through None.")
             return (None,)
 
+        samples = _restore_edit(samples)
         _, a = _unpack_latent(samples)
         if a is None:
             # Check if samples itself is an audio latent or dictionary
@@ -2671,6 +2948,7 @@ class MiniMaxContextAVVAEDecodeNode:
                     "tooltip": "可选：连接媒体库选择器的 clip_context 总线（与 prev_latent 二选一），自动读取上一段完整 Latent 参与合并无损解码。",
                 }),
             },
+            "hidden": {"graph": "PROMPT", "node_id": "UNIQUE_ID"},
         }
 
     RETURN_TYPES = ("IMAGE", "AUDIO", "INT")
@@ -2689,6 +2967,12 @@ class MiniMaxContextAVVAEDecodeNode:
     ) -> Tuple[torch.Tensor, Optional[Dict[str, Any]], int]:
         if prev_latent is None and isinstance(clip_context, dict):
             prev_latent = clip_context.get("prev_latent")
+        _check_edit_metadata(curr_latent, "curr_latent", kwargs.get("graph"), kwargs.get("node_id"), clip_context)
+        curr_latent = _restore_edit(curr_latent)
+        edit = curr_latent.get("minimax_edit_provenance")
+        if (edit is not None and edit.source) or curr_latent is prev_latent:
+            prev_latent = None
+        prev_latent = _restore_edit(prev_latent)
         images, audio_out, info = decode_single_clip_with_context(
             video_vae=video_vae,
             curr_latent=curr_latent,

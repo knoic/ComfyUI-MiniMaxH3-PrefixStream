@@ -71,7 +71,7 @@ class Element {
             head: new Element('head'), body: new Element('body') },
         window: { addEventListener() {}, removeEventListener() {} },
         app: {
-            registerExtension() {},
+            registerExtension(e) { this.extension = e; },
             extensionManager: { setting: { get: (k) => (k === 'Comfy.Locale' ? currentLocale : null) } },
         },
         api: { fetchApi: async (url, opts) => {
@@ -92,10 +92,20 @@ class Element {
         .replace(/^import .*;\r?\n/gm, '')
         .replaceAll('import.meta.url', '"https://localhost/extensions/clip_bin_picker.js"');
     vm.runInContext(source, context);
+    class OldTree {
+        outputs = Array.from({length: 7}, (_, i) => ({name: String(i), links: [i]}));
+        addOutput(name, type) { this.outputs.push({name, type}); }
+    }
+    await context.app.extension.beforeRegisterNodeDef(OldTree, {name: 'MiniMaxClipBinTreePicker'});
+    const restored = new OldTree();
+    const oldSlots = restored.outputs.slice();
+    restored.onConfigure();
+    restored.onConfigure();
+    assert.deepEqual(restored.outputs, [...oldSlots, {name: 'video_frames', type: 'IMAGE'}]);
     for (const [edge, picture, canvas] of [
         [0, [432, 768], [1344, 768]],
-        [-1, [1080, 1920], [1088, 1920]],
-        [1280, [720, 1280], [736, 1280]],
+        [-1, [1088, 1934], [1088, 1920]],
+        [1280, [736, 1308], [736, 1280]],
     ]) {
         const size = context.importDimensions(1080, 1920, edge, [1344, 768]);
         assert.deepEqual([...size.picture], picture);
@@ -229,7 +239,7 @@ class Element {
     initialCard.onclick();
     assert.equal(node.widgets.find(w => w.name === 'clip_selection').value, 'initial');
     await drainTimers();
-    assert.equal(listeners.size, 2);
+    assert.equal(listeners.size, 3);
     node.onRemoved();
     await drainTimers();
     assert.equal(listeners.size, 0, 'deleted nodes release API subscriptions');
@@ -237,7 +247,9 @@ class Element {
 
     // Test 2: Tree View with MiniMaxClipBinTreePicker
     const beforeCount = elements.length;
+    const maskLocks = {name: 'mask_locks', value: ''};
     const treeNode = { id: 2, type: 'MiniMaxClipBinTreePicker', size: [680, 440], addDOMWidget() {}, setSize() {}, widgets: [
+        maskLocks,
         { name: 'project_name', value: hostile }, { name: 'mode', value: 'Auto (首段全新 / 后续自动接力)' },
         { name: 'clip_selection', value: hostile }, { name: 'filter_rating', value: 'All' },
         { name: 'view_mode', value: 'Tree (关系树)' },
@@ -281,6 +293,41 @@ class Element {
     assert.equal(treeNode.widgets.find(w => w.name === 'clip_selection').value, 'latest', 'auto pill switches back to latest');
     await drainTimers();
     assert.equal(exportBtn.disabled, false, 'export-only button re-enabled in latest mode');
+    const maskBtn = treeEls.find(e => e.dataset?.modeKey === 'mask');
+    assert.ok(maskBtn && maskBtn.style.display !== 'none');
+    assert.match(maskBtn.innerText, /遮罩重绘/);
+    assert.equal(maskBtn.parentNode.children[1], maskBtn);
+    const treeMode = treeNode.widgets.find(w => w.name === 'mode');
+    maskBtn.onclick();
+    assert.match(treeMode.value, /^Auto/, 'missing mask inputs cannot arm generation');
+    const applier = {
+        id: 3, type: 'MiniMaxPrefixCacheApplier',
+        inputs: [{name: 'context_latent', link: 1}, {name: 'target_latent', link: 2}, {name: 'mask', link: 3}],
+    };
+    treeNode.graph = {
+        _nodes: [treeNode, applier, {id: 4, type: 'MiniMaxH3ReferenceToVideo'}, {id: 5, type: 'VideoMaskGenerator'}],
+        links: {1: {origin_id: treeNode.id, origin_slot:0}, 2: {origin_id: 4}, 3: {origin_id: 5}},
+    };
+    listeners.get('graphChanged')();
+    await drainTimers();
+    assert.equal(treeNode._minimaxTreeScene.ghostSpec.kind, 'continue');
+    maskBtn.onclick();
+    await drainTimers();
+    assert.equal(treeMode.value, 'Mask Edit (遮罩重绘)');
+    assert.match(maskBtn.className, /active/);
+    const maskScene = treeNode._minimaxTreeScene;
+    assert.equal(maskScene.ghostSpec.kind, 'mask_edit');
+    assert.equal(maskScene.repaintMarkers[0].sourceId, clip1.clip_id);
+    const [leftLock, rightLock] = treeEls.filter(e => e.className === 'minimax-mask-lock');
+    assert.equal(leftLock.disabled, true);
+    assert.equal(rightLock.disabled, false);
+    rightLock.onclick();
+    assert.equal(JSON.parse(maskLocks.value).right, hostile);
+    assert.equal(maskScene.ghostRejoinEdge.toId, hostile);
+    autoSegBtn.onclick();
+    await drainTimers();
+    assert.equal(treeNode._minimaxTreeScene.ghostSpec.kind, 'continue');
+    assert.equal(applier.inputs[2].link, 3);
     for (const value of htmlWrites) {
         assert.ok(!value.includes('<img'), 'metadata in tree must never become an HTML image element');
         assert.ok(!value.includes(hostile), 'metadata in tree must be escaped in every HTML sink');
