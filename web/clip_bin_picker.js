@@ -1015,13 +1015,24 @@ async function queueVideoImport(prompt, status) {
 
 // Keep the estimate consistent with engine.video_import.canvas.
 function importDimensions(width, height, edge, target) {
-    let size = edge > 0 ? edge : Math.max(width, height);
-    if (!edge && !target && width * height > 768 * 1344)
-        size = Math.floor(size * Math.sqrt(768 * 1344 / (width * height)) / 32) * 32;
     const fit = !edge && target;
-    const scale = fit ? Math.min(target[0] / width, target[1] / height) : size / Math.max(width, height);
-    const picture = [width, height].map(d => Math.max(1, Math.round(d * scale)));
-    const canvas = fit || picture.map(d => Math.ceil(d / 32) * 32);
+    let canvas;
+    if (fit) {
+        canvas = target;
+    } else {
+        let size = edge > 0 ? edge : Math.max(width, height);
+        if (!edge && width * height > 768 * 1344)
+            size = Math.floor(size * Math.sqrt(768 * 1344 / (width * height)) / 32) * 32;
+        const scale = size / Math.max(width, height);
+        const initial = [width, height].map(d => Math.max(1, Math.round(d * scale)));
+        canvas = initial.map(d => Math.ceil(d / 32) * 32);
+    }
+    const cover = Math.max(canvas[0] / width, canvas[1] / height);
+    const contain = Math.min(canvas[0] / width, canvas[1] / height);
+    const picture = 1 - contain / cover <= 0.10
+        ? [Math.max(canvas[0], Math.round(width * cover)), Math.max(canvas[1], Math.round(height * cover))]
+        : [Math.min(canvas[0], Math.max(1, Math.round(width * contain))),
+           Math.min(canvas[1], Math.max(1, Math.round(height * contain)))];
     return { picture, canvas };
 }
 
@@ -1096,8 +1107,8 @@ function openImportDialog(node, project, parent, clips, onDone) {
         customLabel.hidden = mode.value !== "custom";
         const edge = edgeValue();
         submit.disabled = true;
-        dimensions.textContent = label("锁定原片比例，居中补黑边，不裁剪。",
-            "Original aspect ratio, padded without cropping.");
+        dimensions.textContent = label("自动适配：小幅比例差居中裁切（不补黑边），大比例差补黑边。",
+            "Auto fit: center-crop small mismatches, pad large aspect gaps.");
         dimensions.classList.remove("invalid");
         if (!customLabel.hidden && (!Number.isInteger(edge) || edge < 32 || edge > 4096)) {
             dimensions.textContent = label("请输入 32 至 4096 的整数。", "Enter an integer from 32 to 4096.");
@@ -1113,9 +1124,15 @@ function openImportDialog(node, project, parent, clips, onDone) {
                 dimensions.classList.add("invalid");
                 return;
             }
-            dimensions.textContent = label("等比画面 ", "Picture ") + picture.join(" × ") +
-                (picture[0] === w && picture[1] === h ? "" :
-                    label(" · 补黑边后入库 ", " · Padded to ") + canvas.join(" × "));
+            if (picture[0] > w || picture[1] > h) {
+                dimensions.textContent = label("等比铺满 ", "Cover ") + picture.join(" × ") +
+                    label(" · 居中裁切入库 ", " · Center-cropped to ") + canvas.join(" × ");
+            } else if (picture[0] < w || picture[1] < h) {
+                dimensions.textContent = label("等比画面 ", "Picture ") + picture.join(" × ") +
+                    label(" · 比例差异较大，已补黑边至 ", " · Large aspect gap, padded to ") + canvas.join(" × ");
+            } else {
+                dimensions.textContent = label("等比画面 ", "Picture ") + picture.join(" × ");
+            }
             if (target && (target[0] !== w || target[1] !== h))
                 dimensions.textContent += label("。与项目尺寸不同，整链导出建议选自动。",
                     ". For a matching export size, choose Auto.");

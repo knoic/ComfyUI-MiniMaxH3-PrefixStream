@@ -34,8 +34,11 @@ def display_size(video):
     return (height, width) if int(rotation) % 180 == 90 else (width, height)
 
 
+AUTO_CROP_MAX_LOSS = 0.10
+
+
 def canvas(project, parent, width, height, long_edge=0):
-    """Return padded canvas and visible picture dimensions in pixels."""
+    """Return 32-aligned canvas and scaled dimensions (auto-crop <= 10%, else pad)."""
     if type(long_edge) is not int or long_edge not in (-1, 0) and not 32 <= long_edge <= 4096:
         raise ValueError("长边需为 32 至 4096 之间的整数")
     clips = load_project_index(project).get("clips", [])
@@ -51,17 +54,25 @@ def canvas(project, parent, width, height, long_edge=0):
                 target = shape[4] * 16, shape[3] * 16
                 break
     if target:
-        scale = min(target[0] / width, target[1] / height)
+        w, h = target
     else:
         edge = long_edge if long_edge > 0 else max(width, height)
         if long_edge == 0 and width * height > 768 * 1344:
             edge = math.floor(edge * math.sqrt(768 * 1344 / (width * height)) / 32) * 32
         scale = edge / max(width, height)
-    picture = tuple(max(1, math.floor(d * scale + .5)) for d in (width, height))
-    w, h = target or tuple((d + 31) // 32 * 32 for d in picture)
+        initial = tuple(max(1, math.floor(d * scale + .5)) for d in (width, height))
+        w, h = tuple((d + 31) // 32 * 32 for d in initial)
     if min(w, h) < 32 or max(w, h) > 4096 or w * h > 2097152:
         raise ValueError("入库尺寸过大，请选择较小的长边（最多 2,097,152 像素）")
-    return w, h, *picture
+    cover = max(w / width, h / height)
+    contain = min(w / width, h / height)
+    if 1.0 - contain / cover <= AUTO_CROP_MAX_LOSS:
+        pw = max(w, math.floor(width * cover + .5))
+        ph = max(h, math.floor(height * cover + .5))
+    else:
+        pw = min(w, max(1, math.floor(width * contain + .5)))
+        ph = min(h, max(1, math.floor(height * contain + .5)))
+    return w, h, pw, ph
 
 
 def run_media(args):
@@ -99,8 +110,13 @@ def read_segment(path, project, parent, start, end, keep_audio, long_edge=0):
         raise ValueError("所选视频不足 5 帧，请扩大区间")
     skip = (count - 5) % 17
     frames = count - skip
-    vf = (f"{fps},trim=start_frame={skip},setpts=PTS-STARTPTS,"
-          f"scale={pw}:{ph},format=rgb24,setsar=1,pad={w}:{h}:{(w-pw)//2}:{(h-ph)//2}:black")
+    if pw > w or ph > h:
+        fit_vf = f"scale={pw}:{ph},crop={w}:{h}:{(pw-w)//2}:{(ph-h)//2},format=rgb24,setsar=1"
+    elif pw < w or ph < h:
+        fit_vf = f"scale={pw}:{ph},format=rgb24,setsar=1,pad={w}:{h}:{(w-pw)//2}:{(h-ph)//2}:black"
+    else:
+        fit_vf = f"scale={pw}:{ph},format=rgb24,setsar=1"
+    vf = f"{fps},trim=start_frame={skip},setpts=PTS-STARTPTS,{fit_vf}"
     has_audio = keep_audio and any(s["codec_type"] == "audio" for s in info["streams"])
     start += skip / 24
     info = dict(filename=path.name, start=start, end=start + frames / 24, audio=has_audio,
