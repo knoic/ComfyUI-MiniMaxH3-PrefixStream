@@ -7,7 +7,7 @@
 Generate the first shot, then extend the video and audio one clip at a time. Branch mid-clip to try a different take while keeping the original. Select a route in the storyboard tree and export it in one continuous decode pass.
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.5.0-blue.svg)]()
+[![Version](https://img.shields.io/badge/version-2.5.2-blue.svg)]()
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-green.svg)]()
 [![Model](https://img.shields.io/badge/model-MiniMax--H3-orange.svg)]()
 
@@ -46,6 +46,13 @@ https://github.com/user-attachments/assets/6366a7d1-8607-4f9c-bf29-95c7ac4cd92b
 ## 📦 Latest Updates
 
 <a id="import-video"></a>
+
+### v2.5.2 · Auto center-crop import, reduced cycle flicker, and cleaner bridge seams
+
+- Clip Bin video import now auto-fits by aspect difference: small mismatches (`<= 10%` crop loss, such as 32-pixel alignment) cover-scale and center-crop without black bars, while large aspect gaps still pad to preserve framing.
+- Bridge / tail-connect calibration now runs exact per-phase (`0..4`) 9-channel photometric alignment, late-approach full-24ch manifold alignment, wide 2D macro lighting alignment, and structure/motion-gated medium-scale local photometric convergence, paired with left-seam guards (disabling prefix noise aug on `< 5`-step prefixes and ramping attention/AdaIN from the left boundary).
+- Root-anchored per-cycle photometric calibration now linearly interpolates deltas across valid cycles and blends single-step `p0` adjustments toward adjacent `p1..4` shifts, reducing 17-frame luminance ripple when `spectral_clamp_strength` is enabled.
+- When `Deep Sink` is used on `ref2va` continuations that already supply an external `ref_video`, FL2VA `cond` keyframe injection is automatically skipped (while keeping spectral clamp, DiT feature guard, and tail noise aug active) to prevent end-frame pose snapping back to the root anchor.
 
 ### v2.5.1 · Fix continuation color/brightness drift and loop seams
 

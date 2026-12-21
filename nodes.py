@@ -405,6 +405,17 @@ def _has_audio_reference(conditioning: Any) -> bool:
     return False
 
 
+def _has_video_reference(conditioning: Any) -> bool:
+    """Return True when conditioning carries an external reference video track (ref2va editing)."""
+    for item in conditioning or []:
+        if not isinstance(item, (list, tuple)) or len(item) != 2 or not isinstance(item[1], dict):
+            continue
+        for ref in item[1].get("minimax_refs") or []:
+            if isinstance(ref, dict) and ref.get("kind") in ("video", "video_audio"):
+                return True
+    return False
+
+
 def _keep_window_keyframes(conditioning: Any, protected_frames: int, end_frame: Optional[int] = None):
     """Keep native keyframes within the editable frame interval."""
     if not conditioning:
@@ -667,7 +678,15 @@ class MiniMaxPrefixCacheApplierNode:
             spectral_clamp = max(0.0, min(1.0, float(getattr(cfg, "spectral_clamp_strength", 0.0) or 0.0)))
             feature_guard = max(0.0, min(1.0, float(getattr(cfg, "dit_feature_guard", 0.0) or 0.0)))
             ref_balance = max(1.0, min(2.5, float(getattr(cfg, "ref_lighting_balance", 1.0) or 1.0)))
-            root_spectral = ctx_target.get(ROOT_SPECTRAL_BASELINE_KEY)
+            root_spectral = None
+            right_v_ctx = resolved_bridge.get("right_video")
+            if right_v_ctx is not None and torch.is_tensor(right_v_ctx) and right_v_ctx.ndim == 5 and right_v_ctx.shape[2] >= 2:
+                root_spectral = extract_root_spectral_baseline(
+                    right_v_ctx,
+                    source_start_step=int(resolved_bridge.get("right_phase", 0)),
+                )
+            if not root_spectral:
+                root_spectral = ctx_target.get(ROOT_SPECTRAL_BASELINE_KEY)
             if not root_spectral and v_ctx is not None:
                 root_spectral = extract_root_spectral_baseline(
                     v_ctx,
@@ -863,19 +882,26 @@ class MiniMaxPrefixCacheApplierNode:
                 effective_origin = 0
                 active_anchors = []
                 if anchor_count > 0 and sink_bank:
-                    target_frames = latent_steps_to_pixel_frames(int(target_video.shape[2]))
-                    ctx_steps = int(plan["context_steps"])
-                    seam_ref = out_v[:, :, max(0, ctx_steps - 1):ctx_steps] if (deep_sink and ctx_steps > 0) else None
-                    active_anchors, effective_origin = select_active_sink_anchors(
-                        sink_bank,
-                        anchor_count=anchor_count,
-                        global_origin_frame=curr_global_origin,
-                        target_frames=target_frames,
-                        relative_gap_frames=(DEEP_SINK_GAP_FRAMES if deep_sink else None),
-                        reference_latent=seam_ref,
-                    )
-                    if active_anchors:
-                        out_cond = inject_sink_anchor_keyframes(out_cond, active_anchors)
+                    if _has_video_reference(out_cond):
+                        logger.info(
+                            "[Anchor Sink%s] External ref_video detected; skipping FL2VA cond anchor injection "
+                            "to avoid end-frame pose snapping while keeping spectral clamp / DiT guard / tail aug active.",
+                            " Deep60s+" if deep_sink else "",
+                        )
+                    else:
+                        target_frames = latent_steps_to_pixel_frames(int(target_video.shape[2]))
+                        ctx_steps = int(plan["context_steps"])
+                        seam_ref = out_v[:, :, max(0, ctx_steps - 1):ctx_steps] if (deep_sink and ctx_steps > 0) else None
+                        active_anchors, effective_origin = select_active_sink_anchors(
+                            sink_bank,
+                            anchor_count=anchor_count,
+                            global_origin_frame=curr_global_origin,
+                            target_frames=target_frames,
+                            relative_gap_frames=(DEEP_SINK_GAP_FRAMES if deep_sink else None),
+                            reference_latent=seam_ref,
+                        )
+                        if active_anchors:
+                            out_cond = inject_sink_anchor_keyframes(out_cond, active_anchors)
                 if effective_origin > 0 or tail_aug > 0.0 or spectral_clamp > 0.0 or feature_guard > 0.0 or ref_balance > 1.0 + 1e-4:
                     model = attach_anchor_sink_wrapper(
                         model,

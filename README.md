@@ -7,7 +7,7 @@
 生成第一个镜头后，逐段续写画面和声音。想试试另一种走向时，可以从镜头中途分叉，保留原来的版本。最后在镜头树中选定路线，连续解码并导出。
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.5.0-blue.svg)]()
+[![Version](https://img.shields.io/badge/version-2.5.2-blue.svg)]()
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-green.svg)]()
 [![Model](https://img.shields.io/badge/model-MiniMax--H3-orange.svg)]()
 
@@ -46,6 +46,13 @@ https://github.com/user-attachments/assets/6366a7d1-8607-4f9c-bf29-95c7ac4cd92b
 ## 📦 最新更新
 
 <a id="import-video"></a>
+
+### v2.5.2 · 自动居中裁切导入、去周期闪烁与闭环接缝修复
+
+- 视频导入改为自动适配：32 像素对齐等小幅比例差（裁切损失 ≤ 10%）自动等比铺满并居中裁切，不再引入黑边导致后续续写和闭环尺度跳变；大比例差（如横竖屏混用）自动补黑边保留构图。
+- 尾接续/闭环校准改为严格同相位（0..4）9 通道光度 + 末端全 24 通道全局对齐，以及宏观 2D 光照场和结构/运动双门控的中尺度局部色差收敛；同时收紧左缝保护（短前缀禁用左端加噪、光影与特征护盾从左缝平滑起坡），避免桥接首尾发色、主体亮度与动作跳变。
+- 频谱/光度根锚定校准改为跨周期步进连续线性插值，单步 `p0` 帧跟随相邻 `p1..4` 修正曲线，减少开启 `spectral_clamp_strength` 时的 17 帧周期亮度轻闪。
+- 含外部参考视频（`ref_video` / `ref2va`）的续写镜头启用 `Deep Sink` 时，自动跳过 FL2VA `cond` 静态关键帧注入（保留频谱限幅、DiT 护盾与尾噪增强），避免镜头末尾姿态吸附回首段参考帧。
 
 ### v2.5.1 · 修复接续亮色漂移与闭环接缝
 

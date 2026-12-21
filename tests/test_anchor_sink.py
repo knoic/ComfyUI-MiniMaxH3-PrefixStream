@@ -1457,6 +1457,90 @@ class TestAnchorSink(unittest.TestCase):
         self.assertTrue(torch.equal(out_vel[:, :, :2], vel[:, :, :2]))
         self.assertTrue(torch.equal(out_vel[:, :, 22:], vel[:, :, 22:]))
 
+    def test_v252_deep_sink_skips_fl2va_cond_when_ref_video_present(self):
+        cond_ref_vid = [[torch.zeros(1, 4, 16), {
+            "minimax_refs": [
+                {"kind": "image", "latent": torch.randn(1, 24, 1, 8, 8), "latent_h": 8, "latent_w": 8},
+                {"kind": "video_audio", "latent": torch.randn(1, 24, 12, 8, 8), "latent_t": 12, "latent_h": 8, "latent_w": 8, "ref_audio_t": 40},
+            ],
+        }]]
+        cond_ref_img_only = [[torch.zeros(1, 4, 16), {
+            "minimax_refs": [{"kind": "image", "latent": torch.randn(1, 24, 1, 8, 8), "latent_h": 8, "latent_w": 8}],
+        }]]
+        self.assertTrue(nodes._has_video_reference(cond_ref_vid))
+        self.assertFalse(nodes._has_video_reference(cond_ref_img_only))
+        self.assertFalse(nodes._has_video_reference([]))
+
+        cfg_node = nodes.MiniMaxPrefixCacheConfigNode()
+        (cfg,) = cfg_node.create_config(
+            cache_mode="Native Masked AV (Recommended)",
+            continuation_frames="5",
+            anchor_sink_mode="Deep Sink (60s+ 相对锚定)",
+            tail_noise_aug=0.06,
+            spectral_clamp_strength=0.60,
+            dit_feature_guard=0.55,
+        )
+        v1 = torch.randn(1, 24, 22, 8, 8)
+        a1 = torch.randn(1, 32, 2, 120)
+        ctx = nodes.pack_av_latent(v1, a1)
+        ctx["minimax_video_start_step"] = 0
+        ctx["minimax_audio_start_tick"] = 0
+        ctx["minimax_global_origin_frame"] = 100
+        tgt = nodes.pack_av_latent(torch.zeros_like(v1), torch.zeros_like(a1))
+        model = _DummyModelPatcher(diffusion_model=_DummyDiffusionModel(num_blocks=50))
+        applier = nodes.MiniMaxPrefixCacheApplierNode()
+
+        with mock.patch.object(nodes, "_require_native_masked_av_support", return_value=None):
+            patched, out_cond, _, _ = applier.apply_cache(
+                model=model,
+                conditioning=cond_ref_vid,
+                cache_config=cfg,
+                context_latent=ctx,
+                target_latent=tgt,
+            )
+        # FL2VA cond keyframe must NOT be injected when external ref_video is present
+        kfs = out_cond[0][1].get("minimax_keyframes") or []
+        self.assertFalse(any(kf.get("_minimax_sink_anchor") for kf in kfs))
+        # Spectral clamp, DiT guard, and tail noise aug must STILL be attached
+        self.assertTrue(any("minimax_h3_anchor_sink" in d for d in patched.wrappers.values()))
+        self.assertTrue(any("minimax_h3_root_calib_outer" in d for d in patched.wrappers.values()))
+        self.assertTrue(patched.model_options["transformer_options"]["minimax_h3_feature_guard_active"])
+
+    def test_v252_bridge_24ch_global_and_structure_gated_medium_photometric_convergence(self):
+        from pipeline.anchor_sink import bridge_calibrate_video_latent
+
+        torch.manual_seed(252)
+        h, w = 24, 24
+        # Realistic temporally correlated 5-step cycle (right[1..4] share coherent static structure)
+        base_f = torch.randn(1, 24, 1, h, w) * 0.6
+        base = base_f.repeat(1, 1, 5, 1, 1) + torch.randn(1, 24, 5, h, w) * 0.05
+        # Build [lead=5 | body=25 | right=5] -> total 35 steps
+        seq = torch.cat([base] * 7, dim=2).clone()
+        # Inject global ch16 drift + localized hair-crown photometric shift (top-center patch) on body
+        seq[:, 16, 5:30] += 0.40
+        seq[:, 2, 5:30, 4:10, 8:16] += 0.35
+        seq[:, 8, 5:30, 4:10, 8:16] -= 0.45
+        # Make bottom-right patch structurally misaligned (negated non-photometric channels -> cos_sim = -1)
+        non_photo = [c for c in range(24) if c not in (0, 1, 2, 3, 4, 5, 8, 9, 13)]
+        seq[:, non_photo, 25:30, 14:22, 14:22] = -seq[:, non_photo, 25:30, 14:22, 14:22]
+        seq[:, 2, 25:30, 14:22, 14:22] += 0.35
+
+        cal = bridge_calibrate_video_latent(seq, lead_steps=5, keep_steps=30, strength=0.60)
+        self.assertTrue(torch.equal(cal[:, :, :5], seq[:, :, :5]))
+        self.assertTrue(torch.equal(cal[:, :, 30:], seq[:, :, 30:]))
+        # 1. Global ch16 drift at final step t=29 is strongly pulled toward right[4] (t=34)
+        ch16_bef = abs(float(seq[:, 16, 29].mean() - seq[:, 16, 34].mean()))
+        ch16_aft = abs(float(cal[:, 16, 29].mean() - cal[:, 16, 34].mean()))
+        self.assertLess(ch16_aft, ch16_bef * 0.35)
+        # 2. Aligned top-center patch (ch02, ch08) pulls strongly toward right[4]
+        ch8_bef = abs(float(seq[:, 8, 29, 5:9, 9:15].mean() - seq[:, 8, 34, 5:9, 9:15].mean()))
+        ch8_aft = abs(float(cal[:, 8, 29, 5:9, 9:15].mean() - cal[:, 8, 34, 5:9, 9:15].mean()))
+        self.assertLess(ch8_aft, ch8_bef * 0.55)
+        # 3. Misaligned bottom-right patch (cos_sim=-1) gets much less local pull than aligned top-center patch
+        ch2_aligned_drop = abs(float(seq[:, 2, 29, 5:9, 9:15].mean() - cal[:, 2, 29, 5:9, 9:15].mean()))
+        ch2_misaligned_drop = abs(float(seq[:, 2, 29, 16:20, 16:20].mean() - cal[:, 2, 29, 16:20, 16:20].mean()))
+        self.assertGreater(ch2_aligned_drop, ch2_misaligned_drop + 0.05)
+
 
 if __name__ == "__main__":
     unittest.main()
