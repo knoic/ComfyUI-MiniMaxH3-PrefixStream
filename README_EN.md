@@ -19,11 +19,13 @@ Generate the first shot, then extend the video and audio one clip at a time. Bra
 
 ## 🎬 Demo Video
 
-### [▶ Huang Rong tells a story about Peach Blossom Island · 50 seconds with Mandarin audio (MP4, 24.8 MB)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/download/v2.7.0/HuangRong_50s.mp4)
+### Huang Rong tells a story about Peach Blossom Island · 50 seconds with Mandarin audio
 
-[![Four frames from the demo showing a head shake, a hand against the cheek and a turn to the side](assets/readme/talking-head-50s.jpg)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/download/v2.7.0/HuangRong_50s.mp4)
+https://github.com/user-attachments/assets/52a7095d-1d66-4232-9cb3-2bd0e4bc36d7
 
-This AI-generated take spans ten clips. Watch the head shake at **31s**, the hand rising at **36s**, the cheek resting in the palm across the **41s** join, and the turn back to camera at **46s**. Click the preview to download the video.
+[Download the original MP4 (24.8 MB)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/download/v2.7.0/HuangRong_50s.mp4) · [View sample frames](assets/readme/talking-head-50s.jpg)
+
+This AI-generated take spans ten clips. Watch the head shake at **31s**, the hand rising at **36s**, the cheek resting in the palm across the **41s** join, and the turn back to camera at **46s**.
 
 **Settings** · 608 × 832 at 24 fps, DMAD LoRA 0.8, Euler / simple 6+1 steps, 158 frames per window and 39 frames of overlap. The demo uses the first 1,200 frames of the continuous lineage decode. [Talking Head setup and limits](docs/USER_GUIDE_EN.md#talking-head)
 

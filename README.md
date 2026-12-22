@@ -19,11 +19,13 @@
 
 ## 🎬 演示视频
 
-### [▶ 黄蓉讲桃花岛的故事 · 50 秒有声口播（MP4，24.8 MB）](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/download/v2.7.0/HuangRong_50s.mp4)
+### 黄蓉讲桃花岛的故事 · 50 秒有声口播
 
-[![黄蓉口播视频截图，依次为正面、摇头、托腮和侧身](assets/readme/talking-head-50s.jpg)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/download/v2.7.0/HuangRong_50s.mp4)
+https://github.com/user-attachments/assets/52a7095d-1d66-4232-9cb3-2bd0e4bc36d7
 
-这条 AI 生成视频从首段开始连续续写，共 10 段。**31 秒**开始摇头，**36 秒**抬手托腮，**41 秒**跨段保持托腮再放下手，**46 秒**转身回望。点击预览图可下载原片。
+[下载原片（MP4，24.8 MB）](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/download/v2.7.0/HuangRong_50s.mp4) · [查看动作截图](assets/readme/talking-head-50s.jpg)
+
+这条 AI 生成视频从首段开始连续续写，共 10 段。**31 秒**开始摇头，**36 秒**抬手托腮，**41 秒**跨段保持托腮再放下手，**46 秒**转身回望。
 
 **复现设置**　608 × 832，24 fps，DMAD LoRA 0.8，Euler / simple 6+1 步，每窗 158 帧，重叠 39 帧。沿镜头树连续解码后截取前 1,200 帧。[口播设置与适用范围](docs/USER_GUIDE_CN.md#talking-head)
 
