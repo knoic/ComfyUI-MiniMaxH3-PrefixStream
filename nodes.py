@@ -1535,6 +1535,53 @@ class MiniMaxCacheMonitorNode:
         return (report_str,)
 
 
+def _stat_path_sig(path: str) -> str:
+    try:
+        st = os.stat(path, follow_symlinks=False)
+        return f"{st.st_mtime_ns}:{st.st_size}"
+    except OSError:
+        return "missing"
+
+
+def _stat_clip_files_sig(
+    project_name: str,
+    clip_id: str,
+    filenames: Tuple[str, ...] = ("latent.safetensors", "meta.json"),
+) -> str:
+    try:
+        folder = get_clip_dir(project_name, clip_id, ensure=False)
+    except (OSError, ValueError):
+        return f"{clip_id}:invalid"
+    parts = [f"{fn}={_stat_path_sig(os.path.join(folder, fn))}" for fn in filenames]
+    return f"{clip_id}:" + ",".join(parts)
+
+
+def _stat_timeline_state_sig(project_name: str) -> str:
+    p_name = (project_name or "Video_Edit_Project").strip()
+    try:
+        proj_dir = get_project_dir(p_name, ensure=False)
+        tl_dir = os.path.join(proj_dir, ".timeline")
+        sig_parts = [
+            os.path.normcase(os.path.abspath(tl_dir)),
+            f"meta={_stat_path_sig(os.path.join(tl_dir, 'session_meta.json'))}",
+            f"master={_stat_path_sig(os.path.join(tl_dir, 'master_assembled.safetensors'))}",
+        ]
+        patches_dir = os.path.join(tl_dir, "patches")
+        if os.path.isdir(patches_dir):
+            entries = []
+            with os.scandir(patches_dir) as it:
+                for entry in it:
+                    if entry.is_file(follow_symlinks=False):
+                        st = entry.stat(follow_symlinks=False)
+                        entries.append((entry.name, st.st_mtime_ns, st.st_size))
+            sig_parts.append(f"patches={sorted(entries)}")
+        else:
+            sig_parts.append("no_patches")
+        return "|".join(sig_parts)
+    except Exception:
+        return f"{p_name}|stat_err"
+
+
 class MiniMaxSaveLatentNode:
     """Saves the complete joint MiniMax H3 AV latent to safetensors for seamless continuation.
     
@@ -1562,6 +1609,10 @@ class MiniMaxSaveLatentNode:
     OUTPUT_NODE = True
     FUNCTION = "save"
     CATEGORY = "MiniMaxH3/PrefixStream"
+
+    @classmethod
+    def IS_CHANGED(cls, **kwargs):
+        return float("nan")
 
     def save(
         self,
@@ -1655,11 +1706,12 @@ class MiniMaxLoadLatentNode:
     FUNCTION = "load"
     CATEGORY = "MiniMaxH3/PrefixStream"
 
-    def load(
-        self,
+    @classmethod
+    def _resolve_target_file(
+        cls,
         latent_path: str = "minimax_h3/clip",
-        clip_index: int = 1
-    ) -> Tuple[Dict[str, Any], str, str]:
+        clip_index: int = 1,
+    ) -> Tuple[str, str]:
         try:
             import folder_paths
             base_dir = folder_paths.get_output_directory()
@@ -1672,10 +1724,10 @@ class MiniMaxLoadLatentNode:
         else:
             full_target = p
 
+        parent_dir = os.path.dirname(full_target)
         if os.path.isfile(full_target):
             target_file = full_target
         else:
-            parent_dir = os.path.dirname(full_target)
             base_name = os.path.basename(full_target)
             if os.path.isdir(parent_dir):
                 if clip_index > 0:
@@ -1693,6 +1745,42 @@ class MiniMaxLoadLatentNode:
                         target_file = full_target
             else:
                 target_file = full_target
+        return target_file, parent_dir
+
+    @classmethod
+    def IS_CHANGED(
+        cls,
+        latent_path: str = "minimax_h3/clip",
+        clip_index: int = 1,
+        **kwargs,
+    ) -> str:
+        idx = int(clip_index or 0)
+        try:
+            target_file, parent_dir = cls._resolve_target_file(latent_path, idx)
+            sig_parts = [
+                str(latent_path or ""),
+                str(idx),
+                os.path.normcase(os.path.abspath(target_file)),
+                _stat_path_sig(target_file),
+            ]
+            if (idx <= 0 or not os.path.isfile(target_file)) and os.path.isdir(parent_dir):
+                entries = []
+                with os.scandir(parent_dir) as it:
+                    for entry in it:
+                        if entry.name.endswith(".safetensors") and entry.is_file(follow_symlinks=False):
+                            st = entry.stat(follow_symlinks=False)
+                            entries.append((entry.name, st.st_mtime_ns, st.st_size))
+                sig_parts.append(str(sorted(entries)))
+            return "|".join(sig_parts)
+        except OSError:
+            return f"{latent_path or ''}|{idx}|stat_err"
+
+    def load(
+        self,
+        latent_path: str = "minimax_h3/clip",
+        clip_index: int = 1
+    ) -> Tuple[Dict[str, Any], str, str]:
+        target_file, _ = self._resolve_target_file(latent_path, clip_index)
 
         if not os.path.exists(target_file):
             raise FileNotFoundError(f"MiniMaxLoadLatent: file not found at '{target_file}'")
@@ -1755,6 +1843,10 @@ class MiniMaxClipBinSaverNode:
     OUTPUT_NODE = True
     FUNCTION = "save_clip"
     CATEGORY = "MiniMaxH3/ClipBin"
+
+    @classmethod
+    def IS_CHANGED(cls, **kwargs):
+        return float("nan")
 
     def save_clip(
         self,
@@ -2069,7 +2161,8 @@ class MiniMaxClipBinPickerNode:
             str(kwargs.get("mask_locks") or ""),
         ]
         try:
-            proj_dir = get_project_dir(p_name)
+            proj_dir = get_project_dir(p_name, ensure=False)
+            sig_parts.append(os.path.normcase(os.path.abspath(proj_dir)))
             idx_path = os.path.join(proj_dir, ".bin_index.json")
             try:
                 locks = parse_mask_locks(kwargs.get("mask_locks"))
@@ -2113,17 +2206,106 @@ class MiniMaxClipBinPickerNode:
                         sig_parts.append(json.dumps(item, sort_keys=True))
                         selected = item.get("parent_clip_id")
                     return "|".join(sig_parts + [folder, str(sorted(signature))])
+            custom_p = (custom_clip_path or "").strip().strip('"').strip("'")
             if os.path.isfile(idx_path):
                 st = os.stat(idx_path)
                 sig_parts.append(f"{st.st_mtime_ns}:{st.st_size}")
+                try:
+                    clips = load_project_index(p_name).get("clips", [])
+                except Exception:
+                    clips = []
+                ref_ids = set()
+                mode_s = str(mode or "")
+                sel_s = (clip_selection or "").strip()
+                if not mode_s.startswith("Force Initial") and sel_s.lower() != "initial" and not custom_p:
+                    rating_s = str(filter_rating or "")
+                    min_stars = 1
+                    if rating_s.startswith("⭐⭐⭐⭐⭐"):
+                        min_stars = 5
+                    elif rating_s.startswith("⭐⭐⭐⭐"):
+                        min_stars = 4
+                    elif rating_s.startswith("⭐⭐⭐"):
+                        min_stars = 3
+                    filtered = [c for c in clips if c.get("rating", 3) >= min_stars] or clips
+                    if sel_s.lower() in ("latest", "", "0", "auto", "default"):
+                        if filtered and filtered[0].get("clip_id"):
+                            ref_ids.add(str(filtered[0]["clip_id"]))
+                    else:
+                        matched = [c for c in clips if c.get("clip_id") == sel_s]
+                        if not matched:
+                            matched = [c for c in clips if sel_s in c.get("clip_id", "") or sel_s in c.get("shot_tag", "")]
+                        if matched and matched[0].get("clip_id"):
+                            ref_ids.add(str(matched[0]["clip_id"]))
+                        else:
+                            ref_ids.add(sel_s)
+                for raw_ref in (scene_cut_after_id, export_start_clip_id):
+                    ref_s = (raw_ref or "").strip()
+                    if not ref_s:
+                        continue
+                    if ref_s.lower() in ("latest", "auto", "0", "default"):
+                        if clips and clips[0].get("clip_id"):
+                            ref_ids.add(str(clips[0]["clip_id"]))
+                    else:
+                        ref_ids.add(ref_s)
+                exp_rep_s = (export_replacement or "").strip()
+                if exp_rep_s:
+                    if exp_rep_s.startswith("{"):
+                        try:
+                            rep_obj = json.loads(exp_rep_s)
+                        except Exception:
+                            rep_obj = None
+                        if isinstance(rep_obj, dict):
+                            for key in ("merge_clip_id", "replacement_clip_id"):
+                                val = rep_obj.get(key)
+                                if isinstance(val, str) and val.strip():
+                                    ref_ids.add(val.strip())
+                            rep_map = rep_obj.get("replacements")
+                            if isinstance(rep_map, dict):
+                                for k, v in rep_map.items():
+                                    if isinstance(k, str) and k.strip():
+                                        ref_ids.add(k.strip())
+                                    if isinstance(v, str) and v.strip():
+                                        ref_ids.add(v.strip())
+                    elif exp_rep_s.lower() in ("latest", "auto", "0", "default"):
+                        if clips and clips[0].get("clip_id"):
+                            ref_ids.add(str(clips[0]["clip_id"]))
+                    else:
+                        ref_ids.add(exp_rep_s)
+                bridge_s = (bridge_selection or "").strip()
+                if bridge_s:
+                    try:
+                        bridge_obj = json.loads(bridge_s)
+                    except Exception:
+                        bridge_obj = None
+                    if isinstance(bridge_obj, dict):
+                        for key in ("left_clip_id", "rejoin_clip_id", "clip_id", "original_clip_id"):
+                            val = bridge_obj.get(key)
+                            if isinstance(val, str) and val.strip():
+                                ref_ids.add(val.strip())
+                for cid in sorted(ref_ids):
+                    if cid and cid != "[INITIAL_GENERATION]":
+                        sig_parts.append(_stat_clip_files_sig(p_name, cid))
             else:
                 sig_parts.append("no_index")
-            custom_p = (custom_clip_path or "").strip().strip('"').strip("'")
-            if custom_p and os.path.isdir(custom_p):
-                meta_p = os.path.join(custom_p, "meta.json")
-                if os.path.isfile(meta_p):
-                    mst = os.stat(meta_p)
-                    sig_parts.append(f"custom:{mst.st_mtime_ns}:{mst.st_size}")
+                if os.path.isdir(proj_dir):
+                    dir_entries = []
+                    with os.scandir(proj_dir) as it:
+                        for entry in it:
+                            if entry.is_dir(follow_symlinks=False):
+                                dir_entries.append((
+                                    entry.name,
+                                    _stat_path_sig(os.path.join(entry.path, "latent.safetensors")),
+                                    _stat_path_sig(os.path.join(entry.path, "meta.json")),
+                                ))
+                    sig_parts.append(str(sorted(dir_entries)))
+            if custom_p:
+                if os.path.isdir(custom_p):
+                    for fn in ("latent.safetensors", "meta.json", "first_frame.png", "tail_frame.png"):
+                        sig_parts.append(f"custom_dir:{fn}={_stat_path_sig(os.path.join(custom_p, fn))}")
+                elif os.path.isfile(custom_p):
+                    sig_parts.append(f"custom_file:{_stat_path_sig(custom_p)}")
+                else:
+                    sig_parts.append("custom:missing")
         except Exception:
             sig_parts.append("stat_err")
         return "|".join(sig_parts)
@@ -2693,6 +2875,50 @@ class MiniMaxVideoChunkSlicerNode:
         # Allow backward-compatibility with saved workflows that had shifted widget indices
         return True
 
+    @classmethod
+    def IS_CHANGED(
+        cls,
+        video_file: str = "",
+        project_name: str = "Video_Edit_Project",
+        chunk_length: int = 124,
+        chunk_index: int = 0,
+        target_width: int = 0,
+        target_height: int = 0,
+        force_fps: float = 24.0,
+        slice_mode: str = "Auto Chunk Grid (网格切分)",
+        custom_start_frame: int = 0,
+        custom_end_frame: int = 124,
+        auto_advance: Any = "None (手动控制)",
+        prev_ref_frames_count: int = 16,
+        first_chunk_ref_mode: str = "Current Chunk First Frame (当前片段首帧)",
+        **kwargs,
+    ) -> str:
+        sig_parts = [
+            str(video_file or ""),
+            str(project_name or ""),
+            str(chunk_length),
+            str(chunk_index),
+            str(target_width),
+            str(target_height),
+            str(force_fps),
+            str(slice_mode or ""),
+            str(custom_start_frame),
+            str(custom_end_frame),
+            str(auto_advance),
+            str(prev_ref_frames_count),
+            str(first_chunk_ref_mode or ""),
+        ]
+        try:
+            resolved = resolve_video_path(video_file, allow_external=True) if video_file else ""
+            if resolved:
+                sig_parts.append(f"video={os.path.normcase(os.path.abspath(resolved))}:{_stat_path_sig(resolved)}")
+            else:
+                sig_parts.append("video:missing")
+        except Exception:
+            sig_parts.append("video:stat_err")
+        sig_parts.append(f"timeline={_stat_timeline_state_sig(project_name)}")
+        return "|".join(sig_parts)
+
     RETURN_TYPES = (
         "IMAGE",
         "AUDIO",
@@ -2891,6 +3117,28 @@ class MiniMaxVideoPatchReassemblerNode:
     FUNCTION = "reassemble_patch"
     CATEGORY = "MiniMaxH3/VideoEdit"
 
+    @classmethod
+    def IS_CHANGED(
+        cls,
+        slice_context: Optional[Dict[str, Any]] = None,
+        seam_blend_frames: int = 2,
+        output_mode: str = "Full Assembled Video (完整拼装长视频)",
+        save_to_session: bool = True,
+        **kwargs,
+    ):
+        if save_to_session:
+            return float("nan")
+        project_name = (
+            slice_context.get("project_name", "Video_Edit_Project")
+            if isinstance(slice_context, dict)
+            else "Video_Edit_Project"
+        )
+        return "|".join([
+            str(output_mode or ""),
+            str(int(seam_blend_frames or 0)),
+            f"timeline={_stat_timeline_state_sig(project_name)}",
+        ])
+
     def reassemble_patch(
         self,
         edited_images: torch.Tensor,
@@ -2982,6 +3230,114 @@ class MiniMaxClipBinLineageDecodeNode:
     RETURN_NAMES = ("images", "audio", "total_frames", "export_report")
     FUNCTION = "export_lineage"
     CATEGORY = "MiniMaxH3/ClipBin"
+
+    @classmethod
+    def IS_CHANGED(
+        cls,
+        video_vae=None,
+        lineage: str = "",
+        audio_vae=None,
+        use_context_halo: bool = True,
+        **kwargs,
+    ) -> str:
+        raw = (lineage or "").strip()
+        halo_flag = str(bool(use_context_halo))
+        if not raw or raw == "[INITIAL_GENERATION]":
+            return f"{raw}|{halo_flag}"
+
+        project_name = ""
+        start_clip_id = ""
+        end_clip_id = raw
+        replacement_clip_id = ""
+        merge_clip_id = ""
+        merge_choices: Dict[str, str] = {}
+        if raw.startswith("{"):
+            try:
+                parsed = json.loads(raw)
+                if not isinstance(parsed, dict):
+                    return f"{raw}|{halo_flag}|invalid_json"
+                project_name = str(parsed.get("project", "") or "").strip()
+                start_clip_id = str(parsed.get("start_clip_id", "") or "").strip()
+                end_clip_id = str(parsed.get("end_clip_id", "") or "").strip()
+                replacement_clip_id = str(parsed.get("replacement_clip_id") or "").strip()
+                merge_clip_id = str(parsed.get("merge_clip_id") or "").strip()
+                raw_choices = parsed.get("replacements", {})
+                if isinstance(raw_choices, dict):
+                    merge_choices = {
+                        str(k).strip(): str(v).strip()
+                        for k, v in raw_choices.items()
+                        if isinstance(k, str) and isinstance(v, str) and k.strip() and v.strip()
+                    }
+            except Exception:
+                return f"{raw}|{halo_flag}|invalid_json"
+
+        sig_parts = [raw, halo_flag]
+        if not end_clip_id or end_clip_id == "[INITIAL_GENERATION]":
+            return "|".join(sig_parts)
+
+        try:
+            resolved_project = project_name
+            by_id: Dict[str, Any] = {}
+            if resolved_project:
+                cand_dir = get_project_dir(resolved_project, ensure=False)
+                if os.path.isfile(os.path.join(cand_dir, ".bin_index.json")):
+                    idx = load_project_index(resolved_project)
+                    by_id = {c["clip_id"]: c for c in idx.get("clips", []) if c.get("clip_id")}
+            if end_clip_id not in by_id:
+                for cand_proj in list_projects():
+                    if cand_proj == resolved_project:
+                        continue
+                    cand_dir = get_project_dir(cand_proj, ensure=False)
+                    if not os.path.isfile(os.path.join(cand_dir, ".bin_index.json")):
+                        continue
+                    cand_idx = load_project_index(cand_proj)
+                    cand_map = {c["clip_id"]: c for c in cand_idx.get("clips", []) if c.get("clip_id")}
+                    if end_clip_id in cand_map:
+                        resolved_project = cand_proj
+                        by_id = cand_map
+                        break
+
+            if not resolved_project:
+                return "|".join(sig_parts + ["unresolved_project"])
+
+            proj_dir = get_project_dir(resolved_project, ensure=False)
+            sig_parts.extend([
+                resolved_project,
+                os.path.normcase(os.path.abspath(proj_dir)),
+                f"index={_stat_path_sig(os.path.join(proj_dir, '.bin_index.json'))}",
+            ])
+
+            clip_ids = set()
+            cursor: Optional[str] = end_clip_id
+            seen = set()
+            while cursor and cursor not in seen and len(seen) < 128:
+                seen.add(cursor)
+                clip_ids.add(cursor)
+                meta = by_id.get(cursor)
+                if meta is None:
+                    break
+                if cursor in merge_choices:
+                    parent = merge_choices[cursor]
+                else:
+                    parent = meta.get("parent_clip_id")
+                cursor = parent if parent and parent in by_id else None
+
+            for extra_cid in (start_clip_id, replacement_clip_id, merge_clip_id):
+                if extra_cid and extra_cid != "[INITIAL_GENERATION]":
+                    clip_ids.add(extra_cid)
+            for k, v in merge_choices.items():
+                clip_ids.add(k)
+                clip_ids.add(v)
+            if use_context_halo:
+                for cid, meta in by_id.items():
+                    if meta.get("parent_clip_id") == end_clip_id:
+                        clip_ids.add(cid)
+
+            for cid in sorted(clip_ids):
+                sig_parts.append(_stat_clip_files_sig(resolved_project, cid))
+        except Exception:
+            sig_parts.append("stat_err")
+        return "|".join(sig_parts)
 
     def export_lineage(
         self,
