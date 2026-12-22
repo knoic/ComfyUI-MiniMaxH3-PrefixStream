@@ -7,7 +7,7 @@
 Generate the first shot, then extend the video and audio one clip at a time. Branch mid-clip to try a different take while keeping the original. Select a route in the storyboard tree and export it in one continuous decode pass.
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.7.0-blue.svg)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/tag/v2.7.0)
+[![Version](https://img.shields.io/badge/version-2.7.1-blue.svg)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/tag/v2.7.1)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-green.svg)]()
 [![Model](https://img.shields.io/badge/model-MiniMax--H3-orange.svg)]()
 
@@ -48,7 +48,7 @@ https://github.com/user-attachments/assets/6366a7d1-8607-4f9c-bf29-95c7ac4cd92b
 
 | ⚡ Long-Chain Continuation & Anti-Degradation | 🌿 2D Canvas Storyboard |
 | :--- | :--- |
-| Native Masked AV clip-by-clip video+audio continuation with spectral clamping, 3D RGB highlight/shadow anchoring, lighting-block attention weighting, and DiT feature guard for 60s+ one-take runs. | Tree and card-deck views with scene cuts, mid-clip branching, virtual next-shot placeholders, in-place clip renaming, two-sided regeneration, tail-context continuation, and mask editing. |
+| Native Masked AV clip-by-clip video+audio continuation: non-Off modes append a short scene-root video latent to the tail of `minimax_refs` (`Ref2V-Latent`) as a non-timeline appearance reference, paired with lighting-block weighting and DiT feature guard to reduce drift. | Tree and card-deck views with scene cuts, mid-clip branching, virtual next-shot placeholders, in-place clip renaming, two-sided regeneration, tail-context continuation, and mask editing. |
 | **🧩 Combined Latent Continuous Decoding** | **🎛️ Studio Continuation Config** |
 | Stitch in AV latent space first, then run a single continuous Video VAE pass + chunked BigVGAN audio decoding with Halo — avoiding per-clip cold-start blur, brightness steps, and audio clicks. | Compact `MiniMax H3 Continuation Config` card: preset pills, overlap frame chips, and a collapsible advanced AV drawer with automatic ComfyUI zh / en localization. |
 
@@ -182,7 +182,7 @@ In clip-by-clip video continuation, **much of the visible seam degradation (soft
   - **DiT Feature Guard (`dit_feature_guard`, default `0.55`)**: Applies tapered spatial HF damping to inherited prefix tokens across blocks 26–47 and per-phase feature alignment on bridge/tail-connect windows.
   - **Bridge / Loop Endpoint Calibration**: Exact per-phase (`0..4`) 9-channel photometric alignment, late-approach full-24ch alignment, wide 2D macro lighting alignment, and structure/motion-gated medium-scale local convergence, paired with left-seam guards on short prefixes.
 - **Three Built-In Presets**:
-  - **⚡ One-Take ★ (Default Recommended)**: `Off` + `aug 0.0` + `0.0 / 0.55 / x1.6`, suited for 60s+ continuation with `ref_img` or `ref_video`.
+  - **⚡ One-Take ★** Select the preset to enable [Smart Refresh](docs/USER_GUIDE_EN.md#one-take). It borrows appearance from the scene root only when drift persists, framing matches and recent motion is stable. Existing `Off` workflows retain normal continuation.
   - **🌊 No-Ref 60s+ (`Deep Sink`)**: For pure T2V long chains without `ref_img` / `ref_video` — matches framing from a 4-point Segment-1 bank at a constant `51f` relative RoPE gap (automatically skips static FL2VA `cond` injection when an external `ref_video` is present).
   - **🎯 Talking Head** adapts scene-root history to the sampling schedule for a single speaker. Try Euler and 39 frames of overlap. Existing Keystone workflows keep their original behavior.
 
@@ -248,6 +248,7 @@ Media library data (projects, latents, keyframes, videos and timeline state) def
 | [`MiniMaxH3_Mask_Edit_SAM31.json`](examples/MiniMaxH3_Mask_Edit_SAM31.json) | **Mask Edit (SAM 3.1 Tracking + H3 Local Repaint + Auto Switch Back)** |
 | [`MiniMaxH3_LatentChain_ContinuousDecode.json`](examples/MiniMaxH3_LatentChain_ContinuousDecode.json) | Lightweight Continuous Export Only (No DiT) |
 | [English Node Guide](docs/USER_GUIDE_EN.md) · [中文节点指南](docs/USER_GUIDE_CN.md) | Visual guide to continuation, retakes, export and wiring |
+| [Ref2V-Latent (CN)](docs/REF2V_LATENT_REFRESH_CN.md) · [Refresh V2 (CN)](docs/REFRESH_V2_CN.md) · [Degradation Analysis (CN)](docs/DEGRADATION_ANALYSIS_CN.md) | Purpose, implementation, limits, and 50s Huang Rong comparison |
 
 ---
 
@@ -266,7 +267,7 @@ Restart ComfyUI to load the nodes.
 <summary><b>Local verification tests</b></summary>
 
 ```bash
-python -m unittest tests/test_anchor_sink.py tests/test_h3_grid.py tests/test_latent_stitcher.py tests/test_nodes_and_pipeline.py tests/test_clip_bin.py tests/test_clip_bin_api.py tests/test_clip_bin_storage.py tests/test_clip_bin_import.py tests/test_region_edit.py tests/test_clip_frames.py tests/test_mask_switch.py tests/test_regressions.py -v
+python -m unittest discover -s tests -p "test_*.py" -v
 node tests/test_clip_bin_frontend.cjs
 node tests/test_continuation_ui.mjs
 ```
@@ -276,6 +277,12 @@ node tests/test_continuation_ui.mjs
 ---
 
 ## 📋 Changelog
+
+### v2.7.1 · One-Take Smart Refresh, Ref2V-Latent and global audio-video sync
+
+- Added the **One-Take** preset and gated history refresh mode, refreshing older history only when channel drift, framing and recent motion pass fixed thresholds while keeping the last two video steps and parent audio.
+- Enabled **Ref2V-Latent** across all non-**Off** modes: reuses a phase-0 aligned scene-root video latent block (`12` steps for `target_t <= 42`, `7` steps for `target_t > 42`) appended to the tail of `minimax_refs` after text encoding as a non-timeline appearance reference. Auto-skips external `ref_video`, mask edits, bridges and head-trimmed roots. [Implementation & benchmarks (CN)](docs/REF2V_LATENT_REFRESH_CN.md)
+- Added a **global exact audio-tick grid with sub-tick Audio RoPE phase compensation** (`target_audio_t` adjusted by ±1 tick as needed and `audio` / `cond_audio` shifted by `-1/3 / 0 / +1/3` ticks), eliminating cumulative A/V sync drift on continuations such as `158f/39f` and `141f/56f`. Legacy archives without the new metadata automatically use monotonic piecewise waveform alignment during continuous lineage decoding.
 
 ### v2.7.0 · Talking Head and adaptive history refresh
 

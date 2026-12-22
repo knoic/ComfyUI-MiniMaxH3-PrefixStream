@@ -943,7 +943,7 @@ class Element {
     for (const [btn, expectedAnchor, expectedAug, expectedRefLight] of [
         [fixedPresetBtn, 'Talking Head (口播模式)', 0, 1.6],
         [ropePresetBtn, 'Deep Sink (60s+ 相对锚定)', 0.05, 1.6],
-        [stdPresetBtn, 'Off (Default)', 0.0, 1.6],
+        [stdPresetBtn, 'One-Take (智能刷新)', 0.0, 1.6],
     ]) {
         btn.onclick({ stopPropagation() {} });
         assert.equal(cfgStudioNode.widgets.find(w => w.name === 'anchor_sink_mode').value, expectedAnchor);
@@ -952,6 +952,14 @@ class Element {
         assert.equal(cfgStudioNode.widgets.find(w => w.name === 'dit_feature_guard').value, 0.55);
         assert.equal(cfgStudioNode.widgets.find(w => w.name === 'ref_lighting_balance').value, expectedRefLight);
     }
+    const offBtn = cfgEls.find(e => e.dataset?.anchorKey === 'off');
+    const smartBtn = cfgEls.find(e => e.dataset?.anchorKey === 'smart');
+    assert.ok(smartBtn.className.includes('active'));
+    offBtn.onclick({ stopPropagation() {} });
+    assert.equal(cfgStudioNode.widgets.find(w => w.name === 'anchor_sink_mode').value, 'Off (Default)');
+    assert.ok(!stdPresetBtn.className.includes('active'));
+    smartBtn.onclick({ stopPropagation() {} });
+    assert.equal(cfgStudioNode.widgets.find(w => w.name === 'anchor_sink_mode').value, 'One-Take (智能刷新)');
     const chip22 = cfgEls.find(e => e.dataset?.frames === '22');
     assert.ok(chip22, '22-frame overlap chip renders');
     chip22.onclick({ stopPropagation() {} });

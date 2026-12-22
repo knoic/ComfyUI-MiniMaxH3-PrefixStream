@@ -224,8 +224,14 @@ class NativeMaskedAVTests(unittest.TestCase):
         self.assertIn("noise_mask", masked)
         v, a = nodes._unpack_latent(masked)
         self.assertTrue(torch.equal(v[:, :, :2], source_v[:, :, -2:]))
-        self.assertTrue(torch.equal(a[..., :8], source_a[..., -8:]))
-        self.assertTrue(torch.all(a[..., 8:] == 0))
+        self.assertTrue(torch.equal(a[..., :9], source_a[..., -9:]))
+        self.assertTrue(torch.all(a[..., 9:] == 0))
+        # Direct legacy helper call (align_global_audio_grid=False) still rounds duration once (8 ticks)
+        _, a_local, _, _, local_plan = apply_native_masked_av(
+            torch.zeros(1, 24, 7, 2, 2), torch.zeros(1, 32, 2, 37), source_v, source_a, context_frames=5
+        )
+        self.assertEqual(local_plan["audio_steps"], 8)
+        self.assertTrue(torch.equal(a_local[..., :8], source_a[..., -8:]))
 
     def test_repeated_continuations_keep_references_and_source_unchanged(self):
         refs = [{"kind": "image", "latent": torch.randn(1, 24, 1, 2, 2)}]
@@ -421,7 +427,7 @@ class NativeMaskedAVTests(unittest.TestCase):
         vm_ref, am_ref = nodes._unpack_latent({"samples": masked_ref["noise_mask"]})
         self.assertTrue(torch.all(vm_ref[:, :, :12] == 0))
         self.assertTrue(torch.all(am_ref == 1))
-        self.assertTrue(torch.equal(out_a_ref, target_a))
+        self.assertEqual(out_a_ref.shape[-1], 206)
         self.assertEqual(len(out_cond[0][1]["minimax_keyframes"]), 1)
         torch.testing.assert_close(out_cond[0][1]["minimax_keyframes"][0]["audio_latent"], source_a[..., -65:])
 

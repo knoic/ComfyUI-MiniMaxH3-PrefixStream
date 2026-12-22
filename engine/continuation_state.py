@@ -4,6 +4,7 @@ import json
 import torch
 
 STATE_KEYS = ("minimax_video_start_step", "minimax_audio_start_tick", "minimax_global_origin_frame")
+OPTIONAL_INT_STATE_KEYS = ("minimax_global_audio_start_tick", "minimax_prefix_audio_ticks")
 ANCHOR_KEY = "minimax_identity_anchor"
 REFERENCES_KEY = "minimax_identity_refs"
 MANIFEST_KEY = "minimax_identity_refs_json"
@@ -34,6 +35,10 @@ def encode_state(latent):
     if anchor is not None and (not refs or anchor is not refs[0]["latent"]):
         tensors[ANCHOR_KEY] = anchor.detach().cpu().contiguous().clone()
     metadata = {key: str(int(latent.get(key, 0))) for key in STATE_KEYS}
+    for key in OPTIONAL_INT_STATE_KEYS:
+        val = latent.get(key)
+        if val is not None:
+            metadata[key] = str(int(val))
     manifest = []
     for index, ref in enumerate(refs):
         key = f"minimax_image_ref_{index}"
@@ -68,6 +73,10 @@ def encode_state(latent):
 
 def decode_state(tensors, metadata):
     state = {key: int(metadata.get(key, 0)) for key in STATE_KEYS}
+    for key in OPTIONAL_INT_STATE_KEYS:
+        raw_val = metadata.get(key)
+        if raw_val is not None and str(raw_val).strip() != "":
+            state[key] = int(raw_val)
     if ANCHOR_KEY in tensors:
         state[ANCHOR_KEY] = tensors[ANCHOR_KEY]
     refs = tensors.get(REFERENCES_KEY)

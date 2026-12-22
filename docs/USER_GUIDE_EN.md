@@ -1,4 +1,4 @@
-# MiniMax H3 visual guide · v2.7.0
+# MiniMax H3 visual guide · v2.7.1
 
 [简体中文](USER_GUIDE_CN.md) · [Install](../README_EN.md#-installation) · [First clip](#first-clip) · [Storyboard](#storyboard) · [Trim and continue](#trim-and-continue) · [Retake](#retake-a-middle-clip) · [Export](#export) · [Core nodes and wiring](#core-nodes-and-wiring)
 
@@ -14,7 +14,17 @@ Drag the [full workflow](../examples/MiniMaxH3_PrefixStream_v1.0.json) into Comf
 2. In **Continuation Config**, choose **One-Take** and start with **39** overlap frames. Write your opening prompt and queue once.
 3. When the first card appears, select it. Describe the next action and queue again. You should see two linked cards.
 
-**Which preset fits the shot?** Start with **One-Take** for a moving camera or a reference image. Try **No-Ref 60s+** for a long shot without a reference image. For a single speaker, choose **Talking Head** with a Clip Bin parent and 39 frames of overlap. No separate Refresh node is needed. Euler supports adaptive drift correction. Other samplers use history replacement only.
+**Which preset fits the shot?** Start with **One-Take** for a moving camera or a reference image. Try **No-Ref 60s+** for a long shot without a reference image. For a single speaker, choose **Talking Head** with a Clip Bin parent and 39 frames of overlap. No separate Refresh node is needed. All non-**Off** modes append a short scene-root video latent to the tail of `minimax_refs` as a non-timeline appearance reference (**Ref2V-Latent**, skipped when an external `ref_video` is connected). Euler supports adaptive drift correction in Talking Head; other samplers use history replacement only. [Ref2V-Latent notes & comparison (CN)](REF2V_LATENT_REFRESH_CN.md)
+
+<a id="one-take"></a>
+
+## One-Take · Smart Refresh
+
+Select **One-Take** or **Smart Refresh** and choose your parent in the Clip Bin Picker. Start with 39 frames of overlap. Saved workflows set to Off stay off.
+
+The Applier compares the actual handover with the current scene root. It refreshes older history only for persistent channel drift, similar framing and stable recent motion. The two latest latent steps and audio come from the parent. No extra model pass or prediction correction is used.
+
+External video references disable both timeline refresh and tail `Ref2V-Latent` injection (12 clean root steps when `target_t <= 42`, 7 steps when `target_t > 42`). Overlap below 22 frames, insufficient root history, tail noise, spectral correction or context denoise disable the timeline refresh. Bridges, retakes and mask edits keep their own paths. Use a scene cut when the next prompt changes the setting. The decision uses past frames only. Check the console for `[One-Take] refresh=True` or `[Ref2V-Latent] Appended tail scene-root video ref`, or select **Off** to keep pure parent history.
 
 <a id="talking-head"></a>
 
@@ -73,7 +83,7 @@ Pick the last clip first. You can stay in the full workflow or open the [export 
 | Shot 8 → 9 → 10 | Shot 10 | Click **Start** on Shot 8. |
 | Shot 9 alone | Shot 9 | Click **Start** on Shot 9. |
 
-Check the clip count at the bottom left and click **Export Only**. Video Combine saves a 24 fps MP4 in the example without running the sampler again.
+Check the clip count at the bottom left and click **Export Only**. Video Combine saves a 24 fps MP4 in the example without running the sampler again. New continuations automatically align audio on a global integer tick grid with sub-tick RoPE phase compensation; older archives with cumulative tick drift automatically use piecewise waveform alignment during continuous export.
 
 <details>
 <summary>Change the media library folder</summary>

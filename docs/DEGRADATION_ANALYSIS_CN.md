@@ -95,3 +95,13 @@ python tools/analyze_texture_drift.py clip1.png clip3.png clip5.png --roi 20 20 
 1. 保持默认 `audio_feather_ticks = 0` 与 `Match Video Handover`，避免羽化导致边界音频被重绘。
 2. 导出时统一使用 `Clip Bin Lineage Decode` 的 BigVGAN 分块 Halo 解码，避免旧版像素/波形硬拼接导致的响度台阶与爆音。
 3. 若单段直接解码（跳过拼接）即出现人声或音乐发糊，应对照 `Masked Prefix` 与 `Native Audio Guide` 以及基础模型 vs Turbo LoRA，隔离定位采样侧原因。
+
+---
+
+## 七、后续演进：从被动滤波转向首段潜变量参考
+
+后续对照实验（详见 [REFRESH_V2_CN.md](REFRESH_V2_CN.md) 与 [REF2V_LATENT_REFRESH_CN.md](REF2V_LATENT_REFRESH_CN.md)）记录了三点发现：
+
+1. **被动历史滤波在当前样本上出现反弹**：在 `HR_Snap7` 四段对照中，静止纹理回退与中程去噪回退在第 4 段的纹理超限比例反而高于对照（`33.6% → 37.3% / 35.5%`），说明修改已有历史难以消除生成过程中的纹理偏移。
+2. **时间轴内 `Refresh V2 + PhaseDrift C`**：保留第 1 步与近端 2 步父段历史，在后续步替换首段完整周期并做分相位漂移校正，将 Shot 5→6 双颊 8–32 px 能量从 `37.04` 降至 `15.05`。
+3. **非时间轴 `Ref2V-Latent`（已接入除 Off 外的全部模式）**：在 `Continuation Applier` 中直接复用 Clip Bin 首段潜变量（`target_t <= 42` 取 12 步，否则取 7 步），追加到 `minimax_refs` 末尾供 DiT 读取外观上下文，不改动提示词与时间轴前缀，也无需 VAE 编解码。在单场景黄蓉对照中，Shot 5→6 双颊能量降至 `13.94`；50 秒 10 段同首段对照中，8 个有效匹配段双颊能量均值较 v2.7.0 降低约 15.1%（`13.60 → 11.55`），9 处接缝峰值比从 `2.328` 降至 `1.932`。`Off (Default)`、外部 `ref_video`、遮罩重绘、桥接及头部裁切首段自动跳过。

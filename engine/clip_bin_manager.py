@@ -116,7 +116,9 @@ class ClipMeta:
     minimax_video_start_step: int = 0
     minimax_audio_start_tick: int = 0
     minimax_global_origin_frame: int = 0
+    minimax_global_audio_start_tick: Optional[int] = None
     minimax_prefix_frames: Optional[int] = None
+    minimax_prefix_audio_ticks: Optional[int] = None
     bridge_original_clip_id: Optional[str] = None
     mask_original_clip_id: Optional[str] = None
     bridge_rejoin_clip_id: Optional[str] = None
@@ -640,6 +642,14 @@ def save_clip_asset(
 
     raw_prefix = (continuation_state or {}).get("minimax_prefix_frames")
     prefix_frames_val = int(raw_prefix) if raw_prefix is not None else None
+    raw_g_audio = (continuation_state or {}).get("minimax_global_audio_start_tick")
+    if raw_g_audio is None:
+        raw_g_audio = state_metadata.get("minimax_global_audio_start_tick")
+    global_audio_start_val = int(raw_g_audio) if raw_g_audio is not None and str(raw_g_audio).strip() != "" else None
+    raw_pref_audio = (continuation_state or {}).get("minimax_prefix_audio_ticks")
+    if raw_pref_audio is None:
+        raw_pref_audio = state_metadata.get("minimax_prefix_audio_ticks")
+    prefix_audio_ticks_val = int(raw_pref_audio) if raw_pref_audio is not None and str(raw_pref_audio).strip() != "" else None
 
     norm_link_type = "scene_cut" if (parent_clip_id and str(link_type or "").strip() == "scene_cut") else "continue"
     meta_obj = ClipMeta(
@@ -666,7 +676,9 @@ def save_clip_asset(
         minimax_video_start_step=int(state_metadata["minimax_video_start_step"]),
         minimax_audio_start_tick=int(state_metadata["minimax_audio_start_tick"]),
         minimax_global_origin_frame=int(state_metadata.get("minimax_global_origin_frame", 0)),
+        minimax_global_audio_start_tick=global_audio_start_val,
         minimax_prefix_frames=prefix_frames_val,
+        minimax_prefix_audio_ticks=prefix_audio_ticks_val,
         bridge_original_clip_id=bridge_links["original_clip_id"] if bridge_links else None,
         mask_original_clip_id=mask_original_clip_id,
         bridge_rejoin_clip_id=bridge_links["rejoin_clip_id"] if bridge_links else None,

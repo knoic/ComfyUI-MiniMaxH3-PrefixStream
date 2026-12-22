@@ -7,7 +7,7 @@
 生成第一个镜头后，逐段续写画面和声音。想试试另一种走向时，可以从镜头中途分叉，保留原来的版本。最后在镜头树中选定路线，连续解码并导出。
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.7.0-blue.svg)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/tag/v2.7.0)
+[![Version](https://img.shields.io/badge/version-2.7.1-blue.svg)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/tag/v2.7.1)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-green.svg)]()
 [![Model](https://img.shields.io/badge/model-MiniMax--H3-orange.svg)]()
 
@@ -48,7 +48,7 @@ https://github.com/user-attachments/assets/6366a7d1-8607-4f9c-bf29-95c7ac4cd92b
 
 | ⚡ 长链续写与防劣化 | 🌿 2D Canvas 故事板 |
 | :--- | :--- |
-| 基于 Native Masked AV 逐段续写音画，内置频谱限幅、3D RGB 白点/阴影锚定、光影层注意力权重与 DiT 特征护盾，支持 60s+ 连续一镜到底。 | 关系树 / 卡片流双视图，支持切镜新场景、中段截断分叉、虚拟占位预览、片段原地改名、双端重生成、指定尾部上下文与遮罩重绘。 |
+| 基于 Native Masked AV 逐段续写音画，除 Off 外各模式会在 `minimax_refs` 末尾追加一小段场景首段视频潜变量（`Ref2V-Latent`）作为非时间轴外观参考，配合光影层权重与 DiT 特征护盾减缓长链劣化。 | 关系树 / 卡片流双视图，支持切镜新场景、中段截断分叉、虚拟占位预览、片段原地改名、双端重生成、指定尾部上下文与遮罩重绘。 |
 | **🧩 组合 Latent 连续解码** | **🎛️ Studio 续写配置** |
 | 先在 AV Latent 空间拼接，再执行单次连续视频 VAE 解码 + BigVGAN 分块 Halo 音频解码，避免分段解码导致的段首模糊、亮色台阶与音频爆音。 | `MiniMax H3 续写配置` 紧凑卡片：场景预设胶囊 + 重叠帧数选择 + 折叠音画高级抽屉，随 ComfyUI 自动切换简体中文 / English。 |
 
@@ -187,7 +187,7 @@ H3 提示词描述**改完后的画面**，例如“主帆为蓝色，中央有�
   - **DiT 隐层特征护盾（`dit_feature_guard`，默认 `0.55`）**：在 blocks 26–47 对继承前缀施加渐进高频阻尼，并在桥接模式下逐相位对齐目标端特征。
   - **桥接/闭环末端校准**：同相位（0..4）9 通道光度 + 末端全 24 通道全局对齐 + 宽核宏观 2D 光照场 + 结构/运动双门控中尺度局部色差收敛，配合短前缀左缝护栏。
 - **三个开箱预设**：
-  - **⚡ 一镜到底 ★（默认推荐）**：`Off` + `aug 0.0` + `0.0 / 0.55 / x1.6`，适合一镜到底及带 `ref_img` / `ref_video` 的长链续写。
+  - **⚡ 一镜到底 ★** 点击预设启用[智能刷新](docs/USER_GUIDE_CN.md#one-take)。当历史出现持续漂移、构图与首段接近且接缝运动平稳时，才借用首段外观。已有 `Off` 工作流保持常规续写。
   - **🌊 无图 60s+（`Deep Sink`）**：适合无 `ref_img` / `ref_video` 的纯文生视频长续写，从首段抽取多景别干净帧以恒定 `51f` 相对 RoPE 间距挂接（含外部 `ref_video` 时自动跳过静态 FL2VA `cond` 注入以防末尾姿态吸附）。
   - **🎯 口播模式** 适合单人近景。自动从 Clip Bin 当前场景首段恢复外观，按采样调度保护接缝。推荐 Euler 和 39 帧重叠。旧 Keystone 工作流继续沿用原逻辑。[口播模式说明](docs/REFRESH_V2_CN.md)
 
@@ -253,6 +253,7 @@ H3 提示词描述**改完后的画面**，例如“主帆为蓝色，中央有�
 | [`MiniMaxH3_Mask_Edit_SAM31.json`](examples/MiniMaxH3_Mask_Edit_SAM31.json) | **遮罩重绘（SAM 3.1 追踪 + H3 局部重绘 + 自动切回续写）** |
 | [`MiniMaxH3_LatentChain_ContinuousDecode.json`](examples/MiniMaxH3_LatentChain_ContinuousDecode.json) | 轻量独立全量导出（无 DiT） |
 | [中文节点指南](docs/USER_GUIDE_CN.md) · [English Node Guide](docs/USER_GUIDE_EN.md) | 图解续写、重拍、导出和节点接线 |
+| [Ref2V-Latent 首段潜变量参考](docs/REF2V_LATENT_REFRESH_CN.md) · [Refresh V2](docs/REFRESH_V2_CN.md) · [劣化分析](docs/DEGRADATION_ANALYSIS_CN.md) | 作用、实现、适用边界与黄蓉 50 秒对照数据 |
 
 ---
 
@@ -271,7 +272,7 @@ pip install -r requirements.txt
 <summary><b>本地单元测试</b></summary>
 
 ```bash
-python -m unittest tests/test_anchor_sink.py tests/test_h3_grid.py tests/test_latent_stitcher.py tests/test_nodes_and_pipeline.py tests/test_clip_bin.py tests/test_clip_bin_api.py tests/test_clip_bin_storage.py tests/test_clip_bin_import.py tests/test_region_edit.py tests/test_clip_frames.py tests/test_mask_switch.py tests/test_regressions.py -v
+python -m unittest discover -s tests -p "test_*.py" -v
 node tests/test_clip_bin_frontend.cjs
 node tests/test_continuation_ui.mjs
 ```
@@ -281,6 +282,12 @@ node tests/test_continuation_ui.mjs
 ---
 
 ## 📋 更新日志
+
+### v2.7.1 · One-Take 智能刷新、Ref2V-Latent 与全局音画对齐
+
+- 新增 **一镜到底（One-Take）** 预设与门控刷新模式：采样前比较场景首段与交接历史，仅在漂移、构图和运动满足阈值时按噪声调度刷新较早历史，保留末两步与父段音频。
+- 全模式（除 `Off (Default)`）接入 **Ref2V-Latent**：在文本编码后直接复用 Clip Bin 首段视频潜变量（`target_t <= 42` 取 12 步、`target_t > 42` 取 7 步），追加至 `minimax_refs` 末尾作为非时间轴外观参考；外部 `ref_video`、遮罩重绘、桥接与头部裁切首段自动跳过。[实现与实测](docs/REF2V_LATENT_REFRESH_CN.md)
+- 新增 **全局精确 Audio Tick 网格与亚 tick 音频 RoPE 补偿**：续写按全局视频帧区间分配整数音频 tick（按需调整目标 `audio_t` ±1 tick 并对 `audio` / `cond_audio` 施加 `-1/3 / 0 / +1/3` RoPE 相位偏移），消除 `158f/39f`、`141f/56f` 等组合在长链续写中的累积音画漂移；对未携带新元数据的旧存档，连续解码时自动启用分段连续微重采样兜底。
 
 ### v2.7.0 · 口播模式与自适应历史刷新
 

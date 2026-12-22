@@ -17,20 +17,24 @@ const CONFIG_I18N = {
         presetRoPE: "🌊 无图60s+",
         presetRoPETitle: "无 ref_img 纯文生视频 60s+ 长接力：4点景别匹配 Deep Sink + 阶梯加噪 0.05 + 双尺度限幅/白点锚定 0 + 质感护盾 0.55 + 双源光影 x1.6",
         presetStd: "⚡ 一镜到底 ★",
-        presetStdTitle: "推荐开箱默认：原生 AV 遮罩 + 环内双尺度限幅/p95白点/p15阴影锚定 0 + 质感护盾 0.55 + 接缝护盾光影 x1.6",
+        presetStdTitle: "一镜到底 · 智能刷新 + 末尾首段视频潜变量参考。仅在历史持续漂移、构图相近且接缝运动平稳时替换时间轴历史，同时在 minimax_refs 末尾追加首段视频潜变量作为非时间轴外观参考（有外部参考视频时跳过）。建议重叠 39 帧。",
+        anchorSmart: "⚡ 智能刷新",
+        anchorSmartSub: "一镜到底",
+        anchorSmartTitle: "沿 Clip Bin 当前分支追加干净首段 Ref2V 潜变量，并按漂移与运动智能刷新较早历史。外部参考视频时自动跳过。",
+        sumSmart: "智能刷新",
         secAnchor: "首段防劣化策略",
         anchorOff: "⚪ 关闭 (常规续写)",
         anchorOffSub: "仅接上一段尾巴",
-        anchorOffTitle: "不使用首段锚点，按标准滑动上下文生成",
+        anchorOffTitle: "不使用首段锚点与 Ref2V 潜变量注入，仅按标准滑动上下文生成",
         anchorDeep: "🌊 60s+ 相对锚定",
         anchorDeepSub: "Deep Sink 推荐",
-        anchorDeepTitle: "恒定 51f 相对 RoPE 间距挂接第 1 段干净首帧 + 双源(ref_img+首帧)光影倾斜，60 秒以上不衰减且不干扰运镜",
+        anchorDeepTitle: "恒定 51f 相对 RoPE 间距挂接首帧 + 末尾纯潜变量首段参考 + 双源光影倾斜，60 秒以上不衰减且不干扰运镜",
         anchorRoPE: "🧭 运镜锚点 1f",
         anchorRoPESub: "全局 RoPE",
-        anchorRoPETitle: "全局 RoPE 把第 1 段首帧放到 t=0，适合 15 秒内运镜与大动作变化",
+        anchorRoPETitle: "全局 RoPE 把第 1 段首帧放到 t=0 + 末尾纯潜变量首段参考，适合 15 秒内运镜与大动作变化",
         anchorKeystone: "🎯 口播模式",
         anchorKeystoneSub: "自动适配采样",
-        anchorKeystoneTitle: "从当前场景首段继承外观，保留近端动作。Euler 自动校正漂移，其他采样器仅替换历史。",
+        anchorKeystoneTitle: "从当前场景首段恢复外观（时间轴刷新 + 末尾纯潜变量首段参考），保留近端动作。Euler 自动校正漂移。",
         secOverlap: "续写重叠帧数",
         overlapMore: "更多 ▾",
         overlapLess: "收起 ▴",
@@ -84,20 +88,24 @@ const CONFIG_I18N = {
         presetRoPE: "🌊 No-Ref 60s+",
         presetRoPETitle: "60s+ continuation without ref_img: framing-matched Deep Sink + aug 0.05 + dual-scale/p95 clamp 0 + feature guard 0.55 + dual tilt x1.6",
         presetStd: "⚡ One-Take ★",
-        presetStdTitle: "Recommended out-of-the-box default: Native Masked AV + dual-scale/p95/p15 clamp 0 + feature guard 0.55 + seam-guarded tilt x1.6",
+        presetStdTitle: "Smart Refresh + tail scene-root video latent reference. Refreshes timeline history only for persistent drift with similar framing and stable motion, and appends a short root video latent to minimax_refs (skipped with external ref_video). Try 39 frames of overlap.",
+        anchorSmart: "⚡ Smart Refresh",
+        anchorSmartSub: "One-Take",
+        anchorSmartTitle: "Appends clean scene-root video latent to minimax_refs tail and refreshes older timeline history on persistent drift. Auto-skipped with external ref_video.",
+        sumSmart: "Smart",
         secAnchor: "Root Anchor & Anti-Drift",
         anchorOff: "⚪ Off (Standard)",
         anchorOffSub: "Tail context only",
-        anchorOffTitle: "Standard sliding context continuation without root anchors",
+        anchorOffTitle: "Standard sliding context continuation without root anchors or Ref2V-Latent",
         anchorDeep: "🌊 Deep Sink (60s+)",
         anchorDeepSub: "Relative RoPE ★",
-        anchorDeepTitle: "Constant 51f relative RoPE gap to clean Segment 1 frame 0 + dual (ref_img + sink) lighting tilt; stays unattenuated past 60s+",
+        anchorDeepTitle: "Constant 51f relative RoPE gap + tail clean root video latent + dual lighting tilt; stays unattenuated past 60s+",
         anchorRoPE: "🧭 Moving Shot 1f",
         anchorRoPESub: "Global RoPE",
-        anchorRoPETitle: "Global RoPE places Segment 1 frame 0 at t=0 for moving camera shots",
+        anchorRoPETitle: "Global RoPE places Segment 1 frame 0 at t=0 + tail clean root video latent for moving camera shots",
         anchorKeystone: "🎯 Talking Head",
         anchorKeystoneSub: "Auto schedule",
-        anchorKeystoneTitle: "Refresh appearance from the scene root and keep recent motion. Euler also corrects drift.",
+        anchorKeystoneTitle: "Restores appearance from scene root (timeline refresh + tail clean root video latent) while keeping recent motion. Euler also corrects drift.",
         secOverlap: "Overlap Frames",
         overlapMore: "More ▾",
         overlapLess: "Less ▴",
@@ -189,6 +197,7 @@ const RAW_ANCHOR_MODES = {
     deep: "Deep Sink (60s+ 相对锚定)",
     rope: "Origin 1f (Global RoPE)",
     talk: "Talking Head (口播模式)",
+    smart: "One-Take (智能刷新)",
 };
 
 const RAW_AUDIO_MODES = {
@@ -321,7 +330,7 @@ function setupCacheConfigWidget(node) {
                 setWidgetVal("anchor_sink_mode", RAW_ANCHOR_MODES.deep);
                 setWidgetVal("tail_noise_aug", 0.05);
             } else {
-                setWidgetVal("anchor_sink_mode", RAW_ANCHOR_MODES.off);
+                setWidgetVal("anchor_sink_mode", RAW_ANCHOR_MODES.smart);
                 setWidgetVal("tail_noise_aug", 0.0);
                 setWidgetVal("audio_feather_ticks", 0);
                 setWidgetVal("video_context_denoise", 0.0);
@@ -333,7 +342,7 @@ function setupCacheConfigWidget(node) {
     });
     container.appendChild(presetsBar);
 
-    // 2. Root Anchor Strategy (3 clear cards, zero dropdowns)
+    // 2. Root anchor strategy
     const anchorSec = document.createElement("div");
     anchorSec.className = "minimax-cfg-section";
     const anchorHead = document.createElement("div");
@@ -347,6 +356,7 @@ function setupCacheConfigWidget(node) {
     anchorList.className = "minimax-cfg-anchor-list";
     const anchorDefs = [
         { key: "off", value: RAW_ANCHOR_MODES.off, labelKey: "anchorOff", subKey: "anchorOffSub", titleKey: "anchorOffTitle" },
+        { key: "smart", value: RAW_ANCHOR_MODES.smart, labelKey: "anchorSmart", subKey: "anchorSmartSub", titleKey: "anchorSmartTitle" },
         { key: "deep", value: RAW_ANCHOR_MODES.deep, labelKey: "anchorDeep", subKey: "anchorDeepSub", titleKey: "anchorDeepTitle" },
         { key: "rope", value: RAW_ANCHOR_MODES.rope, labelKey: "anchorRoPE", subKey: "anchorRoPESub", titleKey: "anchorRoPETitle" },
         { key: "talk", value: RAW_ANCHOR_MODES.talk, labelKey: "anchorKeystone", subKey: "anchorKeystoneSub", titleKey: "anchorKeystoneTitle" },
@@ -364,12 +374,12 @@ function setupCacheConfigWidget(node) {
         btn.onclick = (e) => {
             e?.stopPropagation?.();
             setWidgetVal("anchor_sink_mode", def.value);
-            if (def.key === "talk") {
+            if (def.key === "talk" || def.key === "smart") {
                 setWidgetVal("cache_mode", RAW_CACHE_MODES.native);
                 setWidgetVal("tail_noise_aug", 0);
                 setWidgetVal("spectral_clamp_strength", 0);
                 setWidgetVal("video_context_denoise", 0);
-                if (Number(getWidget("continuation_frames")?.value) < 22) setWidgetVal("continuation_frames", "39");
+                if (def.key === "talk" && Number(getWidget("continuation_frames")?.value) < 22) setWidgetVal("continuation_frames", "39");
             }
             syncUIFromWidgets();
         };
@@ -674,12 +684,13 @@ function setupCacheConfigWidget(node) {
 
         const isKeystone = isKeystoneVal(anchorMode);
         const isTalk = anchorMode === RAW_ANCHOR_MODES.talk;
+        const isSmart = anchorMode === RAW_ANCHOR_MODES.smart;
         const isDeep = isDeepSinkVal(anchorMode);
         const isRope = isRopeVal(anchorMode);
         const isNative = cacheMode.includes("Native Masked");
 
         // Header summary pill
-        const anchorShort = isTalk ? tc("sumTalk") : isKeystone ? tc("sumKeystone") : (isDeep ? tc("sumDeep") : (isRope ? tc("sumRoPE") : tc("sumOff")));
+        const anchorShort = isSmart ? tc("sumSmart") : isTalk ? tc("sumTalk") : isKeystone ? tc("sumKeystone") : (isDeep ? tc("sumDeep") : (isRope ? tc("sumRoPE") : tc("sumOff")));
         const summaryParts = [anchorShort, tc("sumFrames", { n: overlapStr }), tc("sumAug", { v: tailAug.toFixed(2) })];
         if (spectralClamp > 0.005) summaryParts.push(tc("sumClamp", { v: spectralClamp.toFixed(2) }));
         if (featureGuard > 0.005) summaryParts.push(tc("sumGuard", { v: featureGuard.toFixed(2) }));
@@ -697,7 +708,7 @@ function setupCacheConfigWidget(node) {
             let active = false;
             if (def.key === "fixed") active = isNative && isTalk && tailAug === 0 && denoise === 0 && Number(overlapStr) >= 22 && hasAntiDriftBundle;
             else if (def.key === "rope") active = isNative && isDeep && Math.abs(tailAug - 0.05) < 0.005 && hasAntiDriftBundle;
-            else active = isNative && !isTalk && !isKeystone && !isDeep && !isRope && tailAug < 0.005 && hasAntiDriftBundle;
+            else active = isNative && isSmart && tailAug === 0 && denoise === 0 && hasAntiDriftBundle;
             btn.className = "minimax-cfg-preset-btn" + (active ? " active" : "");
         });
 
@@ -709,9 +720,10 @@ function setupCacheConfigWidget(node) {
             btn.title = tc(def.titleKey);
             const active =
                 (def.key === "talk" && isTalk) ||
+                (def.key === "smart" && isSmart) ||
                 (def.key === "deep" && isDeep) ||
                 (def.key === "rope" && isRope) ||
-                (def.key === "off" && !isTalk && !isKeystone && !isDeep && !isRope);
+                (def.key === "off" && !isSmart && !isTalk && !isKeystone && !isDeep && !isRope);
             btn.className = "minimax-cfg-anchor-btn" + (active ? " active" : "");
         });
 
@@ -802,7 +814,7 @@ function setupCacheConfigWidget(node) {
     function estimatedDomHeight() {
         const extraRows = moreOverlapsOpen ? Math.ceil(EXTRA_OVERLAPS.length / 6) * 32 : 0;
         const advHeight = advancedOpen ? 576 : 0;
-        return 522 + extraRows + advHeight;
+        return 559 + extraRows + advHeight;
     }
 
     function measureDomHeight() {

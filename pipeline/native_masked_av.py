@@ -4,7 +4,7 @@ Copied video context follows H3's 17k+5 frame grid. Audio context is rounded
 to the 40 Hz tick grid, as in the native LatentCut/LatentConcat workflow.
 """
 
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 import torch
 
@@ -85,6 +85,9 @@ def apply_native_masked_av(
     source_start_step: int = 0,
     source_audio_start_tick: int = 0,
     video_context_denoise: float = 0.0,
+    source_global_origin_frame: Optional[int] = None,
+    source_global_audio_start_tick: Optional[int] = None,
+    align_global_audio_grid: bool = False,
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, Dict[str, Any]]:
     """Copy a previous AV tail into a target head and build native denoise masks."""
     if target_video.ndim != 5 or source_video.ndim != 5:
@@ -112,24 +115,73 @@ def apply_native_masked_av(
     audio_end_frame = (
         plan["previous_frame_count"] if mode == "full previous tail" else plan["source_end_frame"]
     )
-    # Round the duration once, then end-align. Rounding both absolute endpoints
-    # independently can copy an extra tick (e.g. a 5-frame tail of a 124-frame clip).
-    audio_steps = round((audio_end_frame - plan["source_start_frame"]) * AUDIO_HZ / FPS)
-    origin_frame = latent_boundaries(source_start_step)[-1]
-    a1 = min(source_audio.shape[-1], round((origin_frame + audio_end_frame) * AUDIO_HZ / FPS) - source_audio_start_tick)
-    a0 = max(0, a1 - audio_steps)
-    if a1 <= a0:
-        raise ValueError("Native Masked AV audio context is empty")
-    audio_steps = a1 - a0
-    if audio_steps >= target_audio.shape[-1]:
-        raise ValueError(
-            "Protected audio would consume the whole target; increase target duration or use Match Video Handover"
-        )
-
     out_video = target_video.clone()
-    out_audio = target_audio.clone()
     out_video[:, :, :video_steps] = source_run.to(out_video)
-    out_audio[..., :audio_steps] = source_audio[..., a0:a1].to(out_audio)
+
+    audio_rope_shift = 0.0
+    extra_audio_plan: Dict[str, Any] = {}
+    if align_global_audio_grid:
+        src_origin_frame = int(source_global_origin_frame or 0)
+        src_audio_global_start = (
+            int(source_global_audio_start_tick)
+            if source_global_audio_start_tick is not None
+            else round(src_origin_frame * AUDIO_HZ / FPS)
+        )
+        if mode == "match video handover" and plan["ignored_tail_frames"] == 0:
+            a1 = int(source_audio.shape[-1])
+        else:
+            a1 = min(
+                int(source_audio.shape[-1]),
+                max(1, round((src_origin_frame + audio_end_frame) * AUDIO_HZ / FPS) - src_audio_global_start),
+            )
+        curr_global_frame_start = src_origin_frame + int(plan["source_start_frame"])
+        target_frames = latent_boundaries(target_video.shape[2])[-1]
+        curr_global_frame_end = curr_global_frame_start + target_frames
+        curr_global_audio_start = round(curr_global_frame_start * AUDIO_HZ / FPS)
+        curr_global_audio_end = round(curr_global_frame_end * AUDIO_HZ / FPS)
+        a0 = curr_global_audio_start - src_audio_global_start
+        if a0 < 0 or a0 >= a1:
+            fallback_steps = round((audio_end_frame - plan["source_start_frame"]) * AUDIO_HZ / FPS)
+            a0 = max(0, a1 - fallback_steps)
+            curr_global_audio_start = src_audio_global_start + a0
+        if a1 <= a0:
+            raise ValueError("Native Masked AV audio context is empty")
+        audio_steps = a1 - a0
+        desired_target_audio_t = max(1, curr_global_audio_end - curr_global_audio_start)
+        if audio_steps >= desired_target_audio_t:
+            raise ValueError(
+                "Protected audio would consume the whole target; increase target duration or use Match Video Handover"
+            )
+        if desired_target_audio_t == int(target_audio.shape[-1]):
+            out_audio = target_audio.clone()
+        else:
+            out_audio = target_audio.new_zeros((*target_audio.shape[:-1], desired_target_audio_t))
+            copy_n = min(desired_target_audio_t, int(target_audio.shape[-1]))
+            if copy_n > 0:
+                out_audio[..., :copy_n] = target_audio[..., :copy_n]
+        out_audio[..., :audio_steps] = source_audio[..., a0:a1].to(out_audio)
+        audio_rope_shift = float(curr_global_audio_start) - float(curr_global_frame_start) * (AUDIO_HZ / float(FPS))
+        extra_audio_plan = {
+            "global_origin_frame": curr_global_frame_start,
+            "global_audio_start_tick": curr_global_audio_start,
+            "global_audio_end_tick": curr_global_audio_start + int(out_audio.shape[-1]),
+        }
+    else:
+        # Round the duration once, then end-align. Rounding both absolute endpoints
+        # independently can copy an extra tick (e.g. a 5-frame tail of a 124-frame clip).
+        audio_steps = round((audio_end_frame - plan["source_start_frame"]) * AUDIO_HZ / FPS)
+        origin_frame = latent_boundaries(source_start_step)[-1]
+        a1 = min(source_audio.shape[-1], round((origin_frame + audio_end_frame) * AUDIO_HZ / FPS) - source_audio_start_tick)
+        a0 = max(0, a1 - audio_steps)
+        if a1 <= a0:
+            raise ValueError("Native Masked AV audio context is empty")
+        audio_steps = a1 - a0
+        if audio_steps >= target_audio.shape[-1]:
+            raise ValueError(
+                "Protected audio would consume the whole target; increase target duration or use Match Video Handover"
+            )
+        out_audio = target_audio.clone()
+        out_audio[..., :audio_steps] = source_audio[..., a0:a1].to(out_audio)
 
     video_mask = torch.ones(
         (1, 1, out_video.shape[2], out_video.shape[3], out_video.shape[4]),
@@ -159,7 +211,10 @@ def apply_native_masked_av(
         "audio_tail_carryover": audio_tail_carryover,
         "audio_feather_ticks": feather,
         "video_context_denoise": context_denoise,
+        "audio_rope_shift": audio_rope_shift,
+        "target_audio_ticks": int(out_audio.shape[-1]),
     })
+    plan.update(extra_audio_plan)
     return out_video, out_audio, video_mask, audio_mask, plan
 
 

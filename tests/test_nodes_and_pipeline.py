@@ -41,6 +41,7 @@ class TestNodesAndPipeline(unittest.TestCase):
             "Deep Sink (60s+ 相对锚定)",
             "Origin 1f (Global RoPE)",
             "Talking Head (口播模式)",
+            "One-Take (智能刷新)",
             "Fixed Shot Keystone (固定机位防劣化)",
         ])
         self.assertIn("22", frame_choices)

@@ -85,7 +85,7 @@
       },
       "anchor_sink_mode": {
         "name": "Root Anchor Mode",
-        "tooltip": "Use Off for normal continuation, Deep Sink for long shots without a reference, or Origin 1f for short moves. Talking Head restores appearance from the current Clip Bin scene root. Try 39 frames of overlap."
+        "tooltip": "All non-Off modes append a short scene-root video latent to the tail of minimax_refs as a non-timeline appearance reference (skipped with external ref_video). Off keeps parent history. Use One-Take for moving shots, Talking Head for one speaker, or Deep Sink without a reference image. Try 39 frames of overlap."
       },
       "tail_noise_aug": {
         "name": "Tail Condition Noise Aug",

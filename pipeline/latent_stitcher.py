@@ -20,6 +20,7 @@ try:
     from ..engine.clip_bin_manager import get_merge_parents, list_projects, load_clip_asset, load_project_index
     from .native_masked_av import latent_boundaries
     from .seam_protector import _standardize_image_tensor, _standardize_audio_dict, fit_audio_length
+    from .audio_sync import align_audio_waveform_to_windows
 except (ImportError, ValueError):
     from engine.h3_grid import (
         FRAME_PER_TOKEN,
@@ -29,6 +30,7 @@ except (ImportError, ValueError):
     from engine.clip_bin_manager import get_merge_parents, list_projects, load_clip_asset, load_project_index
     from pipeline.native_masked_av import latent_boundaries
     from pipeline.seam_protector import _standardize_image_tensor, _standardize_audio_dict, fit_audio_length
+    from pipeline.audio_sync import align_audio_waveform_to_windows
 
 logger = logging.getLogger("minimax_prefix_stream")
 
@@ -189,11 +191,14 @@ def stitch_latent_chain(
     video_parts: List[torch.Tensor] = []
     audio_parts: List[torch.Tensor] = []
     total_video_steps = 0
+    total_video_frames = 0
     total_audio_ticks = 0
     prev_raw_v_steps = 0
     prev_overlap_v_steps = 0
     prev_raw_a_ticks = 0
     prev_overlap_a_ticks = 0
+    prev_global_origin_frame = 0
+    prev_global_audio_start_tick: Optional[int] = None
     window_summaries: List[Dict[str, int]] = []
     ref_v_shape = None
     ref_a_shape = None
@@ -220,7 +225,10 @@ def stitch_latent_chain(
                         )
                     video_parts[-1] = video_parts[-1][:, :, :-trim_v]
                     total_video_steps -= trim_v
+                    total_video_frames = latent_steps_to_pixel_frames(total_video_steps)
+                    prior_frames = sum(w.get("kept_video_frames", 0) for w in window_summaries[:-1])
                     window_summaries[-1]["kept_video_steps"] = int(video_parts[-1].shape[2])
+                    window_summaries[-1]["kept_video_frames"] = max(0, total_video_frames - prior_frames)
                     window_summaries[-1]["parent_truncated_to_steps"] = target_end_steps
                     if audio_parts and prev_raw_a_ticks > 0:
                         raw_parent_frames = meta.get("parent_end_frames")
@@ -229,7 +237,14 @@ def stitch_latent_chain(
                             if raw_parent_frames is not None and int(raw_parent_frames) > 0
                             else latent_steps_to_pixel_frames(target_end_steps)
                         )
-                        target_a_ticks = int(round(target_end_frames * AUDIO_HZ / FPS))
+                        if prev_global_audio_start_tick is not None:
+                            target_a_ticks = max(
+                                1,
+                                int(round((prev_global_origin_frame + target_end_frames) * AUDIO_HZ / FPS))
+                                - prev_global_audio_start_tick,
+                            )
+                        else:
+                            target_a_ticks = int(round(target_end_frames * AUDIO_HZ / FPS))
                         keep_prev_a = max(1, target_a_ticks - prev_overlap_a_ticks)
                         if keep_prev_a < int(audio_parts[-1].shape[-1]):
                             trim_a = int(audio_parts[-1].shape[-1]) - keep_prev_a
@@ -283,6 +298,9 @@ def stitch_latent_chain(
         video_parts.append(v_slice)
         kept_v_steps = int(v_slice.shape[2])
         total_video_steps += kept_v_steps
+        new_total_frames = latent_steps_to_pixel_frames(total_video_steps)
+        kept_v_frames = max(0, new_total_frames - total_video_frames)
+        total_video_frames = new_total_frames
 
         kept_a_ticks = 0
         audio_overlap_ticks = 0
@@ -300,7 +318,11 @@ def stitch_latent_chain(
             if idx == 0 or not audio_parts:
                 a_slice = a
             else:
-                audio_overlap_ticks = int(round(overlap_frames * AUDIO_HZ / FPS)) if overlap_frames > 0 else 0
+                raw_pref_a = meta.get("minimax_prefix_audio_ticks")
+                if not meta.get("bridge_rejoin") and raw_pref_a is not None and 0 < int(raw_pref_a) < int(a.shape[-1]):
+                    audio_overlap_ticks = int(raw_pref_a)
+                else:
+                    audio_overlap_ticks = int(round(overlap_frames * AUDIO_HZ / FPS)) if overlap_frames > 0 else 0
                 if audio_overlap_ticks >= int(a.shape[-1]):
                     raise ValueError(
                         f"Window #{idx} audio overlap ({audio_overlap_ticks} ticks) consumes "
@@ -344,12 +366,16 @@ def stitch_latent_chain(
             "overlap_frames": overlap_frames,
             "overlap_l1": detected_l1,
             "kept_video_steps": kept_v_steps,
+            "kept_video_frames": kept_v_frames,
             "kept_audio_ticks": kept_a_ticks,
         })
         prev_raw_v_steps = int(v.shape[2])
         prev_overlap_v_steps = overlap_steps
         prev_raw_a_ticks = int(a.shape[-1]) if a is not None else 0
         prev_overlap_a_ticks = audio_overlap_ticks if a is not None else 0
+        prev_global_origin_frame = int(meta.get("minimax_global_origin_frame", 0) or 0)
+        raw_g_audio = meta.get("minimax_global_audio_start_tick")
+        prev_global_audio_start_tick = int(raw_g_audio) if raw_g_audio is not None else None
 
     combined_video = torch.cat(video_parts, dim=2)
     combined_audio = torch.cat(audio_parts, dim=-1) if audio_parts else None
@@ -374,7 +400,15 @@ def _load_lineage_entry(project_name: str, clip_id: str, index_meta: Dict[str, A
         "minimax_video_start_step": int(meta.get("minimax_video_start_step", 0)),
         "minimax_audio_start_tick": int(meta.get("minimax_audio_start_tick", 0)),
     }
-    for key in ("minimax_prefix_frames", "parent_end_steps", "parent_end_frames", "bridge_rejoin_overlap_frames"):
+    for key in (
+        "minimax_prefix_frames",
+        "minimax_global_origin_frame",
+        "minimax_global_audio_start_tick",
+        "minimax_prefix_audio_ticks",
+        "parent_end_steps",
+        "parent_end_frames",
+        "bridge_rejoin_overlap_frames",
+    ):
         if meta.get(key) is not None:
             entry[key] = int(meta[key])
     return entry
@@ -667,7 +701,11 @@ def _decode_contiguous_scene_slice(
             )
             if ov_steps > 0:
                 lead_crop_frames = ov_frames
-                lead_crop_audio_ticks = int(round(ov_frames * AUDIO_HZ / FPS))
+                raw_pref_a = first_meta.get("minimax_prefix_audio_ticks")
+                if raw_pref_a is not None and int(raw_pref_a) > 0:
+                    lead_crop_audio_ticks = int(raw_pref_a)
+                else:
+                    lead_crop_audio_ticks = int(round(ov_frames * AUDIO_HZ / FPS))
 
     combined_v, combined_a, summary = stitch_latent_chain(
         target_chain,
@@ -850,7 +888,48 @@ def _decode_contiguous_scene_slice(
             cropped = wav[..., a_start:a_start + a_keep]
             sr = int(audio_out.get("sample_rate", 32000))
             exact_samples = int(round(int(images.shape[0]) / FPS * sr))
-            if exact_samples > 0 and abs(cropped.shape[-1] - exact_samples) <= int(sr * 0.25):
+            win_v_frames: List[int] = []
+            win_a_ticks: List[int] = []
+            rem_skip_v = lead_crop_frames
+            rem_skip_a = lead_crop_audio_ticks
+            for w in summary.get("windows", []):
+                wf = int(w.get("kept_video_frames", 0))
+                wa = int(w.get("kept_audio_ticks", 0))
+                if rem_skip_v >= wf:
+                    rem_skip_v -= wf
+                    rem_skip_a = max(0, rem_skip_a - wa)
+                    continue
+                take_f = wf - rem_skip_v
+                take_a = max(0, wa - rem_skip_a)
+                rem_skip_v = 0
+                rem_skip_a = 0
+                if take_f > 0 or take_a > 0:
+                    win_v_frames.append(take_f)
+                    win_a_ticks.append(take_a)
+            cum_f = 0
+            cum_a = 0
+            max_drift_ticks = 0.0
+            for wf, wa in zip(win_v_frames, win_a_ticks):
+                cum_f += wf
+                cum_a += wa
+                max_drift_ticks = max(max_drift_ticks, abs(float(cum_a) - float(cum_f) * AUDIO_HZ / FPS))
+            if (
+                max_drift_ticks > 0.6
+                and exact_samples > 0
+                and cropped.shape[-1] > 1
+                and sum(win_v_frames) == int(images.shape[0])
+                and sum(win_a_ticks) > 0
+            ):
+                cropped = align_audio_waveform_to_windows(
+                    cropped, win_v_frames, win_a_ticks, sample_rate=sr, fps=FPS
+                )
+                logger.info(
+                    "[Lineage Decode] Applied legacy piecewise audio-sync alignment "
+                    "(max_drift=%.2f ticks / %.1fms -> <1ms).",
+                    max_drift_ticks,
+                    max_drift_ticks * 1000.0 / AUDIO_HZ,
+                )
+            elif exact_samples > 0 and abs(cropped.shape[-1] - exact_samples) <= int(sr * 0.25):
                 cropped = fit_audio_length(cropped, exact_samples)
             audio_out["waveform"] = cropped
 
@@ -1231,7 +1310,11 @@ def decode_single_clip_with_context(
         prefix_frames = int(curr_meta.get("minimax_prefix_frames", 0) or 0)
         if prefix_frames > 0 and prefix_frames < total_video_frames:
             lead_crop_frames = prefix_frames
-            lead_crop_audio_ticks = int(round(prefix_frames * AUDIO_HZ / FPS))
+            raw_pref_a = curr_meta.get("minimax_prefix_audio_ticks")
+            if raw_pref_a is not None and 0 < int(raw_pref_a) < total_audio_ticks:
+                lead_crop_audio_ticks = int(raw_pref_a)
+            else:
+                lead_crop_audio_ticks = int(round(prefix_frames * AUDIO_HZ / FPS))
 
     images = decode_video_continuous(video_vae, combined_v)
     keep_frames = max(0, total_video_frames - lead_crop_frames - tail_crop_frames)

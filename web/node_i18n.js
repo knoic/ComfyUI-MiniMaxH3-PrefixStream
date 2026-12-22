@@ -107,6 +107,10 @@ export const NODE_COMBO_OPTION_LABELS = {
             },
         },
         anchor_sink_mode: {
+            "One-Take (智能刷新)": {
+                zh: "一镜到底 · 智能刷新",
+                en: "One-Take · Smart Refresh",
+            },
             "Talking Head (口播模式)": {
                 zh: "口播模式",
                 en: "Talking Head",

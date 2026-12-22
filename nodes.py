@@ -63,6 +63,7 @@ try:
     from .pipeline.anchor_sink import (
         ANCHOR_SINK_MODES,
         TALKING_HEAD_MODE,
+        ONE_TAKE_MODE,
         DEEP_SINK_GAP_FRAMES,
         DEFAULT_KEYSTONE_BALANCE,
         DEFAULT_KEYSTONE_TAIL_AUG,
@@ -79,6 +80,13 @@ try:
         attach_fixed_shot_keystone_wrapper,
         match_keystone_spatial,
     )
+    from .pipeline.ref2v_latent_inject import (
+        ROOT_REF2V_TAG,
+        append_root_video_ref,
+        has_external_video_reference,
+        is_root_ref2v_enabled,
+    )
+    from .pipeline.audio_sync import attach_audio_rope_phase_wrapper
     from .pipeline.latent_stitcher import (
         stitch_latent_chain,
         load_bridge_context,
@@ -155,6 +163,7 @@ except (ImportError, ValueError):
     from pipeline.anchor_sink import (
         ANCHOR_SINK_MODES,
         TALKING_HEAD_MODE,
+        ONE_TAKE_MODE,
         DEEP_SINK_GAP_FRAMES,
         DEFAULT_KEYSTONE_BALANCE,
         DEFAULT_KEYSTONE_TAIL_AUG,
@@ -171,6 +180,13 @@ except (ImportError, ValueError):
         attach_fixed_shot_keystone_wrapper,
         match_keystone_spatial,
     )
+    from pipeline.ref2v_latent_inject import (
+        ROOT_REF2V_TAG,
+        append_root_video_ref,
+        has_external_video_reference,
+        is_root_ref2v_enabled,
+    )
+    from pipeline.audio_sync import attach_audio_rope_phase_wrapper
     from pipeline.latent_stitcher import (
         stitch_latent_chain,
         load_bridge_context,
@@ -275,7 +291,7 @@ class MiniMaxPrefixCacheConfigNode:
                 }),
                 "anchor_sink_mode": (list(ANCHOR_SINK_MODES), {
                     "default": ANCHOR_SINK_MODES[0],
-                    "tooltip": "普通续写用 Off，无参考图长接力可用 Deep Sink，短运镜可用 Origin 1f。口播模式从 Clip Bin 当前镜头首段恢复外观，建议重叠 39 帧。旧 Keystone 工作流保留原行为。"
+                    "tooltip": "除 Off 外各模式会在 minimax_refs 末尾追加一小段场景首段视频潜变量作为非时间轴外观参考（有外部 ref_video 时自动跳过）。Off 保留完整父段历史；一镜到底按漂移与运动自动刷新；单人讲话选口播模式；无参考图长接力可用 Deep Sink。建议重叠 39 帧。"
                 }),
                 "tail_noise_aug": ("FLOAT", {
                     "default": 0.0, "min": 0.0, "max": 0.25, "step": 0.01,
@@ -461,14 +477,8 @@ def _has_audio_reference(conditioning: Any) -> bool:
 
 
 def _has_video_reference(conditioning: Any) -> bool:
-    """Return True when conditioning carries an external reference video track (ref2va editing)."""
-    for item in conditioning or []:
-        if not isinstance(item, (list, tuple)) or len(item) != 2 or not isinstance(item[1], dict):
-            continue
-        for ref in item[1].get("minimax_refs") or []:
-            if isinstance(ref, dict) and ref.get("kind") in ("video", "video_audio"):
-                return True
-    return False
+    """Return True when conditioning carries an external user reference video track (ignores internal root ref2v)."""
+    return has_external_video_reference(conditioning)
 
 
 def _keep_window_keyframes(conditioning: Any, protected_frames: int, end_frame: Optional[int] = None):
@@ -765,6 +775,8 @@ class MiniMaxPrefixCacheApplierNode:
             target_latent["minimax_video_start_step"] = 0
             target_latent["minimax_audio_start_tick"] = 0
             target_latent["minimax_global_origin_frame"] = 0
+            target_latent["minimax_global_audio_start_tick"] = 0
+            target_latent.pop("minimax_prefix_audio_ticks", None)
             target_latent.update(reference_state)
 
         def safe_native_result(reason: Optional[Exception] = None):
@@ -928,6 +940,7 @@ class MiniMaxPrefixCacheApplierNode:
 
         if cfg.is_native_masked_av_mode():
             if ctx_target is None:
+                model = attach_audio_rope_phase_wrapper(model, 0.0)
                 sess.last_rolling_steps = 0
                 sess.last_rolling_frames = 0
                 sess.is_current_clip_trimmed = False
@@ -974,6 +987,9 @@ class MiniMaxPrefixCacheApplierNode:
                     source_start_step=int(ctx_target.get("minimax_video_start_step", 0)),
                     source_audio_start_tick=int(ctx_target.get("minimax_audio_start_tick", 0)),
                     video_context_denoise=cfg.video_context_denoise,
+                    source_global_origin_frame=int(ctx_target.get("minimax_global_origin_frame", 0) or 0),
+                    source_global_audio_start_tick=ctx_target.get("minimax_global_audio_start_tick"),
+                    align_global_audio_grid=True,
                 )
             except ValueError as exc:
                 geometry_errors = (
@@ -989,7 +1005,10 @@ class MiniMaxPrefixCacheApplierNode:
                 # Use the same native condition consumed by MiniMaxH3AddGuide.
                 # Freeze only video: audio rows keep their stream timestep.
                 guide = a_ctx_from_latent[..., plan["audio_start_tick"]:plan["audio_end_tick"]].clone()
-                out_a = target_audio.clone()
+                if out_a.shape[-1] != target_audio.shape[-1]:
+                    out_a = target_audio.new_zeros((*target_audio.shape[:-1], int(plan["target_audio_ticks"])))
+                else:
+                    out_a = target_audio.clone()
                 audio_mask = torch.ones_like(audio_mask)
                 guided = []
                 for embedding, extra in out_cond:
@@ -1027,10 +1046,25 @@ class MiniMaxPrefixCacheApplierNode:
             prev_global_origin = int(ctx_target.get("minimax_global_origin_frame", 0) or 0)
             curr_global_origin = prev_global_origin + int(plan["source_start_frame"])
             masked_latent["minimax_global_origin_frame"] = curr_global_origin
+            masked_latent["minimax_global_audio_start_tick"] = int(plan["global_audio_start_tick"])
+            masked_latent["minimax_prefix_audio_ticks"] = int(plan["audio_steps"])
             if sink_bank:
                 masked_latent[SINK_ANCHORS_KEY] = sink_bank
             if root_spectral:
                 masked_latent[ROOT_SPECTRAL_BASELINE_KEY] = root_spectral
+
+            audio_rope_shift = float(plan.get("audio_rope_shift", 0.0) or 0.0)
+            model = attach_audio_rope_phase_wrapper(model, audio_rope_shift)
+            if abs(audio_rope_shift) > 1e-6 or int(out_a.shape[-1]) != int(target_audio.shape[-1]):
+                logger.info(
+                    "[Audio Sync Grid] global_frame=%d global_audio_start=%d target_audio_t=%d (was %d) prefix_audio=%d rope_shift=%+.4f",
+                    curr_global_origin,
+                    int(plan["global_audio_start_tick"]),
+                    int(out_a.shape[-1]),
+                    int(target_audio.shape[-1]),
+                    int(plan["audio_steps"]),
+                    audio_rope_shift,
+                )
 
             sink_mode = getattr(cfg, "anchor_sink_mode", "Off")
             tail_aug = max(0.0, min(0.25, float(getattr(cfg, "tail_noise_aug", 0.0) or 0.0)))
@@ -1046,6 +1080,8 @@ class MiniMaxPrefixCacheApplierNode:
                 masked_latent["noise_mask"] = _pack_nested_streams(video_mask, audio_mask)
                 masked_latent["minimax_prefix_frames"] = int(plan["actual_context_frames"])
                 masked_latent["minimax_global_origin_frame"] = curr_global_origin
+                masked_latent["minimax_global_audio_start_tick"] = int(plan["global_audio_start_tick"])
+                masked_latent["minimax_prefix_audio_ticks"] = int(plan["audio_steps"])
                 masked_latent[SINK_ANCHORS_KEY] = sink_bank
                 if root_spectral:
                     masked_latent[ROOT_SPECTRAL_BASELINE_KEY] = root_spectral
@@ -1131,20 +1167,40 @@ class MiniMaxPrefixCacheApplierNode:
                         ref_balance,
                     )
 
-            if sink_mode == TALKING_HEAD_MODE:
+            scene_root = None
+            if is_root_ref2v_enabled(sink_mode):
+                try:
+                    scene_root = _talking_head_root(ctx_target, v_ctx)
+                except (KeyError, IndexError, TypeError, ValueError, OSError, RuntimeError) as exc:
+                    logger.warning("[Refresh] Could not load scene root: %s", exc)
+                    scene_root = None
+
+            if sink_mode in (TALKING_HEAD_MODE, ONE_TAKE_MODE):
+                one_take = sink_mode == ONE_TAKE_MODE
                 if tail_aug or spectral_clamp or cfg.video_context_denoise:
-                    logger.warning("[Talking Head] Native history only: turn off tail noise, clamp and context denoise")
+                    logger.warning("[Refresh] Skipped: turn off tail noise, clamp and context denoise")
+                elif one_take and (_has_video_reference(out_cond) or int(plan["context_steps"]) < 7):
+                    logger.info("[One-Take] Keeping native history for video references or short overlaps")
                 else:
-                    try:
-                        root = _talking_head_root(ctx_target, v_ctx)
-                    except (KeyError, IndexError, TypeError, ValueError, OSError, RuntimeError) as exc:
-                        logger.warning("[Talking Head] Could not load scene root: %s",exc)
-                        root = None
-                    if root is not None:
-                        model, = RefreshV2().patch(model, masked_latent, {"samples":root},
-                                                   2, 0, False, "0", phase_drift="C")
-                    else:
-                        logger.warning("[Talking Head] No usable Clip Bin scene root; keeping native history")
+                    if scene_root is None:
+                        logger.warning("[Refresh] No usable Clip Bin scene root; keeping native history")
+                    elif not one_take or should_refresh(scene_root, out_v[:, :, :int(plan["context_steps"])]):
+                        model, = RefreshV2().patch(model, masked_latent, {"samples": scene_root},
+                                                   2, 0, False, "0", phase_drift="Off" if one_take else "C")
+
+            if is_root_ref2v_enabled(sink_mode) and scene_root is not None:
+                if _has_video_reference(out_cond):
+                    logger.info("[Ref2V-Latent] External ref_video detected; skipping implicit scene-root video ref.")
+                else:
+                    out_cond, ref2v_info = append_root_video_ref(out_cond, scene_root, target_video=out_v)
+                    if ref2v_info is not None:
+                        logger.info(
+                            "[Ref2V-Latent] Appended tail scene-root video ref [%d:%d] (%d steps) for mode=%s",
+                            ref2v_info["start_step"],
+                            ref2v_info["end_step"],
+                            ref2v_info["ref_steps"],
+                            sink_mode,
+                        )
             sess.last_rolling_steps = int(plan["context_steps"])
             sess.last_rolling_frames = int(plan["actual_context_frames"])
             logger.info(
@@ -2245,7 +2301,15 @@ class MiniMaxClipBinPickerNode:
                 cut_body_frames, cut_steps, cut_full_frames = snapped
                 video = video[:, :, :cut_steps].contiguous()
                 if audio is not None:
-                    cut_audio_ticks = min(int(audio.shape[-1]), int(round(cut_full_frames * 40.0 / 24.0)))
+                    raw_g_audio = meta_dict.get("minimax_global_audio_start_tick")
+                    if raw_g_audio is not None:
+                        g_origin_f = int(meta_dict.get("minimax_global_origin_frame", 0) or 0)
+                        cut_audio_ticks = min(
+                            int(audio.shape[-1]),
+                            max(1, int(round((g_origin_f + cut_full_frames) * 40.0 / 24.0)) - int(raw_g_audio)),
+                        )
+                    else:
+                        cut_audio_ticks = min(int(audio.shape[-1]), int(round(cut_full_frames * 40.0 / 24.0)))
                     if cut_audio_ticks > 0:
                         audio = audio[..., :cut_audio_ticks].contiguous()
                 video_path = clip_video_path(get_clip_dir(p_name, target_clip_id), meta_dict.get("video_file"))
@@ -3041,9 +3105,11 @@ class MiniMaxContextAVVAEDecodeNode:
 if __package__:
     from .engine.video_import import ImportVideo
     from .pipeline.refresh_v2 import RefreshV2
+    from .pipeline.one_take import should_refresh
 else:
     from engine.video_import import ImportVideo
     from pipeline.refresh_v2 import RefreshV2
+    from pipeline.one_take import should_refresh
 
 NODE_CLASS_MAPPINGS = {
     "MiniMaxRefreshV2": RefreshV2,
