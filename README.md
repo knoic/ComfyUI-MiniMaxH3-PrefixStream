@@ -42,6 +42,15 @@ https://github.com/user-attachments/assets/6366a7d1-8607-4f9c-bf29-95c7ac4cd92b
 
 </details>
 
+<details>
+<summary>v2.7.0 与 v2.7.1（Ref2V-Latent）50 秒面部对比</summary>
+
+![50 秒 10 段面部时间轴对比（v2.7.0 vs Ref2V-Latent）](assets/ref2v/talk50-v27-vs-ref2v-faces.jpg)
+
+同首段、同提示词与同种子对照（第 2 / 4 / 6 / 8 / 10 段中点）。完整指标与接缝对比见 [Ref2V-Latent 实现与实测](docs/REF2V_LATENT_REFRESH_CN.md)。
+
+</details>
+
 ---
 
 ## ✨ 核心功能

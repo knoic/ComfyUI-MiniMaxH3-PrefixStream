@@ -42,6 +42,15 @@ https://github.com/user-attachments/assets/6366a7d1-8607-4f9c-bf29-95c7ac4cd92b
 
 </details>
 
+<details>
+<summary>v2.7.0 vs v2.7.1 (Ref2V-Latent) 50-second face comparison</summary>
+
+![50-second 10-shot face timeline comparison (v2.7.0 vs Ref2V-Latent)](assets/ref2v/talk50-v27-vs-ref2v-faces.jpg)
+
+Same Shot 1, prompts and seeds (mid-points of Shots 2, 4, 6, 8 and 10). See [Ref2V-Latent notes & benchmarks (CN)](docs/REF2V_LATENT_REFRESH_CN.md) for full metrics and seam comparisons.
+
+</details>
+
 ---
 
 ## ✨ Core Features
