@@ -83,11 +83,15 @@
 | `Ref2V`（前端 `<Video 1>` + 22f） | 32.16% / 36.69% | 37.20% / 32.01% | 15.39 | 4.74 | 1.26（1.24 / 1.70） | 0.84° | `1.19e-7` | 177s |
 | `Ref2V-Latent`（末尾潜变量 + 22f） | 24.16% / 29.29% | 29.32% / 24.30% | 13.94 | 4.49 | 1.41（1.54 / 2.36） | 0.73° | `1.19e-7` | 125s |
 
-对比图（本地）：`output/HR_Snap7/ref2v_latent_fixed_compare.png`。该样本中，`Ref2V-Latent` 未叠加 `PhaseDrift`，其 21D 潜空间超限仍高于 `V3-C`，但像素域双颊 8–32 px 能量（`13.94`）低于 `Base`（`37.04`）和 `V2`（`15.51`），眼周旋转为 `0.73°`，耗时比前端 `Ref2V` 减少 52s。
+该样本中，`Ref2V-Latent` 未叠加 `PhaseDrift`，其 21D 潜空间超限仍高于 `V3-C`，但像素域双颊 8–32 px 能量（`13.94`）低于 `Base`（`37.04`）和 `V2`（`15.51`），眼周旋转为 `0.73°`，耗时比前端 `Ref2V` 减少 52s。
+
+![Shot 5→6 固定机位对比](../assets/ref2v/ref2v-latent-fixed-compare.jpg)
 
 ### 2. 单段拉远转身（`move`，22f 重叠 + 7 步首段参考）
 
-对比图（本地）：`output/HR_Snap7/ref2v_latent_move_compare.png`（`move_base | move_Off (V2) | move_ref2v22 | move_ref2vlat22`）。在该样本 `f4 → f24 → f48 → f114` 关键帧中，`move_ref2vlat22` 完成了拉远、侧身和背影走远，未观察到明显景别回拉或重影，耗时 112s（前端 `Ref2V` 为 205s）。
+从左到右：`move_base | move_Off (V2) | move_ref2v22 | move_ref2vlat22`。在该样本 `f4 → f24 → f48 → f114` 关键帧中，`move_ref2vlat22` 完成了拉远、侧身和背影走远，未观察到明显景别回拉或重影，耗时 112s（前端 `Ref2V` 为 205s）。
+
+![拉远转身对照](../assets/ref2v/ref2v-latent-move-compare.jpg)
 
 ### 3. 50 秒 10 段同首段对照（`HR_TalkingHead_50s_ref2v` vs `v2.7.0`）
 
@@ -127,4 +131,8 @@
 | `9→10`（46.25s，转身回望） | 0.900 → 0.903 | 0.865 → 0.871 | 0.931 → 1.050 |
 
 - 峰值接缝比由 `2.328` 降至 `1.932`，均值由 `1.436` 降至 `1.371`；其中 `3→4`、`5→6` 与 `9→10` 的原始比值高于 `v2.7.0`。
-- 对比产物（本地）：`output/HR_Snap7/talk50_v27_vs_ref2v_seams.png`、`output/HR_Snap7/talk50_v27_vs_ref2v_faces.png`、`output/HR_Snap7/talk50_v27_vs_ref2v.json`。抽查的 4 处大动作交接（31s / 36s / 41s / 46s）未见切镜或明显跳变。
+- 抽查的 4 处大动作交接（31s / 36s / 41s / 46s）未见切镜或明显跳变。原始指标 JSON（本地）：`output/HR_Snap7/talk50_v27_vs_ref2v.json`。
+
+![50 秒 10 段面部时间轴对比（v2.7.0 vs Ref2V-Latent）](../assets/ref2v/talk50-v27-vs-ref2v-faces.jpg)
+
+![50 秒 4 处大动作交接对比（31s / 36s / 41s / 46s）](../assets/ref2v/talk50-v27-vs-ref2v-seams.jpg)
