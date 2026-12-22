@@ -1,4 +1,4 @@
-# MiniMax H3 visual guide · v2.7.1
+# MiniMax H3 visual guide · v2.7.2
 
 [简体中文](USER_GUIDE_CN.md) · [Install](../README_EN.md#-installation) · [First clip](#first-clip) · [Storyboard](#storyboard) · [Trim and continue](#trim-and-continue) · [Retake](#retake-a-middle-clip) · [Export](#export) · [Core nodes and wiring](#core-nodes-and-wiring)
 
@@ -14,7 +14,7 @@ Drag the [full workflow](../examples/MiniMaxH3_PrefixStream_v1.0.json) into Comf
 2. In **Continuation Config**, choose **One-Take** and start with **39** overlap frames. Write your opening prompt and queue once.
 3. When the first card appears, select it. Describe the next action and queue again. You should see two linked cards.
 
-**Which preset fits the shot?** Start with **One-Take** for a moving camera or a reference image. Try **No-Ref 60s+** for a long shot without a reference image. For a single speaker, choose **Talking Head** with a Clip Bin parent and 39 frames of overlap. No separate Refresh node is needed. All non-**Off** modes append a short scene-root video latent to the tail of `minimax_refs` as a non-timeline appearance reference (**Ref2V-Latent**, skipped when an external `ref_video` is connected). Euler supports adaptive drift correction in Talking Head; other samplers use history replacement only. [Ref2V-Latent notes & comparison (CN)](REF2V_LATENT_REFRESH_CN.md)
+**Which preset fits the shot?** Start with **One-Take** for a moving camera or a reference image. Try **No-Ref 60s+** for a long shot without a reference image. For a single speaker, choose **Talking Head** with a Clip Bin parent and 39 frames of overlap. No separate Refresh node is needed. All non-**Off** modes append a short scene-root video latent to the tail of `minimax_refs` as a non-timeline appearance reference (**Ref2V-Latent**, skipped when an external `ref_video` is connected) and automatically apply a pure 3D-RGB photometric root anchor after sampling to curb progressive darkening (skipped in **Off**, with an external `ref_video`, or when `spectral_clamp_strength > 0`). Euler supports adaptive drift correction in Talking Head; other samplers use history replacement only. [Ref2V-Latent & photometric root anchor (CN)](REF2V_LATENT_REFRESH_CN.md)
 
 <a id="one-take"></a>
 

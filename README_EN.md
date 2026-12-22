@@ -7,7 +7,7 @@
 Generate the first shot, then extend the video and audio one clip at a time. Branch mid-clip to try a different take while keeping the original. Select a route in the storyboard tree and export it in one continuous decode pass.
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.7.1-blue.svg)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/tag/v2.7.1)
+[![Version](https://img.shields.io/badge/version-2.7.2-blue.svg)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/tag/v2.7.2)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-green.svg)]()
 [![Model](https://img.shields.io/badge/model-MiniMax--H3-orange.svg)]()
 
@@ -43,11 +43,11 @@ https://github.com/user-attachments/assets/6366a7d1-8607-4f9c-bf29-95c7ac4cd92b
 </details>
 
 <details>
-<summary>v2.7.0 vs v2.7.1 (Ref2V-Latent) 50-second face comparison</summary>
+<summary>v2.7.0 / v2.7.1 / v2.7.2 (pure 3D-RGB photometric root anchor) 50-second face comparison</summary>
 
-![50-second 10-shot face timeline comparison (v2.7.0 vs Ref2V-Latent)](assets/ref2v/talk50-v27-vs-ref2v-faces.jpg)
+![50-second 10-shot face timeline comparison (v2.7.0 vs v2.7.1 vs v2.7.2)](assets/ref2v/talk50-3way-faces.jpg)
 
-Same Shot 1, prompts and seeds (mid-points of Shots 2, 4, 6, 8 and 10). See [Ref2V-Latent notes & benchmarks (CN)](docs/REF2V_LATENT_REFRESH_CN.md) for full metrics and seam comparisons.
+Same Shot 1, prompts and seeds (mid-points of Shots 2, 4, 6, 8 and 10). In `v2.7.2`, global luma `Y` across Shots 2–10 stays within `137.47–138.29` (vs `128.83` at Shot 10 in `v2.7.1`). See [Ref2V-Latent & photometric root anchor benchmarks (CN)](docs/REF2V_LATENT_REFRESH_CN.md) for full metrics and seam comparisons.
 
 </details>
 
@@ -286,6 +286,12 @@ node tests/test_continuation_ui.mjs
 ---
 
 ## 📋 Changelog
+
+### v2.7.2 · Pure 3D-RGB photometric root anchor (anti-darkening)
+
+- Added [`pipeline/root_photo_anchor.py`](pipeline/root_photo_anchor.py) (`OUTER_SAMPLE` wrapper): aligns low-frequency exposure and contrast to the scene root per phase (`p0` / `p1..4`) strictly inside the measured 3D linear RGB subspace of `minimax_h3_video_vae_fp16` via ridge pseudo-inverse projection. The 21D orthogonal texture/geometry/motion subspace gets zero perturbation and the protected prefix stays bit-exact.
+- Includes two guards plus seam smoothing: a **same-sign highlight guard** (applies clamped shift/scale only when median `q50` and highlight `q90` shift in the same direction, avoiding wash-out on wide pullbacks), a **scene-cut taper** (ramps linearly to zero as `mean(|q50_v - q50_r|)` rises from `0.35` to `0.60`), and a 10-step cosine ramp from the seam.
+- Automatically enabled on non-**Off** modes alongside `Ref2V-Latent`; skipped when `spectral_clamp_strength > 0`, an external `ref_video` is connected, or no scene root is available. Across the 50s 10-shot talking-head run, global `Y` stayed at `137.47–138.29` over Shots 2–10 (vs `128.83` at Shot 10 in `v2.7.1`). [Benchmarks & 3-way comparison (CN)](docs/REF2V_LATENT_REFRESH_CN.md#34-v272-纯-3d-rgb-光度根锚定防渐进变暗)
 
 ### v2.7.1 · One-Take Smart Refresh, Ref2V-Latent and global audio-video sync
 

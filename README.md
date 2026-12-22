@@ -7,7 +7,7 @@
 生成第一个镜头后，逐段续写画面和声音。想试试另一种走向时，可以从镜头中途分叉，保留原来的版本。最后在镜头树中选定路线，连续解码并导出。
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.7.1-blue.svg)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/tag/v2.7.1)
+[![Version](https://img.shields.io/badge/version-2.7.2-blue.svg)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/tag/v2.7.2)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-green.svg)]()
 [![Model](https://img.shields.io/badge/model-MiniMax--H3-orange.svg)]()
 
@@ -43,11 +43,11 @@ https://github.com/user-attachments/assets/6366a7d1-8607-4f9c-bf29-95c7ac4cd92b
 </details>
 
 <details>
-<summary>v2.7.0 与 v2.7.1（Ref2V-Latent）50 秒面部对比</summary>
+<summary>v2.7.0 / v2.7.1 / v2.7.2（纯 3D-RGB 光度根锚定）50 秒面部对比</summary>
 
-![50 秒 10 段面部时间轴对比（v2.7.0 vs Ref2V-Latent）](assets/ref2v/talk50-v27-vs-ref2v-faces.jpg)
+![50 秒 10 段面部时间轴对比（v2.7.0 vs v2.7.1 vs v2.7.2）](assets/ref2v/talk50-3way-faces.jpg)
 
-同首段、同提示词与同种子对照（第 2 / 4 / 6 / 8 / 10 段中点）。完整指标与接缝对比见 [Ref2V-Latent 实现与实测](docs/REF2V_LATENT_REFRESH_CN.md)。
+同首段、同提示词与同种子对照（第 2 / 4 / 6 / 8 / 10 段中点）。`v2.7.2` 第 2–10 段全局亮度 `Y` 稳定在 `137.47–138.29`（`v2.7.1` 第 10 段降至 `128.83`）。完整指标与接缝对比见 [Ref2V-Latent 与光度根锚定实测](docs/REF2V_LATENT_REFRESH_CN.md)。
 
 </details>
 
@@ -291,6 +291,12 @@ node tests/test_continuation_ui.mjs
 ---
 
 ## 📋 更新日志
+
+### v2.7.2 · 纯 3D-RGB 光度根锚定（防渐进变暗）
+
+- 新增 [`pipeline/root_photo_anchor.py`](pipeline/root_photo_anchor.py)（`OUTER_SAMPLE` 包装器）：仅在实测 `minimax_h3_video_vae_fp16` 的 3D 线性 RGB 子空间内按相位（`p0` / `p1..4`）对齐场景首段低频亮度与对比度，并通过岭回归伪逆回投，21D 正交纹理/结构/运动子空间零扰动，受保护前缀比特级不变。
+- 内置双保护机制：同号高光保护（仅在中位数 `q50` 与高光 `q90` 同向偏移时施加限幅移位/缩放，避免大拉远景别过曝发灰）与大亮度差/切镜线性衰减（`mean(|q50_v - q50_r|)` 在 `0.35 → 0.60` 间衰减至 0），接缝处施加 10 步余弦平滑过渡。
+- 除 `Off (Default)` 外随 `Ref2V-Latent` 自动启用；当 `spectral_clamp_strength > 0`、接入外部 `ref_video` 或无场景首段时自动跳过。50 秒 10 段口播闭环中，第 2–10 段全局亮度 `Y` 稳定在 `137.47–138.29`（`v2.7.1` 第 10 段为 `128.83`）。[实现与三方对照](docs/REF2V_LATENT_REFRESH_CN.md#34-v272-纯-3d-rgb-光度根锚定防渐进变暗)
 
 ### v2.7.1 · One-Take 智能刷新、Ref2V-Latent 与全局音画对齐
 

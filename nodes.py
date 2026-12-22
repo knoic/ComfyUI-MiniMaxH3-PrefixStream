@@ -87,6 +87,10 @@ try:
         is_root_ref2v_enabled,
     )
     from .pipeline.audio_sync import attach_audio_rope_phase_wrapper
+    from .pipeline.root_photo_anchor import (
+        DEFAULT_ROOT_PHOTO_STRENGTH,
+        attach_root_photo_anchor_wrapper,
+    )
     from .pipeline.latent_stitcher import (
         stitch_latent_chain,
         load_bridge_context,
@@ -187,6 +191,10 @@ except (ImportError, ValueError):
         is_root_ref2v_enabled,
     )
     from pipeline.audio_sync import attach_audio_rope_phase_wrapper
+    from pipeline.root_photo_anchor import (
+        DEFAULT_ROOT_PHOTO_STRENGTH,
+        attach_root_photo_anchor_wrapper,
+    )
     from pipeline.latent_stitcher import (
         stitch_latent_chain,
         load_bridge_context,
@@ -941,6 +949,7 @@ class MiniMaxPrefixCacheApplierNode:
         if cfg.is_native_masked_av_mode():
             if ctx_target is None:
                 model = attach_audio_rope_phase_wrapper(model, 0.0)
+                model = attach_root_photo_anchor_wrapper(model, None, 0, 0.0)
                 sess.last_rolling_steps = 0
                 sess.last_rolling_frames = 0
                 sess.is_current_clip_trimmed = False
@@ -1191,6 +1200,7 @@ class MiniMaxPrefixCacheApplierNode:
             if is_root_ref2v_enabled(sink_mode) and scene_root is not None:
                 if _has_video_reference(out_cond):
                     logger.info("[Ref2V-Latent] External ref_video detected; skipping implicit scene-root video ref.")
+                    model = attach_root_photo_anchor_wrapper(model, None, 0, 0.0)
                 else:
                     out_cond, ref2v_info = append_root_video_ref(out_cond, scene_root, target_video=out_v)
                     if ref2v_info is not None:
@@ -1201,6 +1211,17 @@ class MiniMaxPrefixCacheApplierNode:
                             ref2v_info["ref_steps"],
                             sink_mode,
                         )
+                    if spectral_clamp <= 0.0:
+                        model = attach_root_photo_anchor_wrapper(
+                            model,
+                            scene_root,
+                            prefix_steps=int(plan["context_steps"]),
+                            strength=DEFAULT_ROOT_PHOTO_STRENGTH,
+                        )
+                    else:
+                        model = attach_root_photo_anchor_wrapper(model, None, 0, 0.0)
+            else:
+                model = attach_root_photo_anchor_wrapper(model, None, 0, 0.0)
             sess.last_rolling_steps = int(plan["context_steps"])
             sess.last_rolling_frames = int(plan["actual_context_frames"])
             logger.info(
