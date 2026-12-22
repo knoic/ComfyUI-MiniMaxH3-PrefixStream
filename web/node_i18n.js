@@ -107,6 +107,10 @@ export const NODE_COMBO_OPTION_LABELS = {
             },
         },
         anchor_sink_mode: {
+            "Talking Head (口播模式)": {
+                zh: "口播模式",
+                en: "Talking Head",
+            },
             "Off (Default)": {
                 zh: "关闭 (默认)",
                 en: "Off (Default)",

@@ -1,4 +1,60 @@
 {
+  "MiniMaxRefreshV2": {
+    "display_name": "MiniMax H3 Refresh V2 (Experimental)",
+    "description": "Advanced standalone controls. Skip this node with the Talking Head preset.",
+    "inputs": {
+      "model": {
+        "name": "Model",
+        "tooltip": "Connect the model from Continuation Applier."
+      },
+      "target": {
+        "name": "Sampling target",
+        "tooltip": "Use the masked AV latent from the same Applier."
+      },
+      "scene_root": {
+        "name": "Scene root",
+        "tooltip": "Select the first clip in this scene at matching resolution."
+      },
+      "first_step": {
+        "name": "Earliest step",
+        "tooltip": "One-based. Auto also waits for the initial noise drop."
+      },
+      "last_step": {
+        "name": "Last step",
+        "tooltip": "Zero continues to the final step."
+      },
+      "match_window": {
+        "name": "Match window",
+        "tooltip": "Select whole cycles by appearance and motion."
+      },
+      "gap_frames": {
+        "name": "Time gap",
+        "tooltip": "RoPE gap before recent history. Leave at zero by default."
+      },
+      "full_middle": {
+        "name": "Full middle",
+        "tooltip": "Also replace recent history on eligible middle steps."
+      },
+      "root_start": {
+        "name": "Root start",
+        "tooltip": "Use -1 for automatic selection or a multiple of five."
+      },
+      "phase_drift": {
+        "name": "Phase drift",
+        "tooltip": "Off refreshes only. A corrects history, B predictions, C combines refresh with prediction correction."
+      },
+      "schedule": {
+        "name": "Schedule",
+        "tooltip": "Auto reads actual sigmas. Legacy 7 replays the seven-step Euler experiment at 158/39 frames."
+      }
+    },
+    "outputs": {
+      "0": {
+        "name": "Model",
+        "tooltip": "Connect to your guider."
+      }
+    }
+  },
   "MiniMaxPrefixCacheConfig": {
     "display_name": "MiniMax H3 Continuation Config",
     "description": "Configure Native Masked AV or Safe Native continuation mode, overlap frames, Root Anchor anti-degradation, and audio continuation strategy.",
@@ -29,7 +85,7 @@
       },
       "anchor_sink_mode": {
         "name": "Root Anchor Mode",
-        "tooltip": "Off (Default) is recommended for zero-cut One-Take & ref_img 60s+ chains (fastest, zero seam-cut pull; full p95/p15 photometric + dual-scale clamp + seam-guarded lighting tilt active by default). Deep Sink (60s+) fits no-ref_img long chains with 4-point framing matching; Origin 1f fits <=15s moves; Fixed Shot Keystone targets locked tripods."
+        "tooltip": "Use Off for normal continuation, Deep Sink for long shots without a reference, or Origin 1f for short moves. Talking Head restores appearance from the current Clip Bin scene root. Try 39 frames of overlap."
       },
       "tail_noise_aug": {
         "name": "Tail Condition Noise Aug",

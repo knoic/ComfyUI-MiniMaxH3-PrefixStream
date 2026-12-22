@@ -1,4 +1,60 @@
 {
+  "MiniMaxRefreshV2": {
+    "display_name": "MiniMax H3 口播历史刷新（实验）",
+    "description": "独立高级节点。已选口播预设时无需叠加。",
+    "inputs": {
+      "model": {
+        "name": "模型",
+        "tooltip": "连接续写应用器的模型输出。"
+      },
+      "target": {
+        "name": "采样目标",
+        "tooltip": "接应用器输出的带遮罩音视频 latent。"
+      },
+      "scene_root": {
+        "name": "场景首段",
+        "tooltip": "从 Picker 选择本场景首段，画幅须一致。"
+      },
+      "first_step": {
+        "name": "最早替换步",
+        "tooltip": "从 1 开始，自动模式会等待噪声下降。"
+      },
+      "last_step": {
+        "name": "最后替换步",
+        "tooltip": "0 表示持续到最后一步。"
+      },
+      "match_window": {
+        "name": "匹配首段窗口",
+        "tooltip": "按局部外观和运动选择完整周期。"
+      },
+      "gap_frames": {
+        "name": "时间间隔",
+        "tooltip": "在首段与近端历史之间加入位置编码间隔，推荐 0。"
+      },
+      "full_middle": {
+        "name": "中段全替换",
+        "tooltip": "在符合条件的采样步临时替换接缝历史。"
+      },
+      "root_start": {
+        "name": "首段起点",
+        "tooltip": "-1 自动选择，手动值须为 5 的倍数。"
+      },
+      "phase_drift": {
+        "name": "漂移校正",
+        "tooltip": "Off 仅替换，A 仅历史校正，B 仅预测校正，C 替换加预测校正。"
+      },
+      "schedule": {
+        "name": "采样调度",
+        "tooltip": "Auto 读取真实噪声序列，Legacy 7 保留 158/39 帧的七步 Euler 实验。"
+      }
+    },
+    "outputs": {
+      "0": {
+        "name": "模型",
+        "tooltip": "连接采样引导器。"
+      }
+    }
+  },
   "MiniMaxPrefixCacheConfig": {
     "display_name": "MiniMax H3 续写配置",
     "description": "配置原生 AV 遮罩或安全原生续写模式、重叠上下文帧数、首段锚点防劣化与音频接续策略。",
@@ -29,7 +85,7 @@
       },
       "anchor_sink_mode": {
         "name": "首段锚点模式",
-        "tooltip": "关闭(默认)推荐用于一镜到底与带 ref_img 的 60s+ 续写（零切镜风险、速度快 15%）；Deep Sink (60s+ 相对锚定) 适合无 ref_img 的长接力（4点景别匹配 + 51f 恒定间距）；Origin 1f 适合 15s 内运镜；固定机位首帧锁定适合三脚架固定机位。"
+        "tooltip": "普通续写用关闭，无参考图长接力可用 Deep Sink，短运镜可用 Origin 1f。口播模式从 Clip Bin 当前镜头首段恢复外观，建议重叠 39 帧。"
       },
       "tail_noise_aug": {
         "name": "尾巴条件轻加噪",

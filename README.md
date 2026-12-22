@@ -7,7 +7,7 @@
 生成第一个镜头后，逐段续写画面和声音。想试试另一种走向时，可以从镜头中途分叉，保留原来的版本。最后在镜头树中选定路线，连续解码并导出。
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.6.0-blue.svg)]()
+[![Version](https://img.shields.io/badge/version-2.7.0-blue.svg)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/tag/v2.7.0)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-green.svg)]()
 [![Model](https://img.shields.io/badge/model-MiniMax--H3-orange.svg)]()
 
@@ -15,21 +15,30 @@
 
 [演示视频](#-演示视频) · [核心功能](#-核心功能) · [遮罩重绘](#mask-edit) · [首尾闭环](#tail-context) · [导入视频](#import-video) · [双端重生成](#two-sided-retake) · [核心节点](#-核心节点) · [安装与验证](#-安装与验证) · [更新日志](#-更新日志)
 
-![PrefixStream 工作流总览：生成首个镜头、设置续写参数、逐段续写音画、从中途分叉并导出选中路线](assets/readme/overview-zh.gif)
-
-*动图展示插件实际界面。帆船动画与镜头分支为演示素材，生成及导出过程经过模拟。[查看实际导出视频](#-演示视频)*
-
 </div>
-
----
 
 ## 🎬 演示视频
 
-▶ 一镜到底无缝续写导出：
+### [▶ 黄蓉讲桃花岛的故事 · 50 秒有声口播（MP4，24.8 MB）](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/download/v2.7.0/HuangRong_50s.mp4)
+
+[![黄蓉口播视频截图，依次为正面、摇头、托腮和侧身](assets/readme/talking-head-50s.jpg)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/download/v2.7.0/HuangRong_50s.mp4)
+
+这条 AI 生成视频从首段开始连续续写，共 10 段。**31 秒**开始摇头，**36 秒**抬手托腮，**41 秒**跨段保持托腮再放下手，**46 秒**转身回望。点击预览图可下载原片。
+
+**复现设置**　608 × 832，24 fps，DMAD LoRA 0.8，Euler / simple 6+1 步，每窗 158 帧，重叠 39 帧。沿镜头树连续解码后截取前 1,200 帧。[口播设置与适用范围](docs/USER_GUIDE_CN.md#talking-head)
+
+<details>
+<summary>工作流动图与往期一镜到底演示</summary>
+
+![生成首个镜头、逐段续写、分叉并导出](assets/readme/overview-zh.gif)
+
+动图展示真实插件界面，帆船的生成和导出过程为模拟。下方为往期导出视频。
 
 https://github.com/user-attachments/assets/6366a7d1-8607-4f9c-bf29-95c7ac4cd92b
 
 ![MiniMax H3 2D Canvas 故事板树谱](assets/readme/storyboard-tree-zh.jpg)
+
+</details>
 
 ---
 
@@ -43,7 +52,7 @@ https://github.com/user-attachments/assets/6366a7d1-8607-4f9c-bf29-95c7ac4cd92b
 
 <a id="mask-edit"></a>
 
-### 🎨 遮罩重绘（实验 · v2.6 新功能）
+### 🎨 遮罩重绘（实验）
 
 **已有续写工作流和遮罩生成流程？只加两根线。**
 
@@ -178,7 +187,7 @@ H3 提示词描述**改完后的画面**，例如“主帆为蓝色，中央有�
 - **三个开箱预设**：
   - **⚡ 一镜到底 ★（默认推荐）**：`Off` + `aug 0.0` + `0.0 / 0.55 / x1.6`，适合一镜到底及带 `ref_img` / `ref_video` 的长链续写。
   - **🌊 无图 60s+（`Deep Sink`）**：适合无 `ref_img` / `ref_video` 的纯文生视频长续写，从首段抽取多景别干净帧以恒定 `51f` 相对 RoPE 间距挂接（含外部 `ref_video` 时自动跳过静态 FL2VA `cond` 注入以防末尾姿态吸附）。
-  - **🎯 固定机位（`Fixed Shot Keystone`）**：适合三脚架固定机位长接力（Slot 0 替身 + Late Lock Tail Capstone + 光影层平衡 + 5-step Join Match + 根锚定校准）。
+  - **🎯 口播模式** 适合单人近景。自动从 Clip Bin 当前场景首段恢复外观，按采样调度保护接缝。推荐 Euler 和 39 帧重叠。旧 Keystone 工作流继续沿用原逻辑。[口播模式说明](docs/REFRESH_V2_CN.md)
 
 </details>
 
@@ -270,6 +279,12 @@ node tests/test_continuation_ui.mjs
 ---
 
 ## 📋 更新日志
+
+### v2.7.0 · 口播模式与自适应历史刷新
+
+- 在续写配置中选 **口播模式**。应用器沿镜头树找到当前场景首段，保留父段接缝附近的动作和声音。旧版固定机位工作流继续使用 Keystone。
+- Auto 读取实际采样调度和重叠长度，Euler 可按预测稳定性校正漂移。其他采样器仅刷新历史。已用 DMAD 4 步、6+1 步和 Ref2V Turbo 8 步验证。
+- 新增独立实验节点 `MiniMax H3 Refresh V2`，可选择窗口、时间间隔与 Legacy 7。[技术说明与实测](docs/REFRESH_V2_CN.md)
 
 ### v2.6.0 · 遮罩重绘（实验）与 SAM 3.1 示例工作流
 

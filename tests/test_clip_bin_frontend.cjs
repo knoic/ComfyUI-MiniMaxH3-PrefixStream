@@ -941,7 +941,7 @@ class Element {
     const stdPresetBtn = cfgEls.find(e => e.dataset?.presetKey === 'std');
     assert.ok(fixedPresetBtn && ropePresetBtn && stdPresetBtn, 'all three preset buttons render');
     for (const [btn, expectedAnchor, expectedAug, expectedRefLight] of [
-        [fixedPresetBtn, 'Fixed Shot Keystone (固定机位防劣化)', 0.08, 1.6],
+        [fixedPresetBtn, 'Talking Head (口播模式)', 0, 1.6],
         [ropePresetBtn, 'Deep Sink (60s+ 相对锚定)', 0.05, 1.6],
         [stdPresetBtn, 'Off (Default)', 0.0, 1.6],
     ]) {

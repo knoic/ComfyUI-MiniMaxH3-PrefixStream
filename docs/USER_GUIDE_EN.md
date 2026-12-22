@@ -1,4 +1,4 @@
-# MiniMax H3 visual guide · v2.3.1
+# MiniMax H3 visual guide · v2.7.0
 
 [简体中文](USER_GUIDE_CN.md) · [Install](../README_EN.md#-installation) · [First clip](#first-clip) · [Storyboard](#storyboard) · [Trim and continue](#trim-and-continue) · [Retake](#retake-a-middle-clip) · [Export](#export) · [Core nodes and wiring](#core-nodes-and-wiring)
 
@@ -14,7 +14,21 @@ Drag the [full workflow](../examples/MiniMaxH3_PrefixStream_v1.0.json) into Comf
 2. In **Continuation Config**, choose **One-Take** and start with **39** overlap frames. Write your opening prompt and queue once.
 3. When the first card appears, select it. Describe the next action and queue again. You should see two linked cards.
 
-**Which preset fits the shot?** Start with **One-Take** for a moving camera or a reference image. Try **No-Ref 60s+** for a long shot without a reference image. Use **Fixed Shot** when the camera stays still.
+**Which preset fits the shot?** Start with **One-Take** for a moving camera or a reference image. Try **No-Ref 60s+** for a long shot without a reference image. For a single speaker, choose **Talking Head** with a Clip Bin parent and 39 frames of overlap. No separate Refresh node is needed. Euler supports adaptive drift correction. Other samplers use history replacement only.
+
+<a id="talking-head"></a>
+
+## Talking Head
+
+[Download the 50-second Huang Rong demo](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/download/v2.7.0/HuangRong_50s.mp4). Start at 36 seconds to see the speaker rest her cheek in her palm and hold the pose across a clip boundary.
+
+1. Update the plugin, restart ComfyUI and refresh the browser. In your Clip Bin workflow select **Talking Head** and 39 frames of overlap. Existing Fixed Shot workflows keep their previous behavior until you change presets.
+2. Generate the opening clip normally. For each continuation, select the parent in the Picker and describe the next line and action. The Applier finds the first clip in the current scene along the selected branch. To carry a gesture across a join, start the next prompt by describing the pose.
+3. Select the last clip, connect both VAEs and use **Export Only** for continuous decoding. The demo uses a 158-frame opening followed by nine clips adding 119 frames each. The first 1,200 of the resulting 1,229 frames give 50 seconds at 24 fps.
+
+Euler supports adaptive drift correction. Other samplers use history replacement only. Refresh is skipped for a five-frame overlap, a missing scene root or a root trimmed at the start. Use a scene cut or One-Take for large camera moves or a change of speaker.
+
+**Advanced controls** are available through the standalone MiniMax H3 Refresh V2 node. Leave the preset off when using this node. Connect the Applier model and target latent, select the scene root with another Picker and send the resulting model to BasicGuider. Auto follows the sigma schedule. Legacy 7 keeps the seven-step Euler reference for 158-frame windows and 39-frame overlaps.
 
 ## Storyboard
 

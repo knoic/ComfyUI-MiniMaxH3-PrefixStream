@@ -99,10 +99,12 @@ _u_rgb, _s_rgb, _vh_rgb = torch.linalg.svd(_H3_LATENT_RGB_FACTORS.double(), full
 _lams_rgb = torch.tensor(_H3_RGB_SVD_LAMBDAS, dtype=torch.float64)
 _H3_RGB_RIDGE_PINV = (_vh_rgb.T @ torch.diag(_s_rgb / (_s_rgb * _s_rgb + _lams_rgb)) @ _u_rgb.T).float().contiguous()  # [3, 24]
 
+TALKING_HEAD_MODE = "Talking Head (口播模式)"
 ANCHOR_SINK_MODES = (
     "Off (Default)",
     "Deep Sink (60s+ 相对锚定)",
     "Origin 1f (Global RoPE)",
+    TALKING_HEAD_MODE,
     "Fixed Shot Keystone (固定机位防劣化)",
 )
 

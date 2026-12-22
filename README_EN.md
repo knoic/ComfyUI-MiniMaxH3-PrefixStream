@@ -7,7 +7,7 @@
 Generate the first shot, then extend the video and audio one clip at a time. Branch mid-clip to try a different take while keeping the original. Select a route in the storyboard tree and export it in one continuous decode pass.
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.6.0-blue.svg)]()
+[![Version](https://img.shields.io/badge/version-2.7.0-blue.svg)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/tag/v2.7.0)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-green.svg)]()
 [![Model](https://img.shields.io/badge/model-MiniMax--H3-orange.svg)]()
 
@@ -15,21 +15,30 @@ Generate the first shot, then extend the video and audio one clip at a time. Bra
 
 [Demo](#-demo-video) · [Core Features](#-core-features) · [Mask Edit](#mask-edit) · [Loops & Bridges](#tail-context) · [Import Video](#import-video) · [Two-Sided Retake](#two-sided-retake) · [Core Nodes](#-core-nodes) · [Installation](#-installation) · [Changelog](#-changelog)
 
-![PrefixStream overview showing first-shot generation, continuation settings, successive clips, a mid-clip branch and export of the selected route](assets/readme/overview-en.gif)
-
-*The GIF shows the plugin interface with a sample sailboat animation and storyboard. Generation and export are simulated. [Watch a real export](#-demo-video)*
-
 </div>
-
----
 
 ## 🎬 Demo Video
 
-▶ Seamless one-take continuation export:
+### [▶ Huang Rong tells a story about Peach Blossom Island · 50 seconds with Mandarin audio (MP4, 24.8 MB)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/download/v2.7.0/HuangRong_50s.mp4)
+
+[![Four frames from the demo showing a head shake, a hand against the cheek and a turn to the side](assets/readme/talking-head-50s.jpg)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/download/v2.7.0/HuangRong_50s.mp4)
+
+This AI-generated take spans ten clips. Watch the head shake at **31s**, the hand rising at **36s**, the cheek resting in the palm across the **41s** join, and the turn back to camera at **46s**. Click the preview to download the video.
+
+**Settings** · 608 × 832 at 24 fps, DMAD LoRA 0.8, Euler / simple 6+1 steps, 158 frames per window and 39 frames of overlap. The demo uses the first 1,200 frames of the continuous lineage decode. [Talking Head setup and limits](docs/USER_GUIDE_EN.md#talking-head)
+
+<details>
+<summary>Workflow preview and earlier one-take demo</summary>
+
+![Generate clips, branch mid-shot and export a selected route](assets/readme/overview-en.gif)
+
+The GIF shows the plugin interface with simulated sailboat generation and export. The following video is an earlier export.
 
 https://github.com/user-attachments/assets/6366a7d1-8607-4f9c-bf29-95c7ac4cd92b
 
 ![MiniMax H3 2D Canvas Storyboard Tree](assets/readme/storyboard-tree-en.jpg)
+
+</details>
 
 ---
 
@@ -43,7 +52,7 @@ https://github.com/user-attachments/assets/6366a7d1-8607-4f9c-bf29-95c7ac4cd92b
 
 <a id="mask-edit"></a>
 
-### 🎨 Mask Edit (experimental · New in v2.6)
+### 🎨 Mask Edit (experimental)
 
 **Already have a continuation workflow and a mask generator? Add just two cables.**
 
@@ -173,7 +182,7 @@ In clip-by-clip video continuation, **much of the visible seam degradation (soft
 - **Three Built-In Presets**:
   - **⚡ One-Take ★ (Default Recommended)**: `Off` + `aug 0.0` + `0.0 / 0.55 / x1.6`, suited for 60s+ continuation with `ref_img` or `ref_video`.
   - **🌊 No-Ref 60s+ (`Deep Sink`)**: For pure T2V long chains without `ref_img` / `ref_video` — matches framing from a 4-point Segment-1 bank at a constant `51f` relative RoPE gap (automatically skips static FL2VA `cond` injection when an external `ref_video` is present).
-  - **🎯 Fixed Shot (`Fixed Shot Keystone`)**: Locked-tripod continuation (Slot-0 swap + Late Lock Tail Capstone + lighting balance + 5-step Join Match + post-sample root calibration).
+  - **🎯 Talking Head** adapts scene-root history to the sampling schedule for a single speaker. Try Euler and 39 frames of overlap. Existing Keystone workflows keep their original behavior.
 
 </details>
 
@@ -265,6 +274,12 @@ node tests/test_continuation_ui.mjs
 ---
 
 ## 📋 Changelog
+
+### v2.7.0 · Talking Head and adaptive history refresh
+
+- Choose **Talking Head** in Continuation Config. The Applier follows the selected branch to the scene's first clip and keeps recent motion and audio at the join. Existing Fixed Shot workflows retain Keystone.
+- Auto reads the sigma schedule and overlap length. Euler can correct persistent drift when predictions stabilize. Other samplers use history refresh only. Tested with DMAD at 4 and 6+1 steps and Ref2V Turbo at 8 steps.
+- The optional `MiniMax H3 Refresh V2` experimental node exposes window matching, temporal gaps and Legacy 7. [Setup and compatibility](docs/USER_GUIDE_EN.md#talking-head)
 
 ### v2.6.0 · Mask Edit (Experimental) & SAM 3.1 Example Workflow
 

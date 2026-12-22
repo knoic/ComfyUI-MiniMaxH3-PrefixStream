@@ -62,6 +62,7 @@ try:
     )
     from .pipeline.anchor_sink import (
         ANCHOR_SINK_MODES,
+        TALKING_HEAD_MODE,
         DEEP_SINK_GAP_FRAMES,
         DEFAULT_KEYSTONE_BALANCE,
         DEFAULT_KEYSTONE_TAIL_AUG,
@@ -153,6 +154,7 @@ except (ImportError, ValueError):
     )
     from pipeline.anchor_sink import (
         ANCHOR_SINK_MODES,
+        TALKING_HEAD_MODE,
         DEEP_SINK_GAP_FRAMES,
         DEFAULT_KEYSTONE_BALANCE,
         DEFAULT_KEYSTONE_TAIL_AUG,
@@ -273,7 +275,7 @@ class MiniMaxPrefixCacheConfigNode:
                 }),
                 "anchor_sink_mode": (list(ANCHOR_SINK_MODES), {
                     "default": ANCHOR_SINK_MODES[0],
-                    "tooltip": "【首段锚点策略】Off (Default) 推荐用于一镜到底及带 ref_img 的 60s+ 续写（零切镜风险、速度更快，默认已启用 p95/p15 色彩白点锚定 + 双尺度频谱限幅 + 接缝护盾光影倾斜）；Deep Sink (60s+ 相对锚定) 适合无 ref_img 的长接力（自动按景别匹配第 1 段干净帧 + 51f 恒定间距）；Origin 1f (Global RoPE) 适合 15s 内运镜；Fixed Shot Keystone 适合固定三脚架机位。"
+                    "tooltip": "普通续写用 Off，无参考图长接力可用 Deep Sink，短运镜可用 Origin 1f。口播模式从 Clip Bin 当前镜头首段恢复外观，建议重叠 39 帧。旧 Keystone 工作流保留原行为。"
                 }),
                 "tail_noise_aug": ("FLOAT", {
                     "default": 0.0, "min": 0.0, "max": 0.25, "step": 0.01,
@@ -383,6 +385,37 @@ def _unpack_latent(latent_dict: Optional[Dict[str, Any]]) -> Tuple[Optional[torc
     if a is not None and a.ndim == 3:
         a = a.unsqueeze(0)
     return v, a
+
+
+def _talking_head_root(context, video):
+    """Follow only the selected branch. Do not read past a root cut."""
+    src = context.get("minimax_clip_source") or {}
+    project, key = src.get("project"), src.get("clip_id")
+    if not project or not key:
+        return None
+    clips = {item["clip_id"]: item for item in load_project_index(project)["clips"]}
+    seen = set()
+    limit = None
+    while key in clips and key not in seen:
+        seen.add(key)
+        item = clips[key]
+        if not item.get("parent_clip_id") or item.get("link_type") == "scene_cut":
+            if item.get("minimax_video_start_step") or item.get("minimax_prefix_frames"):
+                return None
+            root = video if key == src["clip_id"] else load_clip_asset(project,key)[0]
+            length = min(int(limit),root.shape[2]) if limit is not None else root.shape[2]
+            length -= (length-2)%5
+            return root[:,:,:length] if length>=7 else None
+        if item.get("link_type") not in (None,"","continue"):
+            return None
+        key = item["parent_clip_id"]
+        limit = item.get("parent_end_steps")
+        if not limit and item.get("parent_end_frames"):
+            frames = int(item["parent_end_frames"])
+            limit = pixel_frames_to_latent_steps(frames)
+            if latent_steps_to_pixel_frames(limit) > frames:
+                limit -= 1
+    return None
 
 
 def pack_av_latent(
@@ -1098,6 +1131,20 @@ class MiniMaxPrefixCacheApplierNode:
                         ref_balance,
                     )
 
+            if sink_mode == TALKING_HEAD_MODE:
+                if tail_aug or spectral_clamp or cfg.video_context_denoise:
+                    logger.warning("[Talking Head] Native history only: turn off tail noise, clamp and context denoise")
+                else:
+                    try:
+                        root = _talking_head_root(ctx_target, v_ctx)
+                    except (KeyError, IndexError, TypeError, ValueError, OSError, RuntimeError) as exc:
+                        logger.warning("[Talking Head] Could not load scene root: %s",exc)
+                        root = None
+                    if root is not None:
+                        model, = RefreshV2().patch(model, masked_latent, {"samples":root},
+                                                   2, 0, False, "0", phase_drift="C")
+                    else:
+                        logger.warning("[Talking Head] No usable Clip Bin scene root; keeping native history")
             sess.last_rolling_steps = int(plan["context_steps"])
             sess.last_rolling_frames = int(plan["actual_context_frames"])
             logger.info(
@@ -2993,10 +3040,13 @@ class MiniMaxContextAVVAEDecodeNode:
 
 if __package__:
     from .engine.video_import import ImportVideo
+    from .pipeline.refresh_v2 import RefreshV2
 else:
     from engine.video_import import ImportVideo
+    from pipeline.refresh_v2 import RefreshV2
 
 NODE_CLASS_MAPPINGS = {
+    "MiniMaxRefreshV2": RefreshV2,
     "MiniMaxClipBinImportVideo": ImportVideo,
     "MiniMaxDiskVideoStream": MiniMaxDiskVideoStreamNode,
     "MiniMaxPrefixCacheConfig": MiniMaxPrefixCacheConfigNode,
@@ -3021,6 +3071,7 @@ NODE_CLASS_MAPPINGS = {
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
+    "MiniMaxRefreshV2": "MiniMax H3 Refresh V2 (Experimental)",
     "MiniMaxDiskVideoStream": "MiniMax H3 Disk Video Stream",
     "MiniMaxPrefixCacheConfig": "MiniMax H3 Continuation Config",
     "MiniMaxPrefixCacheApplier": "MiniMax H3 Continuation Applier",

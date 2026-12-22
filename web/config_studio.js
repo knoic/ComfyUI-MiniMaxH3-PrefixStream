@@ -12,8 +12,8 @@ if (typeof document !== "undefined" && !document.getElementById(styleId)) {
 
 const CONFIG_I18N = {
     zh: {
-        presetFixed: "🎯 固定机位",
-        presetFixedTitle: "固定三脚架机位长接力：首尾双锚定 + 阶梯加噪 0.08 + 双尺度限幅/白点锚定 0 + 质感护盾 0.55 + 光影倾斜 x1.6",
+        presetFixed: "🎯 口播模式",
+        presetFixedTitle: "单人口播，沿当前镜头读取首段，按实际采样调度恢复外观并保护接缝。建议重叠 39 帧。",
         presetRoPE: "🌊 无图60s+",
         presetRoPETitle: "无 ref_img 纯文生视频 60s+ 长接力：4点景别匹配 Deep Sink + 阶梯加噪 0.05 + 双尺度限幅/白点锚定 0 + 质感护盾 0.55 + 双源光影 x1.6",
         presetStd: "⚡ 一镜到底 ★",
@@ -28,9 +28,9 @@ const CONFIG_I18N = {
         anchorRoPE: "🧭 运镜锚点 1f",
         anchorRoPESub: "全局 RoPE",
         anchorRoPETitle: "全局 RoPE 把第 1 段首帧放到 t=0，适合 15 秒内运镜与大动作变化",
-        anchorKeystone: "🎯 固定机位首帧锁定",
-        anchorKeystoneSub: "防劣化全套",
-        anchorKeystoneTitle: "Slot 0 首帧替身 + 后半程延迟尾帽 + 光影层倾斜 + 5步防斑校平",
+        anchorKeystone: "🎯 口播模式",
+        anchorKeystoneSub: "自动适配采样",
+        anchorKeystoneTitle: "从当前场景首段继承外观，保留近端动作。Euler 自动校正漂移，其他采样器仅替换历史。",
         secOverlap: "续写重叠帧数",
         overlapMore: "更多 ▾",
         overlapLess: "收起 ▴",
@@ -60,7 +60,8 @@ const CONFIG_I18N = {
         maskPolarity: "重绘区域", maskWhite: "白色", maskBlack: "黑色（反选）",
         mask_margin: "裁剪框比例", mask_expand: "遮罩扩张（像素）",
         mask_temporal_expand: "时间扩张（帧）", mask_feather: "回贴羽化（像素）",
-        sumKeystone: "固定机位",
+        sumKeystone: "旧版 Keystone",
+        sumTalk: "口播模式",
         sumDeep: "60s+锚",
         sumRoPE: "运镜1f",
         sumOff: "标准",
@@ -78,8 +79,8 @@ const CONFIG_I18N = {
         advSummaryDenoise: "重绘{v}",
     },
     en: {
-        presetFixed: "🎯 Fixed Shot",
-        presetFixedTitle: "Locked-tripod chain: Keystone + Late Lock + aug 0.08 + dual-scale/p95 clamp 0 + feature guard 0.55 + light tilt x1.6",
+        presetFixed: "🎯 Talking Head",
+        presetFixedTitle: "Single-speaker continuation with adaptive scene-root history. Use 39 frames of overlap for best-tested settings.",
         presetRoPE: "🌊 No-Ref 60s+",
         presetRoPETitle: "60s+ continuation without ref_img: framing-matched Deep Sink + aug 0.05 + dual-scale/p95 clamp 0 + feature guard 0.55 + dual tilt x1.6",
         presetStd: "⚡ One-Take ★",
@@ -94,9 +95,9 @@ const CONFIG_I18N = {
         anchorRoPE: "🧭 Moving Shot 1f",
         anchorRoPESub: "Global RoPE",
         anchorRoPETitle: "Global RoPE places Segment 1 frame 0 at t=0 for moving camera shots",
-        anchorKeystone: "🎯 Fixed Shot Keystone",
-        anchorKeystoneSub: "Dual lock + match",
-        anchorKeystoneTitle: "Slot-0 keystone + Late Lock tail capstone + lighting balance + 5-step Join Match",
+        anchorKeystone: "🎯 Talking Head",
+        anchorKeystoneSub: "Auto schedule",
+        anchorKeystoneTitle: "Refresh appearance from the scene root and keep recent motion. Euler also corrects drift.",
         secOverlap: "Overlap Frames",
         overlapMore: "More ▾",
         overlapLess: "Less ▴",
@@ -126,7 +127,8 @@ const CONFIG_I18N = {
         maskPolarity: "Edit region", maskWhite: "White", maskBlack: "Black (invert)",
         mask_margin: "Crop scale", mask_expand: "Expand (px)",
         mask_temporal_expand: "Temporal expansion (frames)", mask_feather: "Blend (px)",
-        sumKeystone: "Keystone",
+        sumKeystone: "Legacy Keystone",
+        sumTalk: "Talking Head",
         sumDeep: "Deep60s+",
         sumRoPE: "RoPE 1f",
         sumOff: "Std",
@@ -186,7 +188,7 @@ const RAW_ANCHOR_MODES = {
     off: "Off (Default)",
     deep: "Deep Sink (60s+ 相对锚定)",
     rope: "Origin 1f (Global RoPE)",
-    keystone: "Fixed Shot Keystone (固定机位防劣化)",
+    talk: "Talking Head (口播模式)",
 };
 
 const RAW_AUDIO_MODES = {
@@ -310,8 +312,11 @@ function setupCacheConfigWidget(node) {
             setWidgetVal("dit_feature_guard", 0.55);
             setWidgetVal("ref_lighting_balance", 1.6);
             if (p.key === "fixed") {
-                setWidgetVal("anchor_sink_mode", RAW_ANCHOR_MODES.keystone);
-                setWidgetVal("tail_noise_aug", 0.08);
+                setWidgetVal("anchor_sink_mode", RAW_ANCHOR_MODES.talk);
+                setWidgetVal("tail_noise_aug", 0.0);
+                setWidgetVal("video_context_denoise", 0.0);
+                setWidgetVal("audio_feather_ticks", 0);
+                if (Number(getWidget("continuation_frames")?.value) < 22) setWidgetVal("continuation_frames", "39");
             } else if (p.key === "rope") {
                 setWidgetVal("anchor_sink_mode", RAW_ANCHOR_MODES.deep);
                 setWidgetVal("tail_noise_aug", 0.05);
@@ -344,7 +349,7 @@ function setupCacheConfigWidget(node) {
         { key: "off", value: RAW_ANCHOR_MODES.off, labelKey: "anchorOff", subKey: "anchorOffSub", titleKey: "anchorOffTitle" },
         { key: "deep", value: RAW_ANCHOR_MODES.deep, labelKey: "anchorDeep", subKey: "anchorDeepSub", titleKey: "anchorDeepTitle" },
         { key: "rope", value: RAW_ANCHOR_MODES.rope, labelKey: "anchorRoPE", subKey: "anchorRoPESub", titleKey: "anchorRoPETitle" },
-        { key: "keystone", value: RAW_ANCHOR_MODES.keystone, labelKey: "anchorKeystone", subKey: "anchorKeystoneSub", titleKey: "anchorKeystoneTitle" },
+        { key: "talk", value: RAW_ANCHOR_MODES.talk, labelKey: "anchorKeystone", subKey: "anchorKeystoneSub", titleKey: "anchorKeystoneTitle" },
     ];
     const anchorBtns = anchorDefs.map(def => {
         const btn = document.createElement("button");
@@ -359,6 +364,13 @@ function setupCacheConfigWidget(node) {
         btn.onclick = (e) => {
             e?.stopPropagation?.();
             setWidgetVal("anchor_sink_mode", def.value);
+            if (def.key === "talk") {
+                setWidgetVal("cache_mode", RAW_CACHE_MODES.native);
+                setWidgetVal("tail_noise_aug", 0);
+                setWidgetVal("spectral_clamp_strength", 0);
+                setWidgetVal("video_context_denoise", 0);
+                if (Number(getWidget("continuation_frames")?.value) < 22) setWidgetVal("continuation_frames", "39");
+            }
             syncUIFromWidgets();
         };
         anchorList.appendChild(btn);
@@ -661,12 +673,13 @@ function setupCacheConfigWidget(node) {
         const refLight = Number(getWidget("ref_lighting_balance")?.value ?? 1.6);
 
         const isKeystone = isKeystoneVal(anchorMode);
+        const isTalk = anchorMode === RAW_ANCHOR_MODES.talk;
         const isDeep = isDeepSinkVal(anchorMode);
         const isRope = isRopeVal(anchorMode);
         const isNative = cacheMode.includes("Native Masked");
 
         // Header summary pill
-        const anchorShort = isKeystone ? tc("sumKeystone") : (isDeep ? tc("sumDeep") : (isRope ? tc("sumRoPE") : tc("sumOff")));
+        const anchorShort = isTalk ? tc("sumTalk") : isKeystone ? tc("sumKeystone") : (isDeep ? tc("sumDeep") : (isRope ? tc("sumRoPE") : tc("sumOff")));
         const summaryParts = [anchorShort, tc("sumFrames", { n: overlapStr }), tc("sumAug", { v: tailAug.toFixed(2) })];
         if (spectralClamp > 0.005) summaryParts.push(tc("sumClamp", { v: spectralClamp.toFixed(2) }));
         if (featureGuard > 0.005) summaryParts.push(tc("sumGuard", { v: featureGuard.toFixed(2) }));
@@ -682,9 +695,9 @@ function setupCacheConfigWidget(node) {
             btn.textContent = tc(def.labelKey);
             btn.title = tc(def.titleKey);
             let active = false;
-            if (def.key === "fixed") active = isNative && isKeystone && Math.abs(tailAug - 0.08) < 0.005 && hasAntiDriftBundle;
+            if (def.key === "fixed") active = isNative && isTalk && tailAug === 0 && denoise === 0 && Number(overlapStr) >= 22 && hasAntiDriftBundle;
             else if (def.key === "rope") active = isNative && isDeep && Math.abs(tailAug - 0.05) < 0.005 && hasAntiDriftBundle;
-            else active = isNative && !isKeystone && !isDeep && !isRope && tailAug < 0.005 && hasAntiDriftBundle;
+            else active = isNative && !isTalk && !isKeystone && !isDeep && !isRope && tailAug < 0.005 && hasAntiDriftBundle;
             btn.className = "minimax-cfg-preset-btn" + (active ? " active" : "");
         });
 
@@ -695,10 +708,10 @@ function setupCacheConfigWidget(node) {
             rightSpan.textContent = tc(def.subKey);
             btn.title = tc(def.titleKey);
             const active =
-                (def.key === "keystone" && isKeystone) ||
+                (def.key === "talk" && isTalk) ||
                 (def.key === "deep" && isDeep) ||
                 (def.key === "rope" && isRope) ||
-                (def.key === "off" && !isKeystone && !isDeep && !isRope);
+                (def.key === "off" && !isTalk && !isKeystone && !isDeep && !isRope);
             btn.className = "minimax-cfg-anchor-btn" + (active ? " active" : "");
         });
 
