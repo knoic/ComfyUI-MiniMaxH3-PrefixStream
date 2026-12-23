@@ -79,7 +79,7 @@ MiniMax H3 多段续写容易出现渐进变暗、脸颊中频斑驳、潜空间
 
 ![黄蓉 3 分钟 36 段关键帧时间轴（Shot 01–36）](assets/ref2v/talk3min-v28-timeline.jpg)
 
-[下载原片（MP4，97.3 MiB / 102.0 MB，v2.8.0 Release）](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/download/v2.8.0/HuangRong_3min.mp4) · [查看完整 36 段实测报告与提示词存档](docs/TALK3MIN_V28_CN.md)
+[下载原片（MP4，90.5 MiB / 94.9 MB，v2.8.0 Release）](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/download/v2.8.0/HuangRong_3min.mp4) · [查看完整 36 段实测报告与提示词存档](docs/TALK3MIN_V28_CN.md)
 
 从同一首段连续续写 **36 段（4,320 帧 / 180.00s）**，全程 `prefix_max_err = 0.0`：
 

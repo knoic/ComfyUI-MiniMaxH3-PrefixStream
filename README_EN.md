@@ -79,7 +79,7 @@ Full metrics and implementation notes: [3-Minute 36-Shot Report](docs/TALK3MIN_V
 
 ![Huang Rong 3-minute 36-shot keyframe timeline (Shots 01–36)](assets/ref2v/talk3min-v28-timeline.jpg)
 
-[Download original MP4 (97.3 MiB / 102.0 MB, v2.8.0 Release)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/download/v2.8.0/HuangRong_3min.mp4) · [Full 36-shot benchmark & prompt archive](docs/TALK3MIN_V28_EN.md)
+[Download original MP4 (90.5 MiB / 94.9 MB, v2.8.0 Release)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/download/v2.8.0/HuangRong_3min.mp4) · [Full 36-shot benchmark & prompt archive](docs/TALK3MIN_V28_EN.md)
 
 **36 consecutive shots (4,320 frames / 180.00s)** from the same opening clip with `prefix_max_err = 0.0` throughout:
 
