@@ -12,7 +12,7 @@ Provides three cooperating pieces for drift-free MiniMax H3 continuations:
 
 import copy
 import logging
-from typing import Any, Dict, Sequence, Tuple
+from typing import Any, Sequence
 
 import torch
 
@@ -49,7 +49,8 @@ def build_audio_phase_shifted_layout(layout: Any, audio_rope_shift: float) -> An
 
 def _build_audio_rope_phase_wrapper(audio_rope_shift: float):
     shift = float(audio_rope_shift)
-    layout_cache: Dict[Tuple[Any, ...], Any] = {}
+    # Keep one source alive. Temporary PackedLayouts can reuse a previous id.
+    cached_layout = None
 
     def _wrapper(
         executor,
@@ -62,6 +63,7 @@ def _build_audio_rope_phase_wrapper(audio_rope_shift: float):
         audio_denoise_mask=None,
         **kwargs,
     ):
+        nonlocal cached_layout
         eff_payload = minimax_payload
         if isinstance(minimax_payload, dict):
             layout = minimax_payload.get("layout")
@@ -85,13 +87,12 @@ def _build_audio_rope_phase_wrapper(audio_rope_shift: float):
                     layout = None
 
             if layout is not None and hasattr(layout, "position_ids") and hasattr(layout, "segments"):
-                cache_key = (id(layout), shift)
-                shifted_layout = layout_cache.get(cache_key)
-                if shifted_layout is None:
+                entry = cached_layout
+                if entry is not None and entry[0] is layout:
+                    shifted_layout = entry[1]
+                else:
                     shifted_layout = build_audio_phase_shifted_layout(layout, shift)
-                    if len(layout_cache) >= 16:
-                        layout_cache.clear()
-                    layout_cache[cache_key] = shifted_layout
+                    cached_layout = (layout, shifted_layout)
                 eff_payload = dict(minimax_payload)
                 eff_payload["layout"] = shifted_layout
 

@@ -9,10 +9,11 @@ import torch
 from engine.clip_bin_manager import load_clip_asset, save_clip_asset
 from engine.continuation_state import decode_state, encode_state
 from engine.h3_grid import latent_steps_to_pixel_frames, pixel_frames_to_latent_steps
-from pipeline.anchor_sink import build_shifted_layout
+from pipeline.anchor_sink import build_shifted_layout, make_anchor_sink_diffusion_wrapper
 from pipeline.audio_sync import (
     AUDIO_HZ,
     AUDIO_ROPE_PHASE_WRAPPER_KEY,
+    _build_audio_rope_phase_wrapper,
     FPS,
     align_audio_waveform_to_windows,
     attach_audio_rope_phase_wrapper,
@@ -115,6 +116,27 @@ def _run_chain(specs):
 
 
 class TestAudioSync(unittest.TestCase):
+    def test_rope_cache_does_not_reuse_another_windows_positions(self):
+        def capture(*args, **kwargs):
+            return kwargs["minimax_payload"]["layout"]
+
+        wrappers = [
+            ("pipeline.audio_sync", _build_audio_rope_phase_wrapper(-1 / 3)),
+            ("pipeline.anchor_sink", make_anchor_sink_diffusion_wrapper(None, 12, effective_origin_frame=119)),
+        ]
+        for module, wrapper in wrappers:
+            # Simulate address reuse deterministically, including equal-size windows
+            # with different keyframe positions that pass H3's shape check.
+            with self.subTest(module=module), patch(module + ".id", return_value=7, create=True):
+                for index, steps in enumerate((47, 52, 52, 107)):
+                    layout = _FakeLayout([(0, 2, "text"), (2, 4, "audio"), (4, 4 + steps, "video")])
+                    layout.position_ids[:, 1] = index
+                    payload = {"layout": layout}
+                    result = wrapper(capture, None, None, None, minimax_payload=payload)
+                    self.assertEqual(result.segments, layout.segments)
+                    self.assertTrue(torch.equal(result.position_ids[:, 1], layout.position_ids[:, 1]))
+                    self.assertIs(result, wrapper(capture, None, None, None, minimax_payload=payload))
+
     def test_wangp_2801_five_takes_56f_overlap(self):
         # 5 takes (4 joins) of 141f window with 56f overlap
         specs = [(141, 0)] + [(141, 56)] * 4

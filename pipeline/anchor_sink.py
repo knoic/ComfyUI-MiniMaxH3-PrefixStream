@@ -1554,7 +1554,8 @@ def make_anchor_sink_diffusion_wrapper(
         if (tail_capstone_latent is not None and tail_capstone_latent.ndim == 5 and tail_capstone_latent.shape[2] >= 1)
         else None
     )
-    layout_cache: Dict[Tuple[Any, ...], Any] = {}
+    # Retain the last source for each transform to prevent id reuse across windows.
+    shifted_cache = capstone_cache = None
     noise_cache: Dict[Tuple[Any, ...], torch.Tensor] = {}
     cleaned_prefix_dev_cache: Dict[Tuple[Any, ...], torch.Tensor] = {}
 
@@ -1569,6 +1570,7 @@ def make_anchor_sink_diffusion_wrapper(
         audio_denoise_mask=None,
         **kwargs,
     ):
+        nonlocal shifted_cache, capstone_cache
         eff_payload = minimax_payload
         eff_topts = transformer_options
         sink_indices: Tuple[int, ...] = ()
@@ -1598,13 +1600,12 @@ def make_anchor_sink_diffusion_wrapper(
                     layout = None
 
             if layout is not None and hasattr(layout, "position_ids") and hasattr(layout, "segments"):
-                cache_key = (id(layout), delta_t, sink_indices)
-                shifted_layout = layout_cache.get(cache_key)
-                if shifted_layout is None:
+                entry = shifted_cache
+                if entry is not None and entry[0] is layout and entry[1] == sink_indices:
+                    shifted_layout = entry[2]
+                else:
                     shifted_layout = build_shifted_layout(layout, delta_t, sink_indices)
-                    if len(layout_cache) > 16:
-                        layout_cache.clear()
-                    layout_cache[cache_key] = shifted_layout
+                    shifted_cache = (layout, sink_indices, shifted_layout)
                 eff_payload = dict(minimax_payload)
                 eff_payload["layout"] = shifted_layout
 
@@ -1705,9 +1706,11 @@ def make_anchor_sink_diffusion_wrapper(
                     lat_h = ((int(v_cur.shape[3]) + 1) // 2) * 2
                     lat_w = ((int(v_cur.shape[4]) + 1) // 2) * 2
                     audio_t = int(eff_x[1].shape[-1])
-                    cap_key = ("capstone_layout", id(base_layout), text_len, orig_t + 1, lat_h, lat_w, audio_t)
-                    cap_layout = layout_cache.get(cap_key)
-                    if cap_layout is None:
+                    cap_key = (text_len, orig_t + 1, lat_h, lat_w, audio_t)
+                    entry = capstone_cache
+                    if entry is not None and entry[0] is base_layout and entry[1] == cap_key:
+                        cap_layout = entry[2]
+                    else:
                         try:
                             import comfy.ldm.minimax.model as h3_model
                             cap_layout = h3_model.PackedLayout(
@@ -1719,9 +1722,7 @@ def make_anchor_sink_diffusion_wrapper(
                                 keyframes=eff_payload.get("keyframes"),
                                 refs=eff_payload.get("refs"),
                             )
-                            if len(layout_cache) > 16:
-                                layout_cache.clear()
-                            layout_cache[cap_key] = cap_layout
+                            capstone_cache = (base_layout, cap_key, cap_layout)
                         except Exception:
                             cap_layout = None
                     eff_payload["layout"] = cap_layout
