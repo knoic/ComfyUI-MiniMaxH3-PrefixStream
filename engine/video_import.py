@@ -1,6 +1,7 @@
 """Queue-only Clip Bin import using the workflow's two VAE loaders."""
 import json
 import math
+import shutil
 from pathlib import Path
 import subprocess
 import tempfile
@@ -82,7 +83,7 @@ def run_media(args):
     return result.stdout
 
 
-def read_segment(path, project, parent, start, end, keep_audio, long_edge=0):
+def read_segment(path, project, parent, start, end, keep_audio, long_edge=0, preserve=False):
     from .timeline_session_manager import get_ffmpeg_path, get_ffprobe_path
     ffmpeg, probe = get_ffmpeg_path(), get_ffprobe_path()
     if not ffmpeg or not probe:
@@ -108,7 +109,7 @@ def read_segment(path, project, parent, start, end, keep_audio, long_edge=0):
     count = counts[-1] if counts else 0
     if count < 5:
         raise ValueError("所选视频不足 5 帧，请扩大区间")
-    skip = (count - 5) % 17
+    skip = 0 if preserve else (count - 5) % 17
     frames = count - skip
     if pw > w or ph > h:
         fit_vf = f"scale={pw}:{ph},crop={w}:{h}:{(pw-w)//2}:{(ph-h)//2},format=rgb24,setsar=1"
@@ -140,7 +141,8 @@ VIDEO_STRIDE = 17 * 3
 AUDIO_STRIDE = 320
 
 
-def encode_video(vae, command, vf, w, h, frames, pcm, preview, progress):
+def encode_video(vae, command, vf, w, h, frames, pcm, preview, progress,
+                 history=None, prefix=0, future=b"", padding=0):
     # Split the decoded stream once for the preview and the VAE. Never collect
     # a full movie worth of RGB pixels in RAM.
     args = [*command, "-f", "f32le", "-ar", "32000", "-ac", "2", "-i", str(pcm),
@@ -151,6 +153,10 @@ def encode_video(vae, command, vf, w, h, frames, pcm, preview, progress):
     blocks = []
     carry = bytearray()
     frame_bytes = w * h * 3
+    # Only the encoder sees context. The FFmpeg preview and posters stay body-only.
+    body_end = prefix + frames
+    frames = body_end + len(future) // frame_bytes + padding
+    carry = history[-prefix * frame_bytes:] if prefix else bytearray()
     with tempfile.TemporaryFile() as errors, subprocess.Popen(
             args, stdout=subprocess.PIPE, stderr=errors) as proc:
         try:
@@ -158,12 +164,29 @@ def encode_video(vae, command, vf, w, h, frames, pcm, preview, progress):
                 size = min(VIDEO_STRIDE + 5, frames - pos)
                 final = pos + size == frames
                 raw = carry
-                raw.extend(proc.stdout.read(size * frame_bytes - len(raw)))
+                start = pos + len(raw) // frame_bytes
+                stop = min(pos + size, body_end)
+                if start < stop:
+                    chunk = proc.stdout.read((stop - start) * frame_bytes)
+                    if len(chunk) != (stop - start) * frame_bytes:
+                        raise RuntimeError("视频帧读取不完整")
+                    if history is not None:
+                        history.extend(chunk[-17 * frame_bytes:])
+                        del history[:-17 * frame_bytes]
+                    raw.extend(chunk)
+                    del chunk
+                if pos + size > body_end:
+                    offset = max(0, start - body_end) * frame_bytes
+                    raw.extend(future[offset:(pos + size - body_end) * frame_bytes])
+                    if padding:
+                        raw.extend(raw[-frame_bytes:] * ((size * frame_bytes - len(raw)) // frame_bytes))
                 if len(raw) != size * frame_bytes:
                     raise RuntimeError("视频帧读取不完整")
                 images = torch.frombuffer(raw, dtype=torch.uint8).view(size, h, w, 3).float().div_(255)
                 if pos == 0:
-                    first = images[0].clone()
+                    first = images[prefix].clone()
+                if pos < body_end <= pos + size:
+                    last = images[body_end - pos - 1].clone()
                 z = vae.encode(images)
                 if tuple(z.shape) != (1, 24, steps_for_frames(size), h // 16, w // 16):
                     raise ValueError("请连接支持编码的 H3 视频 VAE")
@@ -173,7 +196,6 @@ def encode_video(vae, command, vf, w, h, frames, pcm, preview, progress):
                 blocks.append((z if final else z[:, :, :-2]).cpu())
                 progress.update(1)
                 if final:
-                    last = images[-1].clone()
                     break
                 carry = raw[-5 * frame_bytes:]
                 del images, z
@@ -192,16 +214,17 @@ def encode_video(vae, command, vf, w, h, frames, pcm, preview, progress):
     return torch.cat(blocks, dim=2), torch.stack([first, last])
 
 
-def encode_audio(vae, pcm, ticks, progress):
+def encode_audio(vae, pcm, ticks, progress, start_sample=0, samples=None):
     # Use absolute 40 Hz positions and context on both sides of each boundary.
     parts = []
     with pcm.open("rb") as stream:
         for start in range(0, ticks, AUDIO_STRIDE):
             end = min(ticks, start + AUDIO_STRIDE)
             left, right = max(0, start - 40), min(ticks, end + 40)
-            stream.seek(left * 800 * 8)
+            stream.seek((start_sample + left * 800) * 8)
             buf = bytearray((right - left) * 800 * 8)
-            stream.readinto(buf)
+            limit = len(buf) if samples is None else max(0, samples - left * 800) * 8
+            stream.readinto(memoryview(buf)[:limit])
             audio = torch.frombuffer(buf, dtype=torch.float32).view(1, -1, 2)
             sound = vae.encode(audio)
             if tuple(sound.shape) != (1, 32, 2, right - left):
@@ -219,6 +242,77 @@ def publish(project_name, parent, **kwargs):
                            link_type="scene_cut", **kwargs)[0].clip_id
 
 
+def _samples(frames):
+    return round(frames * 32000 / 24)
+
+
+def _continuous_import(video_vae, audio_vae, files, project, parent, name, start, end,
+                       keep_audio, long_edge, progress_cls):
+    if not isinstance(files, list) or not files or not all(isinstance(f, str) for f in files):
+        raise ValueError("请选择连续视频文件")
+    if len(files) > 1 and (start or end):
+        raise ValueError("连续导入仅支持完整片段")
+    segments = [read_segment(input_video(f), project, parent, start, end, keep_audio,
+                             long_edge, preserve=True) for f in files]
+    if len({s[2:4] for s in segments}) != 1:
+        raise ValueError("连续片段的入库尺寸必须一致，请选择统一长边或匹配项目尺寸")
+    windows = []
+    total = 0
+    for segment in segments:
+        body = segment[4]
+        prefix = next(n for n in (17, 13, 9, 5, 1, 0) if n <= total)
+        tail = (5 - prefix - body) % 17
+        windows.append((total, prefix, tail, prefix + body + tail))
+        total += body
+    progress = progress_cls(sum(max(1, math.ceil((n - 5) / VIDEO_STRIDE))
+                                + math.ceil(round(n * 40 / 24) / AUDIO_STRIDE) + 2
+                                for _, _, _, n in windows))
+    history = bytearray()
+    ids = []
+    with tempfile.TemporaryDirectory(prefix="minimax_sequence_") as tmp:
+        root = Path(tmp)
+        timeline = root / "timeline.pcm"
+        with timeline.open("wb") as stream:
+            for i, (cmd, _, _, _, body, _, info) in enumerate(segments):
+                pcm = root / f"{i}.pcm"
+                prepare_pcm(cmd, pcm, body, 0, info["audio"])
+                with pcm.open("rb") as src:
+                    shutil.copyfileobj(src, stream)
+                stream.truncate(_samples(windows[i][0] + body) * 8)
+                stream.seek(0, 2)
+                progress.update(1)
+        for i, (cmd, vf, w, h, body, _, info) in enumerate(segments):
+            origin, prefix, tail, n = windows[i]
+            frame_bytes = w * h * 3
+            future = bytearray()
+            missing = tail
+            for next_cmd, next_vf, _, _, count, _, _ in segments[i+1:]:
+                if not missing:
+                    break
+                take = min(count, missing)
+                future.extend(run_media([*next_cmd, "-map", "0:v:0", "-vf", next_vf,
+                                         "-frames:v", str(take), "-pix_fmt", "rgb24", "-f", "rawvideo", "-"]))
+                missing -= take
+            if len(future) != (tail - missing) * frame_bytes:
+                raise RuntimeError("无法读取相邻片段的重叠帧")
+            preview = root / f"{i}.mp4"
+            video, posters = encode_video(video_vae, cmd, vf, w, h, body, root / f"{i}.pcm",
+                                          preview, progress, history, prefix, future, missing)
+            sound = encode_audio(audio_vae, timeline, round(n * 40 / 24), progress,
+                                 start_sample=_samples(origin - prefix), samples=_samples(n))
+            info.update(body_frames=body, timeline_start=origin, borrowed_before=prefix,
+                        borrowed_after=tail - missing, padded_after=missing)
+            tag = name.strip() if len(files) == 1 else ""
+            parent = publish(project, parent, video_tensor=video, audio_tensor=sound,
+                             images=posters, shot_tag=(tag or Path(files[i]).stem)[:60],
+                             raw_video_source=str(preview), import_info=info,
+                             continuation_state={"minimax_prefix_frames": prefix,
+                                                 "minimax_import_tail_frames": tail})
+            ids.append(parent)
+            progress.update(1)
+    return {"ui": {"imported_clip": ids}, "result": ()}
+
+
 class ImportVideo:
     CATEGORY = "_for_testing"
     OUTPUT_NODE = True
@@ -234,6 +328,7 @@ class ImportVideo:
             "keep_audio": ("BOOLEAN",),
         }, "optional": {
             "long_edge": ("INT", {"default": 0, "min": -1, "max": 4096}),
+            "sequence": ("STRING", {"default": ""}),
         }}
 
     @classmethod
@@ -242,8 +337,11 @@ class ImportVideo:
 
     @torch.inference_mode()
     def import_video(self, video_vae, audio_vae, filename, project, parent, name, start, end, keep_audio,
-                     long_edge=0):
+                     long_edge=0, sequence=""):
         from comfy.utils import ProgressBar
+        if sequence:
+            return _continuous_import(video_vae, audio_vae, json.loads(sequence), project,
+                                      parent, name, start, end, keep_audio, long_edge, ProgressBar)
         path = input_video(filename)
         command, vf, w, h, n, skip, info = read_segment(path, project, parent, start, end, keep_audio, long_edge)
         ticks = round(n * 40 / 24)

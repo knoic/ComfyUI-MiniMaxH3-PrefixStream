@@ -79,7 +79,7 @@ function computeClipCutPoints(clip) {
         const endSteps = i + 1;
         const isEnd = endSteps === totalSteps;
         if ((startStep + endSteps) % 5 === 2 || isEnd) {
-            const bodyFrames = covered - prefix;
+            const bodyFrames = covered - prefix - (isEnd ? Number(clip.minimax_import_tail_frames || 0) : 0);
             if (bodyFrames > 0) {
                 points.push({
                     bodyFrames,
@@ -148,6 +148,7 @@ const I18N = {
         advPathPlaceholder: "外部 Clip 目录路径...",
         btnRefresh: "刷新",
         importVideo: "＋ 导入视频",
+        ghostImport: "导入",
         importAfter: "在此镜头后导入视频",
         importVae: "请先将 H3 视频 VAE 和音频 VAE 接到镜头库的两个输入端口。",
         importRunning: "正在排队或编码…",
@@ -273,6 +274,15 @@ const I18N = {
         tailConnectLoopSnapBadge: "🔁 闭环接回「{tag}」片头",
         tailConnectCancelBtn: "取消尾接",
         modalEditOrderLabel: "剪辑串联",
+        orderWireHint: "拖到下一个镜头，建立切镜串联",
+        orderDetachHint: "拖到空白处松开，断开切镜串联",
+        orderDetachRelease: "松开断开 · Esc 取消",
+        orderDetached: "已断开「{tag}」的前置切镜",
+        orderWireTarget: "切镜接到「{tag}」之后",
+        orderWireSaved: "已串联 {from} → {to}",
+        orderWireCycle: "不能连接自身或形成循环",
+        orderWireSize: "分辨率不同 · {from} / {to}",
+        orderWireUnknown: "无法确认分辨率，不能串联",
         modalOrderStandalone: "🌱 独立开篇 (不接在前镜头后)",
         modalOrderAfterClip: "✂️ 切镜接在 [{tag}] 之后",
         modalOrderContinuation: "无缝续写自「{tag}」",
@@ -292,6 +302,10 @@ const I18N = {
         modalSpecsLabel: "规格参数:",
         modalResolutionLabel: "视频分辨率",
         modalSpecsValue: "{frames} 帧 | {sec} 秒 ({fps} fps)",
+        modalPaddingLabel: "尾部补帧",
+        modalPaddingValue: "{frames} 帧（不计入正片）",
+        modalBorrowLabel: "相邻镜头借帧",
+        modalBorrowValue: "前借 {before} 帧 · 后借 {after} 帧",
         modalCreatedLabel: "生成时间:",
         modalUnknown: "未知",
         modalRatingLabel: "品质评级:",
@@ -383,6 +397,7 @@ const I18N = {
         advPathPlaceholder: "External clip folder path...",
         btnRefresh: "Refresh",
         importVideo: "+ Import video",
+        ghostImport: "Import",
         importAfter: "Import video after this shot",
         importVae: "Connect both H3 video and audio VAE loaders to the Clip Bin.",
         importRunning: "Queued or encoding…",
@@ -508,6 +523,15 @@ const I18N = {
         tailConnectLoopSnapBadge: "🔁 Loop to {tag} head",
         tailConnectCancelBtn: "Clear Tail",
         modalEditOrderLabel: "Timeline order",
+        orderWireHint: "Drag to the following shot to create a scene cut",
+        orderDetachHint: "Drag to empty space to disconnect this scene cut",
+        orderDetachRelease: "Release to disconnect · Esc to cancel",
+        orderDetached: "Disconnected the preceding shot from “{tag}”",
+        orderWireTarget: "Place after “{tag}”",
+        orderWireSaved: "Linked {from} → {to}",
+        orderWireCycle: "Cannot link a shot to itself or create a cycle",
+        orderWireSize: "Resolution mismatch · {from} / {to}",
+        orderWireUnknown: "Cannot link shots of unknown resolution",
         modalOrderStandalone: "🌱 Standalone Root (No Preceding Clip)",
         modalOrderAfterClip: "✂️ Cut after [{tag}]",
         modalOrderContinuation: "Seamless continuation of {tag}",
@@ -527,6 +551,10 @@ const I18N = {
         modalSpecsLabel: "Specs:",
         modalResolutionLabel: "Video resolution",
         modalSpecsValue: "{frames} frames | {sec}s ({fps} fps)",
+        modalPaddingLabel: "End padding",
+        modalPaddingValue: "{frames} frames (excluded from clip length)",
+        modalBorrowLabel: "Borrowed frames",
+        modalBorrowValue: "{before} before · {after} after",
         modalCreatedLabel: "Created:",
         modalUnknown: "Unknown",
         modalRatingLabel: "Rating:",
@@ -1132,7 +1160,7 @@ async function queueVideoImport(prompt, status) {
             if (!response.ok) continue;
             const job = (await response.json())[id];
             if (!job) continue;
-            const clip = job.outputs?.minimax_import?.imported_clip?.[0];
+            const clip = job.outputs?.minimax_import?.imported_clip?.at(-1);
             if (clip) return clip;
             const failure = job.status?.messages?.find(([type]) => type === "execution_error");
             throw Error(failure?.[1]?.exception_message || t("importFailed"));
@@ -1182,9 +1210,10 @@ function openImportDialog(node, project, parent, clips, onDone) {
         return el;
     };
     add("strong", parent ? t("importAfter") + " · " + clipName(parent) : t("importVideo") + " · " + project);
-    const drop = add("label", label("点击选择或拖入视频", "Choose or drop a video"));
+    const drop = add("label", label("选择或拖入视频 · 多选连续片段", "Choose or drop one video or a sequence"));
     const file = add("input", "", drop);
     file.type = "file";
+    file.multiple = true;
     file.accept = ".mp4,.mov,.webm,.mkv,.avi,.m4v";
     file.hidden = true;
     const preview = add("video");
@@ -1225,13 +1254,18 @@ function openImportDialog(node, project, parent, clips, onDone) {
     const sound = add("input", "", add("label", label("保留原声", "Keep audio")));
     sound.type = "checkbox";
     sound.checked = true;
-    const status = add("small", label("默认选择整段，按 H3 帧数对齐并保留片尾。原片保存在 input/minimax_import。",
-        "Full range by default, aligned to the end. Original saved to input/minimax_import."));
+    const preserve = add("input", "", add("label", label("保留完整区间（多选时借用相邻帧）", "Keep full range (use adjacent frames for sequences)")));
+    preserve.type = "checkbox";
+    preserve.checked = true;
+    const order = add("div");
+    order.style.cssText = "max-height:120px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere";
+    const status = add("small", label("多选按文件名自然排序，整段入库。原片保存在 input/minimax_import。",
+        "Sequences use natural filename order and whole files. Originals saved to input/minimax_import."));
     const hint = status.textContent;
     const actions = add("footer");
     const cancel = add("button", label("关闭", "Close"), actions);
     const submit = add("button", label("确认入库", "Import"), actions);
-    let source, url, busy = false, ready = false;
+    let sources = [], url, busy = false, ready = false;
     submit.disabled = true;
     function refreshSize() {
         customLabel.hidden = mode.value !== "custom";
@@ -1278,7 +1312,7 @@ function openImportDialog(node, project, parent, clips, onDone) {
         first.value = a;
         last.value = b;
         const count = Math.round((b - a) * 24);
-        const frames = count < 5 ? 0 : 5 + 17 * Math.floor((count - 5) / 17);
+        const frames = count < 5 ? 0 : preserve.checked ? count : 5 + 17 * Math.floor((count - 5) / 17);
         ready = frames > 0;
         refreshSize();
         summary.textContent = frames ? label("预计入库 ", "Estimated ") +
@@ -1287,19 +1321,35 @@ function openImportDialog(node, project, parent, clips, onDone) {
         if (moved) preview.currentTime = +moved.value;
     };
     sliders.forEach(slider => slider.oninput = () => update(slider));
-    function choose(item) {
+    preserve.onchange = () => { if (!range.hidden) update(); };
+    function choose(items) {
+        if (busy) return;
+        const sorted = Array.from(items).sort((a, b) => a.name.localeCompare(b.name, undefined, {numeric: true}));
+        const item = sorted[0];
         if (!item || busy) return;
-        source = item;
+        sources = sorted;
+        const batch = sources.length > 1;
+        preserve.disabled = name.disabled = batch;
+        if (batch) preserve.checked = true;
+        order.textContent = batch ? sources.map((f, i) => (i + 1) + ". " + f.name).join("\n") : "";
         status.textContent = hint;
-        name.value = item.name.replace(/\.[^.]+$/, "").slice(0, 60);
+        name.value = batch ? "" : item.name.replace(/\.[^.]+$/, "").slice(0, 60);
         if (url) URL.revokeObjectURL(url);
         range.hidden = true;
         ready = false;
         refreshSize();
-        preview.hidden = false;
+        preview.pause();
+        preview.hidden = batch;
+        if (batch) {
+            preview.removeAttribute("src");
+            ready = true;
+            refreshSize();
+            return;
+        }
         preview.src = url = URL.createObjectURL(item);
     }
     preview.onloadedmetadata = () => {
+        if (sources.length !== 1) return;
         if (!Number.isFinite(preview.duration)) return preview.onerror();
         range.hidden = false;
         first.max = last.max = preview.duration;
@@ -1314,9 +1364,9 @@ function openImportDialog(node, project, parent, clips, onDone) {
         ready = true;
         refreshSize();
     };
-    file.onchange = () => choose(file.files[0]);
+    file.onchange = () => choose(file.files);
     dialog.ondragover = e => e.preventDefault();
-    dialog.ondrop = e => { e.preventDefault(); e.stopPropagation(); choose(e.dataTransfer.files[0]); };
+    dialog.ondrop = e => { e.preventDefault(); e.stopPropagation(); choose(e.dataTransfer.files); };
     cancel.onclick = () => dialog.close();
     dialog.onclose = () => {
         preview.pause();
@@ -1324,10 +1374,10 @@ function openImportDialog(node, project, parent, clips, onDone) {
         dialog.remove();
     };
     submit.onclick = async () => {
-        if (busy || !source || submit.disabled) return;
+        if (busy || !sources.length || submit.disabled) return;
         busy = true;
         preview.pause();
-        for (const control of [file, name, sound, mode, custom, ...sliders]) control.disabled = true;
+        for (const control of [file, name, sound, mode, custom, preserve, ...sliders]) control.disabled = true;
         submit.disabled = true;
         status.textContent = label("正在上传…", "Uploading…");
         try {
@@ -1339,13 +1389,19 @@ function openImportDialog(node, project, parent, clips, onDone) {
                 // Let FFmpeg read through EOF even when browser duration is rounded.
                 end: range.hidden || +last.value >= preview.duration - 0.001 ? 0 : +last.value,
             });
-            const body = new FormData();
-            body.append("image", source);
-            body.append("subfolder", "minimax_import");
-            body.append("type", "input");
-            const upload = await api.fetchApi("/upload/image", { method: "POST", body });
-            if (!upload.ok) throw Error(label("上传失败 ", "Upload failed ") + upload.status);
-            prompt.minimax_import.inputs.filename = (await upload.json()).name;
+            const filenames = [];
+            for (const source of sources) {
+                status.textContent = label("正在上传 ", "Uploading ") + (filenames.length + 1) + "/" + sources.length;
+                const body = new FormData();
+                body.append("image", source);
+                body.append("subfolder", "minimax_import");
+                body.append("type", "input");
+                const upload = await api.fetchApi("/upload/image", { method: "POST", body });
+                if (!upload.ok) throw Error(label("上传失败 ", "Upload failed ") + upload.status);
+                filenames.push((await upload.json()).name);
+            }
+            prompt.minimax_import.inputs.filename = filenames[0];
+            if (preserve.checked) prompt.minimax_import.inputs.sequence = JSON.stringify(filenames);
             status.textContent = t("importRunning");
             const id = await queueVideoImport(prompt, status);
             dialog.close();
@@ -1353,6 +1409,7 @@ function openImportDialog(node, project, parent, clips, onDone) {
         } catch (err) {
             busy = submit.disabled = false;
             for (const control of [file, name, sound, mode, custom, ...sliders]) control.disabled = false;
+            name.disabled = preserve.disabled = sources.length > 1;
             refreshSize();
             status.textContent = err.message;
             if (!dialog.open) alert(err.message);
@@ -1360,6 +1417,37 @@ function openImportDialog(node, project, parent, clips, onDone) {
     };
     document.body.appendChild(dialog);
     dialog.showModal();
+}
+
+function clipCanvasSize(clip) {
+    const shape = clip?.video_shape;
+    const valid = n => Number.isSafeInteger(n) && n > 0;
+    if (Array.isArray(shape) && shape.length === 5 && shape[1] === 24 && shape.slice(3).every(valid))
+        return [shape[4] * 16, shape[3] * 16];
+    const size = clip?.resolution;
+    return Array.isArray(size) && size.length === 2 && size.every(valid) ? size : null;
+}
+
+function orderSizeError(parent, child) {
+    const from = clipCanvasSize(parent)?.join("×"), to = clipCanvasSize(child)?.join("×");
+    if (!from || !to) return t("orderWireUnknown");
+    return from === to ? "" : t("orderWireSize", {from, to});
+}
+
+function editableOrder(clip) {
+    return clip.order_editable ?? !(clip.parent_clip_id && clip.link_type !== "scene_cut" &&
+        Number(clip.minimax_prefix_frames || 0) > 0);
+}
+
+async function postClipOrder(project, clip_id, parent_clip_id, reset = false) {
+    const link_type = parent_clip_id ? "scene_cut" : "continue";
+    const r = await api.fetchApi("/minimax/clip_bin/reparent" + (reset ? "/reset" : ""), {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ project, clip_id, parent_clip_id, link_type }),
+    });
+    const d = r.ok ? await r.json() : null;
+    if (!d?.success || (reset && !d.order)) throw new Error("Order update failed");
+    return d.order || { parent_clip_id: parent_clip_id || null, link_type };
 }
 
 function setupClipBinPickerWidget(node) {
@@ -2147,6 +2235,8 @@ function setupClipBinPickerWidget(node) {
 
     // Interactive Head-to-Tail (Tail Context) Wire & Pick State
     let isDraggingTailWire = false;
+    let orderWire = null;
+    let savingWire = false;
     let tailWireWorldX = 0;
     let tailWireWorldY = 0;
     let tailWireSnapEntry = null;
@@ -2222,7 +2312,7 @@ function setupClipBinPickerWidget(node) {
             camY += dy;
             tailWireWorldX = (tailLastLocalX - camX) / treeZoom;
             tailWireWorldY = (tailLastLocalY - camY) / treeZoom;
-            tailWireSnapEntry = findTailSnapEntry(tailWireWorldX, tailWireWorldY);
+            if (!orderWire?.detach) tailWireSnapEntry = findTailSnapEntry(tailWireWorldX, tailWireWorldY);
             requestCanvasDraw();
             tailEdgePanRaf = requestAnimationFrame(updateTailEdgePan);
         } else {
@@ -2241,6 +2331,13 @@ function setupClipBinPickerWidget(node) {
         };
     }
 
+    function ghostImportButton(ghost) {
+        if (!isTreePickerNode || isPickingTailTarget ||
+            !["continue", "scene_cut", "initial"].includes(ghost.spec.kind)) return null;
+        const w = getComfyLocale() === "zh" ? 60 : 72;
+        return {x: ghost.x + TREE_CARD_W - 10 - w, y: ghost.y + 10, w, h: 24};
+    }
+
     function computeGhostTailClearBtn(ghost) {
         if (!ghost || ghost.spec?.kind !== "tail_connect") return null;
         return {
@@ -2249,6 +2346,35 @@ function setupClipBinPickerWidget(node) {
             w: 20,
             h: 20,
         };
+    }
+
+    function orderPort(entry) {
+        return {cx: entry.x + TREE_CARD_W, cy: entry.y + 54};
+    }
+
+    function orderWireError(child) {
+        if (orderWire.ancestors.has(child.clip_id)) return t("orderWireCycle");
+        if (!editableOrder(child)) return t("modalOrderLocked");
+        return orderSizeError(orderWire.parent, child);
+    }
+
+    async function linkShot(wire, child) {
+        const {parent, project, detach} = wire;
+        if (savingWire || project !== treeScene.projectName) return;
+        if (detach ? child.parent_clip_id !== parent.clip_id : child.parent_clip_id === parent.clip_id) return;
+        savingWire = true;
+        try {
+            await postClipOrder(project, child.clip_id, detach ? "" : parent.clip_id);
+            if (disposed || project !== treeScene.projectName) return;
+            collapsedNodes.delete(parent.clip_id);
+            await loadClips();
+            showCanvasToast(detach ? t("orderDetached", {tag: clipName(child)})
+                : t("orderWireSaved", {from: clipName(parent), to: clipName(child)}));
+        } catch {
+            showCanvasToast(t("modalOrderUpdateFailed"));
+        } finally {
+            savingWire = false;
+        }
     }
 
     function findTailSnapEntry(worldX, worldY) {
@@ -2666,6 +2792,10 @@ function setupClipBinPickerWidget(node) {
     function hitTestCanvas(worldX, worldY) {
         const gNode = treeScene?.ghostNode;
         if (gNode) {
+            const btn = ghostImportButton(gNode);
+            if (btn && worldX >= btn.x && worldX <= btn.x + btn.w && worldY >= btn.y && worldY <= btn.y + btn.h) {
+                return {kind: "ghost_import", ghost: gNode};
+            }
             const gClear = computeGhostTailClearBtn(gNode);
             if (gClear && worldX >= gClear.x && worldX <= gClear.x + gClear.w && worldY >= gClear.y && worldY <= gClear.y + gClear.h) {
                 return { kind: "ghost_tail_clear", ghost: gNode };
@@ -2677,6 +2807,11 @@ function setupClipBinPickerWidget(node) {
         }
         function hitTestEntry(entry, worldX, worldY) {
             const clip = entry.item.clip;
+            if (isTreePickerNode && !isPickingTailTarget) {
+                const port = orderPort(entry);
+                if (Math.hypot(worldX - port.cx, worldY - port.cy) <= 12)
+                    return {kind: "order_port", entry, port};
+            }
             const scale = cardLifts.get(entry.item.id)?.scale || 1;
             if (scale !== 1) {
                 const cx = entry.x + TREE_CARD_W / 2;
@@ -2719,7 +2854,45 @@ function setupClipBinPickerWidget(node) {
             const hit = hitTestEntry(cards[i], worldX, worldY);
             if (hit) return hit;
         }
+        if (isTreePickerNode && !isPickingTailTarget) {
+            const edge = hitCutWire(worldX, worldY);
+            if (edge) return {kind: "order_edge", edge};
+        }
         return null;
+    }
+
+    function hitCutWire(x, y) {
+        const pad = Math.min(12, 6 / treeZoom);
+        let match = null;
+        for (const edge of treeScene.edges) {
+            if (!edge.isSceneCut || edge.isTailLink || edge.isMerge) continue;
+            const x1 = edge.from.x + TREE_CARD_W, y1 = edge.from.y + TREE_CARD_H / 2;
+            const x2 = edge.toX, y2 = edge.toY + TREE_CARD_H / 2;
+            if (x < x1 - pad || x > x2 + pad || y < Math.min(y1,y2) - 10 || y > Math.max(y1,y2) + 10) continue;
+            const ctx = treeCanvas.getContext("2d");
+            if (!ctx) continue;
+            ctx.save();
+            ctx.resetTransform();
+            ctx.setLineDash([]);
+            ctx.lineWidth = pad * 2;
+            drawSmartEdgePath(ctx, x1, y1, x2, y2);
+            ctx.font = "700 10px 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif";
+            const badge = Math.abs(y - (y1+y2)/2) <= 9 &&
+                Math.abs(x - (x1+x2)/2) <= ctx.measureText(t("treeEdgeSceneCutBadge")).width / 2 + 6;
+            const hit = badge || ctx.isPointInStroke(x, y);
+            ctx.restore();
+            if (!hit) continue;
+            if (badge) return edge;
+            if (match) return null; // Shared branch stem: require a distinct segment.
+            match = edge;
+        }
+        return match;
+    }
+
+    function emptyDrop(x, y) {
+        const ghost = treeScene.ghostNode;
+        if (ghost && x >= ghost.x && x <= ghost.x + TREE_CARD_W && y >= ghost.y && y <= ghost.y + TREE_CARD_H) return false;
+        return !hitTestCanvas(x, y);
     }
 
     function positionMaskControls() {
@@ -2807,7 +2980,9 @@ function setupClipBinPickerWidget(node) {
 
         // Top badge pill
         ctx.font = "700 11.5px 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif";
-        const badgeMaxW = spec.kind === "tail_connect" ? TREE_CARD_W - 44 : TREE_CARD_W - 20;
+        const importButton = ghostImportButton(ghost);
+        const badgeMaxW = importButton ? TREE_CARD_W - importButton.w - 26
+            : spec.kind === "tail_connect" ? TREE_CARD_W - 44 : TREE_CARD_W - 20;
         const badgeW = Math.min(badgeMaxW, ctx.measureText(spec.badge).width + 18);
         roundRectPath(ctx, x + 10, y + 10, badgeW, 24, 6);
         ctx.fillStyle = spec.pillBg;
@@ -2816,6 +2991,35 @@ function setupClipBinPickerWidget(node) {
         ctx.textAlign = "left";
         ctx.textBaseline = "middle";
         ctx.fillText(spec.badge, x + 19, y + 22.5, badgeW - 14);
+
+        if (importButton) {
+            const {x: bx, y: by, w, h} = importButton;
+            const hot = hoveredAction?.kind === "ghost_import";
+            ctx.save();
+            roundRectPath(ctx, bx, by, w, h, 6);
+            ctx.fillStyle = hot ? "#1d4ed8" : "#11233c";
+            ctx.fill();
+            ctx.strokeStyle = hot ? "#93c5fd" : "#385b86";
+            ctx.lineWidth = 1;
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.strokeStyle = hot ? "#fff" : "#93c5fd";
+            ctx.lineWidth = 1.5;
+            ctx.lineCap = ctx.lineJoin = "round";
+            ctx.moveTo(bx + 15, by + 5);
+            ctx.lineTo(bx + 15, by + 14);
+            ctx.moveTo(bx + 11, by + 10);
+            ctx.lineTo(bx + 15, by + 14);
+            ctx.lineTo(bx + 19, by + 10);
+            ctx.moveTo(bx + 9, by + 15);
+            ctx.lineTo(bx + 9, by + 18);
+            ctx.lineTo(bx + 21, by + 18);
+            ctx.lineTo(bx + 21, by + 15);
+            ctx.stroke();
+            ctx.fillStyle = hot ? "#fff" : "#bfdbfe";
+            ctx.fillText(t("ghostImport"), bx + 26, by + 12.5, w - 32);
+            ctx.restore();
+        }
 
         // Top-right clear button when tail_connect is armed
         const gClear = computeGhostTailClearBtn(ghost);
@@ -2888,7 +3092,7 @@ function setupClipBinPickerWidget(node) {
         // Right-edge interactive Tail-Context connector port
         const gPort = computeGhostTailPort(ghost);
         if (gPort) {
-            const isPortHot = hoveredAction?.kind === "ghost_tail_port" || isDraggingTailWire || isPickingTailTarget;
+            const isPortHot = hoveredAction?.kind === "ghost_tail_port" || (isDraggingTailWire && !orderWire) || isPickingTailTarget;
             const isArmed = spec.kind === "tail_connect";
             const pr = isPortHot ? gPort.r + 2.5 : gPort.r;
             ctx.save();
@@ -2996,6 +3200,7 @@ function setupClipBinPickerWidget(node) {
             ...treeScene.edges.filter(e => e.inPath),
         ];
         for (const edge of orderedEdges) {
+            if (orderWire?.detach === edge && tailDragMoved >= 6) continue;
             const x1 = edge.from.x + TREE_CARD_W;
             const y1 = edge.from.y + TREE_CARD_H / 2;
             const x2 = edge.toX;
@@ -3440,10 +3645,55 @@ function setupClipBinPickerWidget(node) {
             drawGhostCanvasNode(ctx, treeScene.ghostNode, pulseActive, pulseT);
         }
 
-        // 3.6 Live Tail-Context Drag / Pick Wire & Magnetic Snap Targets
-        if ((isDraggingTailWire || isPickingTailTarget) && treeScene.ghostNode) {
-            const gPort = computeGhostTailPort(treeScene.ghostNode);
+        // Keep scene-cut handles separate from the ghost's tail-context port and collapse button.
+        if (isTreePickerNode && !isPickingTailTarget && !isDraggingTailWire) {
+            ctx.save();
+            for (const entry of treeScene.placed) {
+                const {cx, cy} = orderPort(entry);
+                const hot = hoveredAction?.kind === "order_port" && hoveredAction.entry === entry;
+                ctx.beginPath();
+                ctx.arc(cx, cy, hot ? 10 : 8, 0, Math.PI * 2);
+                ctx.fillStyle = hot ? "#fbbf24" : "#451a03";
+                ctx.fill();
+                ctx.strokeStyle = "#fbbf24";
+                ctx.lineWidth = 1.6;
+                ctx.stroke();
+                ctx.beginPath();
+                ctx.moveTo(cx - 2, cy - 4);
+                ctx.lineTo(cx + 2, cy);
+                ctx.lineTo(cx - 2, cy + 4);
+                ctx.strokeStyle = hot ? "#451a03" : "#fde68a";
+                ctx.lineWidth = 2;
+                ctx.stroke();
+            }
+            ctx.restore();
+        }
+        // Both wires share edge panning, magnetic snapping and cancellation.
+        if (orderWire?.detach) {
+            const edge = orderWire.detach;
+            const ready = tailDragMoved >= 6 && !isInsideMinimap(tailLastLocalX, tailLastLocalY) &&
+                emptyDrop(tailWireWorldX, tailWireWorldY);
+            ctx.save();
+            ctx.strokeStyle = ready ? "#fb7185" : "#fbbf24";
+            ctx.lineWidth = 2.5;
+            ctx.setLineDash([6, 5]);
+            drawSmartEdgePath(ctx, edge.from.x + TREE_CARD_W, edge.from.y + TREE_CARD_H / 2, tailWireWorldX, tailWireWorldY);
+            ctx.stroke();
+            ctx.font = "bold 12px system-ui";
+            const label = t(ready ? "orderDetachRelease" : "orderDetachHint");
+            const width = ctx.measureText(label).width + 16;
+            ctx.fillStyle = "#161821";
+            ctx.fillRect(tailWireWorldX - width / 2, tailWireWorldY - 34, width, 24);
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.fillStyle = ctx.strokeStyle;
+            ctx.fillText(label, tailWireWorldX, tailWireWorldY - 22);
+            ctx.restore();
+        } else if (orderWire || ((isDraggingTailWire || isPickingTailTarget) && treeScene.ghostNode)) {
+            const gPort = orderWire?.port || computeGhostTailPort(treeScene.ghostNode);
             if (gPort) {
+                const error = orderWire && tailWireSnapEntry ? orderWireError(tailWireSnapEntry.item.clip) : "";
+                const accent = error ? "#fb7185" : "#2dd4bf";
                 for (const entry of treeScene.placed) {
                     const isSnapped = tailWireSnapEntry === entry;
                     const tx = entry.x;
@@ -3451,9 +3701,9 @@ function setupClipBinPickerWidget(node) {
                     ctx.save();
                     if (isSnapped) {
                         roundRectPath(ctx, entry.x - 3, entry.y - 3, TREE_CARD_W + 6, TREE_CARD_H + 6, 15);
-                        ctx.strokeStyle = "#2dd4bf";
+                        ctx.strokeStyle = accent;
                         ctx.lineWidth = 2.8;
-                        ctx.shadowColor = "rgba(45, 212, 191, 0.55)";
+                        ctx.shadowColor = accent;
                         ctx.shadowBlur = 14;
                         ctx.stroke();
                     }
@@ -3467,8 +3717,9 @@ function setupClipBinPickerWidget(node) {
                     ctx.stroke();
                     if (isSnapped) {
                         const clip = entry.item.clip;
-                        const isLoop = treeScene.ghostNode.spec?.parentClip?.clip_id === clip.clip_id;
-                        const snapTxt = t(isLoop ? "tailConnectLoopSnapBadge" : "tailConnectSnapBadge", {
+                        const isLoop = treeScene.ghostNode?.spec?.parentClip?.clip_id === clip.clip_id;
+                        const snapTxt = orderWire ? error || t("orderWireTarget", {tag: clipName(orderWire.parent)})
+                            : t(isLoop ? "tailConnectLoopSnapBadge" : "tailConnectSnapBadge", {
                             tag: clipName(clip) || clip.clip_id.slice(-6),
                         });
                         ctx.font = "700 11.5px 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif";
@@ -3477,9 +3728,9 @@ function setupClipBinPickerWidget(node) {
                         const bx = entry.x + TREE_CARD_W / 2 - bw / 2;
                         const by = entry.y - bh - 10;
                         roundRectPath(ctx, bx, by, bw, bh, 999);
-                        ctx.fillStyle = "rgba(13, 52, 56, 0.96)";
+                        ctx.fillStyle = error ? "#4c0519" : "rgba(13, 52, 56, 0.96)";
                         ctx.fill();
-                        ctx.strokeStyle = "#2dd4bf";
+                        ctx.strokeStyle = accent;
                         ctx.lineWidth = 1.4;
                         ctx.stroke();
                         ctx.fillStyle = "#ccfbf1";
@@ -3495,14 +3746,15 @@ function setupClipBinPickerWidget(node) {
                 ctx.save();
                 ctx.setLineDash([8, 5]);
                 drawSmartEdgePath(ctx, gPort.cx, gPort.cy, destX, destY);
-                ctx.strokeStyle = tailWireSnapEntry ? "#2dd4bf" : "#38bdf8";
+                const wireColor = tailWireSnapEntry ? accent : orderWire ? "#fbbf24" : "#38bdf8";
+                ctx.strokeStyle = wireColor;
                 ctx.lineWidth = tailWireSnapEntry ? 3.2 : 2.5;
                 ctx.lineCap = "round";
                 ctx.shadowColor = tailWireSnapEntry ? "rgba(45, 212, 191, 0.5)" : "rgba(56, 189, 248, 0.4)";
                 ctx.shadowBlur = 10;
                 ctx.stroke();
                 ctx.shadowBlur = 0;
-                drawEdgeArrowHead(ctx, destX, destY, tailWireSnapEntry ? "#2dd4bf" : "#38bdf8", 8.5);
+                drawEdgeArrowHead(ctx, destX, destY, wireColor, 8.5);
                 ctx.restore();
             }
         }
@@ -4078,7 +4330,19 @@ function setupClipBinPickerWidget(node) {
                 clearTailConnect(false);
                 return;
             }
-            if (downHit?.kind === "ghost_tail_port") {
+            if (["ghost_tail_port", "order_port", "order_edge"].includes(downHit?.kind)) {
+                if (downHit.kind === "order_edge") {
+                    if (savingWire) return;
+                    orderWire = {detach: downHit.edge, parent: downHit.edge.from.item.clip, project: treeScene.projectName};
+                } else if (downHit.kind === "order_port") {
+                    if (savingWire) return;
+                    const parent = downHit.entry.item.clip;
+                    const byId = new Map(lastLoadedClips.map(c => [c.clip_id, c]));
+                    const ancestors = new Set();
+                    for (let c = parent; c && !ancestors.has(c.clip_id); c = byId.get(c.parent_clip_id))
+                        ancestors.add(c.clip_id);
+                    orderWire = {parent, ancestors, project: treeScene.projectName, port: downHit.port};
+                }
                 stopCanvasHoverVideo();
                 isDraggingTailWire = true;
                 tailDragStartClientX = e.clientX;
@@ -4120,8 +4384,9 @@ function setupClipBinPickerWidget(node) {
             tailLastLocalY = localY;
             tailWireWorldX = worldX;
             tailWireWorldY = worldY;
-            tailWireSnapEntry = findTailSnapEntry(worldX, worldY);
-            treeCanvas.style.cursor = tailWireSnapEntry ? "pointer" : "crosshair";
+            tailWireSnapEntry = orderWire?.detach || isInsideMinimap(localX, localY) ? null : findTailSnapEntry(worldX, worldY);
+            const blocked = orderWire && tailWireSnapEntry && orderWireError(tailWireSnapEntry.item.clip);
+            treeCanvas.style.cursor = blocked ? "not-allowed" : tailWireSnapEntry ? "pointer" : "crosshair";
             if (tailEdgePanRaf == null) {
                 const { w: cssW, h: cssH } = getCanvasCssSize();
                 if (localX < 52 || localX > cssW - 52 || localY < 52 || localY > cssH - 52) {
@@ -4199,13 +4464,14 @@ function setupClipBinPickerWidget(node) {
         const prevKey = `${hoveredCardId}|${hoveredAction?.kind}`;
         hoveredCardId = nextCardId;
         hoveredAction = hit;
-        treeCanvas.style.cursor = hit?.kind === "ghost_tail_port" ? "crosshair" : (hit ? "pointer" : "grab");
-        treeCanvas.title = hit?.kind === "rename"
+        treeCanvas.style.cursor = ["ghost_tail_port", "order_port"].includes(hit?.kind) ? "crosshair" : (hit ? "pointer" : "grab");
+        treeCanvas.title = hit?.kind === "ghost_import" ? t(hit.ghost.spec.parentClip ? "importAfter" : "importVideo")
+            : hit?.kind === "order_edge" ? t("orderDetachHint") : hit?.kind === "order_port" ? t("orderWireHint") : hit?.kind === "rename"
             ? `${clipName(hit.entry.item.clip) || t("shotFallback")}\n${t("renameClip")}`
             : (hit?.kind === "ghost_tail_port"
                 ? t("tailConnectPortHint")
                 : (hit?.kind === "ghost_tail_clear" ? t("tailConnectClearTitle") : ""));
-        if (hit && hit.entry) {
+        if (hit && hit.entry && hit.kind !== "order_port") {
             scheduleCanvasHoverVideo(hit.entry);
         } else {
             stopCanvasHoverVideo();
@@ -4236,6 +4502,10 @@ function setupClipBinPickerWidget(node) {
             return;
         }
         const hit = hitTestCanvas(worldX, worldY);
+        if (e.button === 0 && hit?.kind === "ghost_import") {
+            startImport(hit.ghost.spec.parentClip);
+            return;
+        }
         if (!hit || !hit.entry) return;
 
         const clip = hit.entry.item.clip;
@@ -4306,11 +4576,40 @@ function setupClipBinPickerWidget(node) {
         }
     };
 
-    const finishTailWireDrag = () => {
+    const finishTailWireDrag = (event) => {
         stopTailEdgePan();
         isDraggingTailWire = false;
         const snapped = tailWireSnapEntry;
         tailWireSnapEntry = null;
+        if (orderWire) {
+            const wire = orderWire;
+            if (wire.detach) {
+                orderWire = null;
+                treeCanvas.style.cursor = "grab";
+                requestCanvasDraw();
+                if (!event || tailDragMoved < 6 || !treeScene.edges.includes(wire.detach)) return;
+                const {localX, localY, worldX, worldY} = eventToCanvasCoords(event);
+                const {w, h} = getCanvasCssSize();
+                if (localX < 0 || localY < 0 || localX >= w || localY >= h ||
+                    isInsideMinimap(localX, localY) || !emptyDrop(worldX, worldY)) return;
+                const child = lastLoadedClips.find(c => c.clip_id === wire.detach.toId);
+                if (child?.link_type === "scene_cut" && editableOrder(child)) linkShot(wire, child);
+                return;
+            }
+            let target = null;
+            if (event && tailDragMoved >= 6) {
+                const {localX, localY, worldX, worldY} = eventToCanvasCoords(event);
+                if (!isInsideMinimap(localX, localY)) target = findTailSnapEntry(worldX, worldY)?.item.clip;
+            }
+            const error = target && orderWireError(target);
+            orderWire = null;
+            treeCanvas.style.cursor = "grab";
+            requestCanvasDraw();
+            if (error) showCanvasToast(error);
+            else if (target) linkShot(wire, target);
+            else if (event && tailDragMoved < 6) showCanvasToast(t("orderWireHint"));
+            return;
+        }
         if (tailDragMoved < 6) {
             setTailPickMode(!isPickingTailTarget);
             return;
@@ -4343,7 +4642,7 @@ function setupClipBinPickerWidget(node) {
     treeCanvas.addEventListener("mouseup", (e) => {
         e?.stopPropagation?.();
         if (isDraggingTailWire) {
-            finishTailWireDrag();
+            finishTailWireDrag(e);
             return;
         }
         if (isDraggingMinimap) {
@@ -4362,6 +4661,7 @@ function setupClipBinPickerWidget(node) {
         if (e.key === "Escape" && (isPickingTailTarget || isDraggingTailWire)) {
             e.preventDefault?.();
             e.stopPropagation?.();
+            if (orderWire) return finishTailWireDrag();
             isDraggingTailWire = false;
             stopTailEdgePan();
             setTailPickMode(false);
@@ -5783,6 +6083,8 @@ function setupClipBinPickerWidget(node) {
         metaPanel.className = "minimax-modal-meta";
         const metaContent = document.createElement("div");
         metaContent.className = "minimax-modal-meta-content";
+        const { padded_after: padded, borrowed_before: before, borrowed_after: after } = clip.import_info || {};
+        const frameCount = n => Number.isSafeInteger(n) && n >= 0;
         metaContent.innerHTML = `
             ${clip.prompt ? `
             <div class="minimax-modal-prompt-wrap">
@@ -5804,6 +6106,16 @@ function setupClipBinPickerWidget(node) {
                 <span class="label">${escapeHTML(t("modalSpecsLabel"))}</span>
                 <span class="value">${escapeHTML(t("modalSpecsValue", { frames: clip.frames || 124, sec: clip.duration_seconds || 5.2, fps: clip.fps || 24 }))}</span>
             </div>
+            ${frameCount(padded) ? `
+            <div class="minimax-modal-row">
+                <span class="label">${escapeHTML(t("modalPaddingLabel"))}</span>
+                <span class="value">${escapeHTML(t("modalPaddingValue", {frames: padded}))}</span>
+            </div>` : ""}
+            ${frameCount(before) && frameCount(after) && (before || after) ? `
+            <div class="minimax-modal-row">
+                <span class="label">${escapeHTML(t("modalBorrowLabel"))}</span>
+                <span class="value">${escapeHTML(t("modalBorrowValue", {before, after}))}</span>
+            </div>` : ""}
             <div class="minimax-modal-row">
                 <span class="label">${escapeHTML(t("modalCreatedLabel"))}</span>
                 <span class="value">${escapeHTML(clip.created_at || t("modalUnknown"))}</span>
@@ -5823,14 +6135,7 @@ function setupClipBinPickerWidget(node) {
         function updateResolution() {
             let width = video.videoWidth, height = video.videoHeight;
             if (!width || !height) {
-                // Older H3 clips stored half-size resolution metadata.
-                const shape = clip.video_shape;
-                if (Array.isArray(shape) && shape.length === 5 && shape[1] === 24) {
-                    width = shape[4] * 16;
-                    height = shape[3] * 16;
-                } else if (Array.isArray(clip.resolution)) {
-                    [width, height] = clip.resolution;
-                }
+                [width, height] = clipCanvasSize(clip) || [];
             }
             resolutionValue.textContent = [width, height].every(n => Number.isSafeInteger(n) && n > 0)
                 ? `${width} × ${height}` : t("modalUnknown");
@@ -5912,19 +6217,17 @@ function setupClipBinPickerWidget(node) {
                 String(a.created_at || a.clip_id).localeCompare(String(b.created_at || b.clip_id))
             );
             let savingOrder = false;
-            function canEditOrder() {
-                return clip.order_editable ?? !(clip.parent_clip_id && clip.link_type !== "scene_cut" &&
-                    Number(clip.minimax_prefix_frames || 0) > 0);
-            }
             function addOrderOption(id, label) {
                 const opt = document.createElement("option");
                 opt.value = id;
-                opt.textContent = label;
+                const error = id && id !== clip.parent_clip_id && orderSizeError(clipsById.get(id), clip);
+                opt.disabled = !!error;
+                opt.textContent = error ? label + " · " + error : label;
                 orderSelect.appendChild(opt);
             }
             function syncOrderControls() {
                 const parentId = clip.parent_clip_id || "";
-                const editable = canEditOrder();
+                const editable = editableOrder(clip);
                 const hasAlternatives = Boolean(parentId || candidates.length);
                 const orderOptionLabel = (id) => t(id === parentId && clip.link_type !== "scene_cut"
                     ? "modalOrderContinuation" : "modalOrderAfterClip", { tag: clipName(clipsById.get(id)) || id });
@@ -5944,22 +6247,8 @@ function setupClipBinPickerWidget(node) {
                 savingOrder = true;
                 orderSelect.disabled = resetBtn.disabled = true;
                 orderStatus.textContent = "";
-                const endpoint = reset ? "/minimax/clip_bin/reparent/reset" : "/minimax/clip_bin/reparent";
-                const linkType = nextParent ? "scene_cut" : "continue";
                 try {
-                    const r = await api.fetchApi(endpoint, {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({
-                            project: projectName,
-                            clip_id: clip.clip_id,
-                            parent_clip_id: nextParent,
-                            link_type: linkType,
-                        }),
-                    });
-                    const d = r.ok ? await r.json() : null;
-                    if (!d?.success || (reset && !d.order)) throw new Error("Order update failed");
-                    clip = { ...clip, ...(d.order || { parent_clip_id: nextParent || null, link_type: linkType }) };
+                    clip = { ...clip, ...await postClipOrder(projectName, clip.clip_id, nextParent, reset) };
                     updateParentRow();
                     loadClips();
                 } catch (_) {

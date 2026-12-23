@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 import shutil
@@ -9,7 +10,7 @@ from unittest.mock import Mock, patch
 
 import torch
 
-from engine.clip_bin_manager import load_clip_asset
+from engine.clip_bin_manager import get_clip_dir, load_clip_asset
 from engine.video_import import ImportVideo, canvas, display_size, input_video, read_segment
 
 
@@ -36,6 +37,58 @@ class TestCanvas(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "requires ffmpeg")
 class TestImport(unittest.TestCase):
+    def test_sequence_windows_and_exports(self):
+        from pipeline.latent_stitcher import decode_clip_bin_lineage_range, decode_single_clip_with_context
+        files = []
+        offset = 0
+        lengths = [24, 25, 42]
+        for i, count in enumerate(lengths):
+            path = self.path.with_name(f"part{i}.mkv")
+            files.append(path.name)
+            raw = b"".join(bytes([k]) * (32 * 32 * 3) for k in range(offset, offset + count))
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
+                            "-s", "32x32", "-r", "24", "-i", "-", "-f", "lavfi", "-i",
+                            f"sine=frequency={300+i*100}:sample_rate=32000", "-shortest",
+                            "-c:a", "pcm_s16le", "-c:v", "ffv1", str(path)], input=raw, check=True)
+            offset += count
+        video, audio = Mock(), Mock()
+        video.encode.side_effect = lambda x: torch.ones(1, 24, (len(x)-5)//17*5+2, 2, 2)
+        audio.encode.side_effect = lambda x: torch.ones(1, 32, 2, x.shape[1]//800)
+        ids = ImportVideo().import_video(video, audio, files[0], "demo", "", "", 0, 0, True,
+                                         sequence=json.dumps(files))["ui"]["imported_clip"]
+        self.assertEqual(len(ids), 3)
+        windows = []
+        offset = 0
+        for i, cid in enumerate(ids):
+            v, a, _, _, meta = load_clip_asset("demo", cid)
+            prefix = 17 if i else 0
+            self.assertEqual(meta["frames"], lengths[i])
+            self.assertEqual(meta["minimax_prefix_frames"], prefix)
+            self.assertEqual(meta["latent_frames"], prefix + lengths[i] + meta["minimax_import_tail_frames"])
+            preview = Path(get_clip_dir("demo", cid)) / meta["video_file"]
+            frames = subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "v:0",
+                                              "-show_entries", "stream=nb_frames", "-of", "csv=p=0", str(preview)])
+            self.assertEqual(int(frames), lengths[i])
+            start = offset - prefix
+            values = list(range(start, min(sum(lengths), start + meta["latent_frames"])))
+            values += [sum(lengths)-1] * meta["import_info"]["padded_after"]
+            windows.append(torch.tensor(values).view(-1, 1, 1, 1))
+            offset += lengths[i]
+        self.assertEqual(len(video.encode.call_args_list), 4)
+        for call, expected in zip(video.encode.call_args_list, windows[:2] + [windows[2][:56], windows[2][51:]]):
+            self.assertEqual((call.args[0][:, 0, 0, 0]*255).round().tolist(), expected.flatten().tolist())
+        self.assertTrue(audio.encode.call_args.args[0].any())
+        with patch("pipeline.latent_stitcher.decode_video_continuous", side_effect=[windows[2], *windows]), \
+             patch("pipeline.latent_stitcher.decode_audio_chunked",
+                   side_effect=lambda _, z, **kw: dict(waveform=torch.ones(1, 2, z.shape[-1]*800), sample_rate=32000)):
+            clip = dict(meta, samples=(v, a))
+            images, sound, _ = decode_single_clip_with_context(video, clip, audio)
+            self.assertEqual(images.flatten().tolist(), list(range(49, 91)))
+            self.assertEqual(sound["waveform"].shape[-1], 56000)
+            images, sound, _ = decode_clip_bin_lineage_range("demo", ids[-1], video, audio)
+            self.assertEqual(images.flatten().tolist(), list(range(91)))
+            self.assertEqual(sound["waveform"].shape[-1], round(91*32000/24))
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -48,6 +101,19 @@ class TestImport(unittest.TestCase):
         self.path.parent.mkdir()
         subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
                         "testsrc2=size=160x96:rate=30", "-t", "1", str(self.path)], check=True)
+
+    def test_single_preserved_range(self):
+        video, audio = Mock(), Mock()
+        video.encode.return_value = torch.ones(1, 24, 12, 6, 10)
+        audio.encode.return_value = torch.zeros(1, 32, 2, 65)
+        result = ImportVideo().import_video(video, audio, self.path.name, "demo", "", "", 0, 1, True,
+                                            sequence=json.dumps([self.path.name]))
+        meta = load_clip_asset("demo", result["ui"]["imported_clip"][0])[-1]
+        self.assertEqual((meta["frames"], meta["latent_frames"]), (24, 39))
+        self.assertEqual(meta["import_info"]["padded_after"], 15)
+        self.assertEqual(meta["import_info"]["start"], 0)
+        images = video.encode.call_args.args[0]
+        self.assertTrue(torch.equal(images[23:], images[23:24].expand_as(images[23:])))
 
     def test_silent_clip_and_scene_cut(self):
         video, audio = Mock(), Mock()

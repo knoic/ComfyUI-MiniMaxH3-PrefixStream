@@ -7,7 +7,7 @@
 基于 Native Masked AV 实现音画同步逐段续写；通过 AV Latent 连续解码与零额外耗时闭环根锚定显著抑制长链纹理漂移、渐进变暗和接缝跳变，并提供 2D Canvas 故事板完成分叉、重拍、闭环与遮罩重绘。
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.8.0-blue.svg)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/tag/v2.8.0)
+[![Version](https://img.shields.io/badge/version-2.8.1-blue.svg)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/tag/v2.8.1)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-green.svg)]()
 [![Model](https://img.shields.io/badge/model-MiniMax--H3-orange.svg)]()
 
@@ -239,15 +239,19 @@ H3 提示词描述**改完后的画面**，例如“主帆为蓝色，中央有�
 
 ### 导入已有视频为镜头
 
-在 **MiniMax H3 Clip Bin Tree Picker** 中选择外部视频并点击 **确认入库**，插件分块编码音视频为**一个镜头**并自动选中，随后即可续写、分叉或闭环接回。
+在 **MiniMax H3 Clip Bin Tree Picker** 的虚线卡片右上角点击「导入」。续写或切镜时，第一段素材会以切镜方式接在当前镜头之后。选择「新片头」可另起一条独立主线。入库完成后会自动选中最后一个导入的镜头。
 
 ![在镜头树左侧栏导入视频，拖动 IN 选择片段，入库后双击镜头查看分辨率](assets/readme/import-video-zh.gif)
 
 *动图使用示例项目演示实际镜头库界面，编码进度为模拟数据。*
 
 - **首次接线**：将支持编码的 H3 视频 VAE 接到 `video_vae`、音频 VAE 接到 `audio_vae`（无声素材也需接音频 VAE），环境需安装 `ffmpeg` 和 `ffprobe`。
-- **操作流程**：在左侧栏底部点击「＋ 导入视频」（或右键既有镜头按切镜关系导入）→ 选文件并拖动 **IN / OUT** 截取区间（可选取消「保留原声」）→ 点击「确认入库」（独立排队不触发采样器），双击镜头查看「视频分辨率」。
-- **对齐与存储**：转 24 fps 后最多从选区开头裁去 16 帧对齐 H3 时间网格（至少 5 帧）；差异 ≤ 10% 时自动居中裁切不留黑边，差异较大时自动补黑边；原片保存在 `input/minimax_import`。
+- **选择素材**　也可以从左侧栏「＋ 导入视频」或既有镜头的右键菜单进入。单选文件可拖动 **IN / OUT** 截取区间，并选择是否保留原声。点击「确认入库」独立排队编码，不触发采样器。
+- **核对帧数**　双击镜头查看分辨率、正片帧数和时长。保留完整区间时，详情会单列「尾部补帧」，有借帧时还会显示「相邻镜头借帧」。这些额外帧不计入正片时长。
+- **连续片段**　一次多选同一长视频切出的文件，核对按文件名自然排序的列表。每个文件整段入库，按切镜关系串联，入库尺寸需一致。每段独立转为 24 fps，至少 5 帧。建议先把原片转为 24 fps 再切分，避免分段转换产生舍入误差。
+- **拖线串联与断开**　从 A 右侧橙色箭头拖到 B，B 会接在 A 之后，替换原有切镜关系。两镜头的宽高须一致。按住黄色虚线或「✂️ 切镜」标签，拖到空白处松手即可断开。按 **Esc** 取消拖动，双击 B 可重置串联关系。拖线不会重新编码或借帧。
+- **保留完整区间**　默认开启。编码时向前借最多 17 帧，再向后借 0～16 帧对齐 H3，素材末尾不足时重复末帧并补静音。单选只用选区，缺帧时同样补尾。镜头库保留完整 latent，预览、遮罩和输出只用正文。重绘后将 Context AV VAE Decode 的画面和音频连到 Saver，latent 直接使用采样结果。整链使用 Clip Bin Lineage Decode，无需额外裁切。独立重绘仍可能出现视觉接缝。
+- **兼容与存储**　单选取消勾选可沿用旧版片头裁切。旧镜头按原记录读取。画幅差异 ≤ 10% 时自动居中裁切，否则补黑边。原片保存在 `input/minimax_import`。
 
 <a id="two-sided-retake"></a>
 
@@ -375,6 +379,13 @@ node tests/test_continuation_ui.mjs
 <a id="changelog"></a>
 
 ## 更新日志
+
+### v2.8.1 · 连续导入与切镜串联
+
+- 在关系树虚线卡片右上角点击「导入」，可接在当前镜头后，也可从新片头独立入库。多选文件按文件名自然排序，每个文件生成一个镜头。
+- 默认保留完整区间。双击镜头查看相邻镜头借帧和尾部补帧，预览、遮罩重绘和导出只使用正片区间。
+- 从橙色箭头拖到同尺寸镜头建立切镜关系。将黄色虚线或「✂️ 切镜」标签拖到空白处即可断开，按 Esc 取消。
+- 包含 RoPE 位置编码布局缓存修复。
 
 ### v2.8.0 · 闭环 21D 锚定、默认 One-Take、轻量模式防劣化与口播音频修复
 

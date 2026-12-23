@@ -168,6 +168,29 @@ class RegionEditTests(unittest.TestCase):
         self.assertTrue(torch.equal(nodes._unpack_latent(next_latent)[0][:, :, :2],
                                     nodes._unpack_latent(nodes._restore_edit(sampled))[0][:, :, -2:]))
 
+    def test_sequence_edit_preserves_context_and_body_length(self):
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {"MINIMAX_CLIP_BIN_DIR": root}):
+            saver = nodes.MiniMaxClipBinSaverNode()
+            def save(latent, **kwargs):
+                return saver.save_clip(latent, project_name="Sequence", save_video=False, **kwargs)["result"][0]
+            original = save(dict(self.target, minimax_prefix_frames=5, minimax_import_tail_frames=6))
+            picker = nodes.MiniMaxClipBinTreePickerNode()
+            picked = picker.pick_clip(project_name="Sequence", clip_selection=original)["result"]
+            edit = self.run_edit(torch.ones(11, 40, 64), target=picked[0])
+            new = save(self.sampled(edit), clip_context=picked[6])
+            v, a, _, _, meta = nodes.load_clip_asset("Sequence", new)
+            self.assertEqual((meta["frames"], meta["latent_frames"]), (11, 22))
+            self.assertEqual((meta["minimax_prefix_frames"], meta["minimax_import_tail_frames"]), (5, 6))
+            self.assertTrue(torch.equal(v[:, :, :2], self.video[:, :, :2]))
+            self.assertTrue(torch.equal(v[:, :, -2:], self.video[:, :, -2:]))
+            self.assertTrue(torch.equal(a, self.audio))
+            frames = torch.linspace(0, 1, 22).view(22, 1, 1, 1).expand(-1, 32, 32, 3)
+            for decoded in (frames, frames[5:16]):
+                saved = save(self.sampled(edit), clip_context=picked[6], images=decoded)
+                _, _, last, first, _ = nodes.load_clip_asset("Sequence", saved)
+                self.assertAlmostEqual(first.mean().item(), 5 / 21, delta=1/255)
+                self.assertAlmostEqual(last.mean().item(), 15 / 21, delta=1/255)
+
     def test_sampler_to_picker_roundtrip_and_sibling(self):
         with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {"MINIMAX_CLIP_BIN_DIR": root}):
             saver = nodes.MiniMaxClipBinSaverNode()

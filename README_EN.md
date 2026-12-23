@@ -7,7 +7,7 @@
 Extend video and audio clip by clip with Native Masked AV. Continuous AV latent decoding and zero-overhead closed-loop root anchoring substantially reduce texture drift, progressive darkening, and seam jumps, paired with a 2D Canvas storyboard for branching, retakes, loops, and mask editing.
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.8.0-blue.svg)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/tag/v2.8.0)
+[![Version](https://img.shields.io/badge/version-2.8.1-blue.svg)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/tag/v2.8.1)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-green.svg)]()
 [![Model](https://img.shields.io/badge/model-MiniMax--H3-orange.svg)]()
 
@@ -234,15 +234,19 @@ Lock the tail of the next generated clip to the head of **any archived clip** in
 
 ### Import an Existing Video as a Clip
 
-Choose an external video in **MiniMax H3 Clip Bin Tree Picker** and click **Import**. Video and audio are encoded in chunks, saved as **one clip**, and selected for immediate continuation, branching, or looping.
+In **MiniMax H3 Clip Bin Tree Picker**, click **Import** in the upper-right corner of the dashed card. In Continue or Scene Cut mode, the first imported shot follows the current shot as a scene cut. In New Root mode it starts a separate chain. The picker selects the last imported shot when the job finishes.
 
 ![Import a video from the left sidebar, drag IN to trim it, then double-click the new clip to check its resolution](assets/readme/import-video-en.gif)
 
 *The GIF shows the Clip Bin interface with a sample project and simulated encoding progress.*
 
 - **One-time setup**: Connect an encoder-capable H3 video VAE to `video_vae` and an H3 audio VAE to `audio_vae` (required even for silent footage); requires `ffmpeg` and `ffprobe`.
-- **Workflow**: Click **+ Import video** at the bottom of the left sidebar (or right-click an existing clip to import as a scene cut) → select file and trim **IN / OUT** (optionally clear **Keep audio**) → click **Import** (queues separately without running the sampler); double-click the clip to check **Video resolution**.
-- **Alignment & storage**: After converting to 24 fps, up to 16 leading frames are trimmed to fit the H3 temporal grid (minimum 5 frames); aspect gaps `<= 10%` auto center-crop without black bars while larger gaps pad; uploads live in `input/minimax_import`.
+- **Import** — You can also click **+ Import video** in the sidebar or right-click a shot to import after it. For a single file, set **IN / OUT** and choose whether to keep the audio. Click **Import** to queue encoding without running the sampler.
+- **Check the result** — Double-click a shot to view its resolution and duration. Full-range imports also show end padding and any frames borrowed from neighboring files. These extra frames do not count toward the visible duration.
+- **Sequences** — Select consecutive files together and verify natural filename order. Each whole file becomes a scene-cut child with the same canvas size. Each is converted separately to 24 fps (minimum 5 frames). Convert the original to 24 fps before splitting to avoid rounding differences.
+- **Connect or disconnect** — Drag the orange arrow on A onto B to place B after A. Both shots must have the same resolution. Drag the yellow dashed line or **✂️ Cut** label to empty space and release to detach B. Press **Esc** to cancel. Double-click B to reset the order. Linking leaves the encoded footage unchanged and does not borrow frames.
+- **Keep full range** is enabled by default. The encoder borrows up to 17 preceding and 16 following frames, repeating the last frame with silence when needed. A single selection pads only at the end. The archive keeps the full latent. Previews, masks and exports use the visible range. Feed Context AV VAE Decode images and audio plus the sampled latent to Saver. Use Clip Bin Lineage Decode for the chain without additional trimming. Independent edits can still show seams.
+- Existing clips retain their original behavior. Uncheck the option for legacy leading trims on a single file. Aspect gaps up to 10% use center cropping, larger gaps use padding. Originals remain in `input/minimax_import`.
 
 <a id="two-sided-retake"></a>
 
@@ -370,6 +374,13 @@ node tests/test_continuation_ui.mjs
 <a id="changelog"></a>
 
 ## Changelog
+
+### v2.8.1 · Video sequences and scene-cut links
+
+- Click **Import** on the dashed card to add footage after the current shot or start a new root. Multi-file imports create one shot per file in natural filename order.
+- **Keep full range** is on by default. Double-click a shot to inspect borrowed frames and end padding. Previews, mask edits and exports use only the visible range.
+- Drag the orange arrow to a matching-size shot to connect it. Drag the yellow dashed line or the **✂️ Cut** label to empty space to disconnect. Press Esc to cancel.
+- Includes the RoPE position layout cache fix.
 
 ### v2.8.0 · Closed-Loop 21D anchor, One-Take default, Off Light Guard & Talking Head audio fixes
 

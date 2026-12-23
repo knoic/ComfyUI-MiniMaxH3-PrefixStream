@@ -226,6 +226,7 @@ class Element {
     assert.equal(resolution.textContent, '1080 × 1920');
     assert.ok(elements.find(e => e.className === 'minimax-modal-video'), 'Details opens the video and information together');
     const renderedDetails = htmlWrites.slice(beforeDetails).find(value => value.includes('prompt-content'));
+    assert.ok(!renderedDetails.includes('尾部补帧'), 'no invented padding for clips without import metadata');
     assert.ok(renderedDetails, 'one Details click renders the prompt');
     assert.ok(renderedDetails.indexOf('prompt-content') < renderedDetails.indexOf('minimax-modal-clip-id'),
         'the prompt appears before technical metadata');
@@ -1024,6 +1025,24 @@ class Element {
     context.setupClipBinPickerWidget(sceneNode);
     await drainTimers();
     const sceneEls = elements.slice(beforeSceneEls);
+    const sceneCanvas = sceneEls.find(e => e.className === 'minimax-tree-canvas');
+    sceneCanvas.getContext = bridgeCanvas.getContext;
+    const originalImport = context.openImportDialog;
+    const imports = [];
+    context.openImportDialog = (node, project, parent) => imports.push([node.id, project, parent?.clip_id || ""]);
+    function clickGhostImport(parentId) {
+        const ghost = sceneNode._minimaxTreeScene.ghostNode;
+        const x = ghost.x + 184, y = ghost.y + 22;
+        assert.equal(sceneNode._minimaxHitTestTree(x, y)?.kind, 'ghost_import');
+        assert.ok(drawnText.has('导入'));
+        for (const event of ['mousedown', 'mouseup']) {
+            sceneCanvas.dispatch(event, {button: 0, clientX: camera.x + x * zoom, clientY: camera.y + y * zoom});
+        }
+        assert.deepEqual(imports.pop(), [101, 'SceneProj', parentId]);
+    }
+    await sceneNode._minimaxReloadClips();
+    await drainTimers();
+    clickGhostImport('s1');
     // Virtual ghost placeholder starts as continuation of active clip s1
     assert.ok(sceneNode._minimaxTreeScene.ghostNode, 'tree places virtual next-shot ghost placeholder');
     assert.equal(sceneNode._minimaxTreeScene.ghostNode.spec.kind, 'continue', 'ghost starts as continuation of active clip');
@@ -1042,10 +1061,13 @@ class Element {
     await drainTimers();
     assert.equal(sceneNode._minimaxTreeScene.ghostNode.spec.kind, 'initial', 'initial pill switches ghost preview immediately');
     assert.equal(sceneNode._minimaxTreeScene.ghostNode.row, 0, 'initial ghost placed cleanly on top row when newest-roots-top is active');
+    clickGhostImport('');
     assert.equal(sceneNode._minimaxTreeScene.placed[0].row, 1, 'existing root shifts down one row below top initial ghost');
     cutBtn.onclick({ stopPropagation() {} });
     await drainTimers();
     assert.equal(sceneNode._minimaxTreeScene.ghostNode.spec.kind, 'scene_cut', 'cut pill switches ghost back to scene_cut');
+    clickGhostImport('s1');
+    context.openImportDialog = originalImport;
     const cutSelectionInfo = sceneEls.find(e => e.className === 'minimax-clip-bin-selection-info');
     assert.ok(cutSelectionInfo, 'selection info footer element exists');
     assert.ok(htmlWrites.some(h => h.includes('minimax-lineage-badge scene-cut') && h.includes('Scene 1')), 'footer shows armed scene-cut banner referencing preceding Scene 1');
@@ -1054,6 +1076,7 @@ class Element {
     sceneClipsPayload = [
         sceneClipsPayload[0],
         { clip_id: 's2', shot_tag: 'Scene 2', prompt: 'scene2', parent_clip_id: 's1', link_type: 'scene_cut',
+          import_info: {borrowed_before: 9, borrowed_after: 3, padded_after: 5},
           created_at: '2026-09-08 12:01:00', frames: 124, duration_seconds: 5.16, fps: 24, rating: 5,
           minimax_prefix_frames: 22, has_video: false },
     ];
@@ -1066,8 +1089,8 @@ class Element {
     assert.equal(sceneNode._minimaxTreeScene.ghostEdge?.from?.item?.id, 's2', 'ghost edge moves cleanly to s2');
 
     sceneClipsPayload.push({ clip_id: 's7', shot_tag: 'Scene 7', parent_clip_id: '', link_type: 'continue' });
+    for (const c of sceneClipsPayload) c.resolution = [1344, 768];
     await sceneNode._minimaxReloadClips();
-    const sceneCanvas = sceneEls.find(e => e.className === 'minimax-tree-canvas');
     function openOrderEditor() {
         const before = elements.length;
         sceneCanvas.dispatch('keydown', { key: ' ' });
@@ -1083,7 +1106,12 @@ class Element {
             close: modalEls.find(e => e.className === 'minimax-modal-close-btn'),
         };
     }
+    const detailsStart = htmlWrites.length;
     const editor = openOrderEditor();
+    const importDetails = htmlWrites.slice(detailsStart).find(h => h.includes('尾部补帧'));
+    assert.ok(importDetails?.includes('5 帧（不计入正片）'));
+    assert.ok(importDetails.includes('前借 9 帧 · 后借 3 帧'));
+    assert.ok(importDetails.includes('124 帧 | 5.16 秒'), 'padding does not change displayed clip duration');
     assert.equal(editor.select.value, 's1');
     assert.equal(editor.select.disabled, false, 'an already-linked scene cut remains editable');
     assert.equal(editor.reset.disabled, true, 'reset is disabled before changing the order');
@@ -1106,6 +1134,68 @@ class Element {
     assert.equal(reopened.reset.disabled, true);
     await drainTimers();
     assert.ok(sceneNode._minimaxTreeScene.edges.some(e => e.from?.item?.id === 's1' && e.toId === 's2'));
+    reopened.close.onclick();
+    sceneCanvas.getContext = bridgeCanvas.getContext;
+    sceneClipsPayload[0].video_shape = [1, 24, 37, 48, 84];
+    sceneClipsPayload[0].resolution = [672, 384];
+    sceneClipsPayload.push({clip_id: 'portrait', shot_tag: 'Portrait', resolution: [768, 1344]});
+    await sceneNode._minimaxReloadClips();
+    await drainTimers();
+    const posts = () => apiRequests.filter(r => r.url === '/minimax/clip_bin/reparent');
+    const beforeWires = posts().length;
+    function dragOrder(from, to, cancel = false) {
+        const entry = id => sceneNode._minimaxTreeScene.placed.find(p => p.item.id === id);
+        const a = entry(from), b = entry(to);
+        const send = (kind, x, y) => sceneCanvas.dispatch(kind,
+            {button: 0, clientX: camera.x + x * zoom, clientY: camera.y + y * zoom});
+        assert.equal(sceneNode._minimaxHitTestTree(a.x + 224, a.y + 54).kind, 'order_port');
+        send('mousedown', a.x + 224, a.y + 54);
+        send('mousemove', b.x + 80, b.y + 86);
+        if (cancel) sceneCanvas.dispatch('keydown', {key: 'Escape'});
+        send('mouseup', b.x + 80, b.y + 86);
+    }
+    context.requestAnimationFrame = () => 1;
+    context.cancelAnimationFrame = () => {};
+    dragOrder('s1', 'portrait');
+    dragOrder('s2', 's1');
+    dragOrder('s1', 's7', true);
+    assert.equal(posts().length, beforeWires, 'wrong size, cycles and cancelled drags do not write');
+    dragOrder('s1', 's7');
+    delete context.requestAnimationFrame;
+    delete context.cancelAnimationFrame;
+    await drainTimers();
+    assert.equal(posts().length, beforeWires + 1);
+    assert.deepEqual(JSON.parse(posts().at(-1).init.body),
+        {project: 'SceneProj', clip_id: 's7', parent_clip_id: 's1', link_type: 'scene_cut'});
+    assert.ok(sceneNode._minimaxTreeScene.edges.some(e => e.from?.item?.id === 's1' && e.toId === 's7'));
+    const manualEdge = sceneNode._minimaxTreeScene.edges.find(e => e.toId === 's7');
+    const badge = {x: (manualEdge.from.x + 224 + manualEdge.toX) / 2, y: (manualEdge.from.y + manualEdge.toY) / 2 + 86};
+    assert.equal(sceneNode._minimaxHitTestTree(badge.x, badge.y)?.kind, 'order_edge');
+    const empty = {x: manualEdge.from.x + 90, y: manualEdge.from.y - 12};
+    function dragCut(to, cancel = false) {
+        const send = (kind, p) => sceneCanvas.dispatch(kind, {
+            button: 0, clientX: camera.x + p.x * zoom, clientY: camera.y + p.y * zoom
+        });
+        send('mousedown', badge);
+        send('mousemove', to);
+        if (cancel) sceneCanvas.dispatch('keydown', {key: 'Escape'});
+        send('mouseup', to);
+    }
+    context.requestAnimationFrame = () => 1;
+    context.cancelAnimationFrame = () => {};
+    dragCut(badge);
+    dragCut(empty, true);
+    dragCut({x: manualEdge.toX + 60, y: manualEdge.toY + 70});
+    assert.equal(posts().length, beforeWires + 1, 'click, escape and dropping on a card keep the cut');
+    dragCut(empty);
+    delete context.requestAnimationFrame;
+    delete context.cancelAnimationFrame;
+    await drainTimers();
+    assert.equal(posts().length, beforeWires + 2);
+    assert.deepEqual(JSON.parse(posts().at(-1).init.body),
+        {project: 'SceneProj', clip_id: 's7', parent_clip_id: '', link_type: 'continue'});
+    assert.ok(!sceneNode._minimaxTreeScene.edges.some(e => e.toId === 's7'));
+    assert.ok(sceneNode._minimaxTreeScene.edges.some(e => e.toId === 's2'), 'sibling cut stays connected');
     sceneNode.onRemoved();
     await drainTimers();
     context.api.fetchApi = origFetchApi;

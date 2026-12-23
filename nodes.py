@@ -106,6 +106,7 @@ try:
         load_tail_connect_context,
         load_clip_bin_lineage_latents,
         decode_clip_bin_lineage_range,
+        crop_import_window,
         decode_single_clip_with_context,
         decode_video_continuous,
         decode_audio_chunked,
@@ -219,6 +220,7 @@ except (ImportError, ValueError):
         load_tail_connect_context,
         load_clip_bin_lineage_latents,
         decode_clip_bin_lineage_range,
+        crop_import_window,
         decode_single_clip_with_context,
         decode_video_continuous,
         decode_audio_chunked,
@@ -818,6 +820,7 @@ class MiniMaxPrefixCacheApplierNode:
             target_latent.pop("minimax_edit_provenance", None)
             target_latent.pop(ANCHOR_KEY, None)
             target_latent.pop("minimax_prefix_frames", None)
+            target_latent.pop("minimax_import_tail_frames", None)
             target_latent.pop("minimax_bridge", None)
             target_latent["minimax_video_start_step"] = 0
             target_latent["minimax_audio_start_tick"] = 0
@@ -2070,6 +2073,13 @@ class MiniMaxClipBinSaverNode:
 
         images = _standardize_image_tensor(images)
         audio = _standardize_audio_dict(audio)
+        if latent.get("minimax_import_tail_frames") is not None and images is not None:
+            full = latent_steps_to_pixel_frames(video.shape[2])
+            extra = int(latent.get("minimax_prefix_frames") or 0) + latent["minimax_import_tail_frames"]
+            if extra and len(images) == full:
+                # A plain VAE decode still includes both context regions.
+                images, audio = crop_import_window(images, audio, latent, full)
+                video_file_name = ""
 
         actual_shot = (shot_tag or "").strip()
         if actual_shot.startswith("Auto") or not actual_shot:
@@ -2629,6 +2639,8 @@ class MiniMaxClipBinPickerNode:
         parent_end_steps: Optional[int] = None
         parent_end_frames: Optional[int] = None
         req_cut = int(branch_cut_frames or 0)
+        if meta_dict.get("minimax_import_tail_frames") is not None and req_cut >= int(meta_dict["frames"]):
+            req_cut = 0
         if req_cut > 0:
             start_step = int(meta_dict.get("minimax_video_start_step", 0))
             prefix_frames = int(meta_dict.get("minimax_prefix_frames") or 0)
@@ -2676,11 +2688,18 @@ class MiniMaxClipBinPickerNode:
 
         out_latent = pack_av_latent(video, audio)
         out_latent.update(decode_state(meta_dict, meta_dict))
+        if meta_dict.get("minimax_import_tail_frames") is not None:
+            out_latent["minimax_prefix_frames"] = int(meta_dict.get("minimax_prefix_frames") or 0)
+            out_latent["minimax_import_tail_frames"] = max(
+                0, latent_steps_to_pixel_frames(video.shape[2])
+                - out_latent["minimax_prefix_frames"] - int(meta_dict["frames"]))
         if mode == MASK_MODE:
             out_latent["minimax_mask_requested"] = True
         out_latent["minimax_clip_source"] = {
             "project": p_name, "clip_id": target_clip_id,
             "original_steps": original_steps, "video_file": meta_dict.get("video_file"),
+            "import_tail": int(meta_dict.get("minimax_import_tail_frames") or 0),
+            "edit_tail": out_latent.get("minimax_import_tail_frames", 0),
             "mask_locks": kwargs.get("mask_locks", ""),
             "prefix": int(meta_dict.get("minimax_prefix_frames") or 0),
             "parent_clip_id": meta_dict.get("parent_clip_id") or "",
@@ -2850,7 +2869,7 @@ class MiniMaxClipBinTreePickerNode(MiniMaxClipBinPickerNode):
             directory = get_clip_dir(source["project"], source["clip_id"], ensure=False)
             path = clip_video_path(directory, source["video_file"])
             frames = visible_frames(path, video, bounds[-1], source["prefix"], bounds[video.shape[2]],
-                                    kwargs.get("video_vae"), decode_video_continuous)
+                                    kwargs.get("video_vae"), decode_video_continuous, source["import_tail"])
             if video.shape[2] < source["original_steps"]:
                 result = (latent, frames[-1:].clone(), *result[2:])
         output["result"] = (*result, frames)

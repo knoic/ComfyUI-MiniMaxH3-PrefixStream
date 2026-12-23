@@ -118,6 +118,7 @@ class ClipMeta:
     minimax_global_origin_frame: int = 0
     minimax_global_audio_start_tick: Optional[int] = None
     minimax_prefix_frames: Optional[int] = None
+    minimax_import_tail_frames: Optional[int] = None
     minimax_prefix_audio_ticks: Optional[int] = None
     bridge_original_clip_id: Optional[str] = None
     mask_original_clip_id: Optional[str] = None
@@ -616,7 +617,15 @@ def save_clip_asset(
     # Ignore 1-frame thumbnail tensors when the latent spans multiple frames.
     from .h3_grid import latent_steps_to_pixel_frames
     latent_frame_count = latent_steps_to_pixel_frames(video_cpu.shape[2])
-    if import_info:
+    import_tail = (continuation_state or {}).get("minimax_import_tail_frames")
+    if import_tail is not None:
+        prefix = int(continuation_state.get("minimax_prefix_frames") or 0)
+        frame_count = latent_frame_count - prefix - int(import_tail)
+        if min(prefix, import_tail) < 0 or frame_count <= 0:
+            raise ValueError("Invalid import window")
+        if not import_info and images is not None and len(images) not in (1, frame_count):
+            raise ValueError("连续镜头请使用 Context AV VAE Decode 输出正文画面后再保存。")
+    elif import_info:
         # Streaming imports only retain the two poster frames in memory.
         frame_count = latent_frame_count
     elif (
@@ -678,6 +687,7 @@ def save_clip_asset(
         minimax_global_origin_frame=int(state_metadata.get("minimax_global_origin_frame", 0)),
         minimax_global_audio_start_tick=global_audio_start_val,
         minimax_prefix_frames=prefix_frames_val,
+        minimax_import_tail_frames=import_tail,
         minimax_prefix_audio_ticks=prefix_audio_ticks_val,
         bridge_original_clip_id=bridge_links["original_clip_id"] if bridge_links else None,
         mask_original_clip_id=mask_original_clip_id,
@@ -913,6 +923,18 @@ def delete_clip_asset(project_name: str, clip_id: str) -> bool:
     return False
 
 
+def clip_canvas_size(clip):
+    """Older H3 archives recorded half-size resolution. The latent geometry is authoritative."""
+    shape = clip.get("video_shape")
+    size = clip.get("resolution")
+    if isinstance(shape, (tuple, list)) and len(shape) == 5 and shape[1] == 24:
+        if all(type(n) is int and n > 0 for n in shape[3:]):
+            return shape[4] * 16, shape[3] * 16
+    if isinstance(size, (tuple, list)) and len(size) == 2 and all(type(n) is int and n > 0 for n in size):
+        return tuple(size)
+    return None
+
+
 def can_edit_clip_order(clip: Dict[str, Any]) -> bool:
     if not clip.get("parent_clip_id") or clip.get("link_type") == "scene_cut":
         return True
@@ -984,6 +1006,12 @@ def update_clip_order(
     if new_p is not None:
         if new_p not in by_id:
             raise ValueError(f"Target parent clip '{new_p}' does not exist in project '{p_name}'")
+        if not reset and desired != current and desired["link_type"] == "scene_cut":
+            before, after = clip_canvas_size(by_id[new_p]), clip_canvas_size(target_entry)
+            if not before or not after:
+                raise ValueError("Cannot verify clip resolution")
+            if before != after:
+                raise ValueError(f"Resolution mismatch: {before[0]}x{before[1]} vs {after[0]}x{after[1]}")
         # Guard against cycles
         cur = new_p
         seen = set()

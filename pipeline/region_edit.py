@@ -172,7 +172,7 @@ def apply_neighbor_locks(state, crop, vm, prefix):
     return crop, audio, vm, am, state
 
 
-def _project(mask, bounds, prefix, h, w, cfg):
+def _project(mask, bounds, prefix, h, w, cfg, tail=0):
     if mask.ndim == 2:
         mask = mask.unsqueeze(0)
     if mask.ndim != 3 or not all(mask.shape):
@@ -180,11 +180,13 @@ def _project(mask, bounds, prefix, h, w, cfg):
     n = bounds[-1]
     if prefix not in bounds or prefix >= n:
         raise ValueError("Mask edit requires a prefix on the H3 temporal grid with an editable body.")
-    body = n - prefix
+    body = n - prefix - tail
+    if body <= 0 or tail < 0:
+        raise ValueError("Invalid edit window")
     if len(mask) not in (1, n, body):
         raise ValueError(f"Mask has {len(mask)} frames. Expected {n} full, {body} visible, or one static mask.")
     if len(mask) == n:
-        mask = mask[prefix:]
+        mask = mask[prefix:prefix + body]
     if abs(mask.shape[-1] * h / (mask.shape[-2] * w) - 1) > 0.02:
         raise ValueError("Mask aspect ratio differs from the full target. Use the same framing.")
     # One H3 token spans 2x2 VAE cells (32x32 pixels). Fuse binary
@@ -215,7 +217,7 @@ def _project(mask, bounds, prefix, h, w, cfg):
     out = frames.new_zeros((len(bounds)-1, h//2, w//2))
     dt = cfg.mask_temporal_expand
     for i, (a, b) in enumerate(zip(bounds, bounds[1:])):
-        if a >= prefix:
+        if prefix <= a < prefix + body:
             block = frames[max(0, a-prefix-dt):b-prefix+dt].any(0)
             # H3 cannot freeze just one frame within a shared temporal token.
             # Protect that entire token even when temporal expansion is on.
@@ -243,7 +245,7 @@ def prepare_region(video, audio, mask, prefix, cfg, source=None, force_full=Fals
     t, h, w = video.shape[2:]
     if h % 2 or w % 2:
         raise ValueError("H3 masked editing needs dimensions divisible by 32 pixels.")
-    tokens = _project(mask, latent_boundaries(t), prefix, h, w, cfg)
+    tokens = _project(mask, latent_boundaries(t), prefix, h, w, cfg, (source or {}).get("edit_tail", 0))
     coords = tokens.any(0).nonzero()
     if not len(coords):
         raise ValueError("No editable pixels in MASK. Check SAM object selection and protected prefix.")

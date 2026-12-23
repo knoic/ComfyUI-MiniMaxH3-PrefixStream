@@ -223,14 +223,15 @@ def _read_video(path, full, prefix, count, height, width):
         return images[offset:offset+count].div_(255)
 
 
-def visible_frames(path, video, full, prefix, end, vae, decode):
+def visible_frames(path, video, full, prefix, end, vae, decode, tail=0):
     """Match the edited latent's snapped end and exclude its protected head."""
     h, w = video.shape[-2] * 16, video.shape[-1] * 16
-    if not 0 <= prefix < end <= full:
+    visible_end = min(end, full - tail)
+    if not 0 <= prefix < visible_end <= end <= full:
         raise ValueError("镜头的前缀或裁剪范围无效，无法输出可见视频帧。")
     if path:
         try:
-            return _read_video(path, full, prefix, end-prefix, h, w)
+            return _read_video(path, full - tail, prefix, visible_end-prefix, h, w)
         except (ImportError, AttributeError, ValueError, OSError, IndexError, RuntimeError) as exc:
             logger.warning("[Tree Picker] Cannot align %s (%s). Falling back to H3 VAE.", path, exc)
     if vae is None:
@@ -239,4 +240,4 @@ def visible_frames(path, video, full, prefix, end, vae, decode):
     if (not isinstance(frames, torch.Tensor) or frames.ndim != 4
             or tuple(frames.shape[:3]) != (end, h, w) or frames.shape[-1] < 3):
         raise ValueError(f"H3 video VAE must decode {end} frames at {w}×{h}.")
-    return frames[prefix:, :, :, :3].to(device="cpu", dtype=torch.float32).contiguous()
+    return frames[prefix:visible_end, :, :, :3].to(device="cpu", dtype=torch.float32).contiguous()

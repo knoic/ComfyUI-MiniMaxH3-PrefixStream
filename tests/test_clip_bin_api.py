@@ -150,6 +150,19 @@ class TestClipBinAPI(unittest.TestCase):
         self.assertEqual(clips[continuation.clip_id]["parent_clip_id"], root.clip_id)
         self.assertEqual(clips[scene_cut.clip_id]["parent_clip_id"], standalone.clip_id)
 
+    def test_scene_cut_checks_h3_width_and_height_before_writing(self):
+        def make(h, w):
+            return save_clip_asset(video_tensor=torch.zeros(1, 24, 7, h, w), audio_tensor=None,
+                                   images=None, project_name=self.project_name, save_video=False)[0].clip_id
+
+        parent, child = make(6, 10), make(6, 10)
+        self.assertTrue(reparent_clip_api(self.project_name, child, parent))
+        for other in (make(10, 6), make(6, 12), make(8, 10)):
+            with self.assertRaisesRegex(ValueError, "Resolution mismatch"):
+                reparent_clip_api(self.project_name, child, other)
+        saved = next(c for c in get_project_clips_api(self.project_name)["clips"] if c["clip_id"] == child)
+        self.assertEqual(saved["parent_clip_id"], parent)
+
     def test_reparent_clip_api_attach_cycle_guard_and_detach(self):
         video = torch.randn(1, 16, 7, 32, 32)
         audio = torch.randn(1, 8, 2, 16)

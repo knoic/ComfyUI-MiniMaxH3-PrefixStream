@@ -402,6 +402,7 @@ def _load_lineage_entry(project_name: str, clip_id: str, index_meta: Dict[str, A
     }
     for key in (
         "minimax_prefix_frames",
+        "minimax_import_tail_frames",
         "minimax_global_origin_frame",
         "minimax_global_audio_start_tick",
         "minimax_prefix_audio_ticks",
@@ -649,6 +650,26 @@ def load_clip_bin_lineage_latents(
                          bridge_original_clip_id=by_id[entry["clip_id"]].get("parent_clip_id"),
                          link_type="continue")
     return chain
+
+
+def crop_import_window(images, audio, meta, window_frames):
+    """Remove encoder-only context once, in pixel and sample coordinates."""
+    head = int(meta.get("minimax_prefix_frames") or 0)
+    tail = int(meta["minimax_import_tail_frames"])
+    end = window_frames - tail
+    if not 0 <= head < end <= window_frames <= len(images):
+        raise ValueError("Invalid continuous import window")
+    body = images[head:end]
+    if window_frames < len(images):
+        body = torch.cat((body, images[window_frames:]))
+    if audio is not None:
+        sr = int(audio.get("sample_rate", 32000))
+        wav = audio["waveform"]
+        part = wav[..., round(head * sr / FPS):round(end * sr / FPS)]
+        if window_frames < len(images):
+            part = torch.cat((part, wav[..., round(window_frames * sr / FPS):]), dim=-1)
+        audio = dict(audio, waveform=fit_audio_length(part, round(len(body) * sr / FPS)))
+    return body, audio
 
 
 def _decode_contiguous_scene_slice(
@@ -936,12 +957,20 @@ def _decode_contiguous_scene_slice(
                 cropped = fit_audio_length(cropped, exact_samples)
             audio_out["waveform"] = cropped
 
+    first = scene_chain[0]
+    if scene_start_idx == 0 and first.get("minimax_import_tail_frames") is not None:
+        full = latent_steps_to_pixel_frames(_extract_av_tensors(first)[0].shape[2])
+        kept = int(summary["windows"][0]["kept_video_frames"])
+        tail = max(0, first["minimax_import_tail_frames"] - (full - kept))
+        images, audio_out = crop_import_window(images, audio_out, dict(first, minimax_import_tail_frames=tail), kept)
+        lead_crop_frames = int(first.get("minimax_prefix_frames") or 0)
     report_info = dict(summary)
     report_info.update({
         "project_name": resolved_project,
         "start_clip_id": scene_chain[scene_start_idx].get("clip_id", ""),
         "end_clip_id": scene_end_clip_id,
         "window_count": len(scene_chain) - scene_start_idx,
+        "continuous_import": first.get("minimax_import_tail_frames") is not None,
         "lead_crop_frames": lead_crop_frames,
         "lead_halo_video_frames": lead_halo_v_frames,
         "tail_halo_video_steps": tail_halo_v_steps,
@@ -977,8 +1006,13 @@ def _hard_cut_join_scenes(
         channels = int(ref_wf.shape[1]) if ref_wf.ndim == 3 else 2
         declick = max(0, int(round(sr * 0.002)))  # 2ms anti-pop boundary micro-fade
         wav_parts: List[torch.Tensor] = []
+        elapsed = 0
+        continuous = any(rep.get("continuous_import") for _, _, rep in decoded_scenes)
         for idx_s, (s_img, s_aud, _) in enumerate(decoded_scenes):
             target_samples = max(1, int(round(int(s_img.shape[0]) / FPS * sr)))
+            if continuous:
+                target_samples = round((elapsed + len(s_img)) * sr / FPS) - round(elapsed * sr / FPS)
+            elapsed += len(s_img)
             if s_aud is not None and "waveform" in s_aud:
                 w = s_aud["waveform"].to(device=ref_wf.device, dtype=torch.float32)
                 if w.ndim == 2:
@@ -1266,6 +1300,17 @@ def decode_single_clip_with_context(
     if curr_v is None:
         raise ValueError("decode_single_clip_with_context requires a 5D video latent in curr_latent")
 
+    if curr_meta.get("minimax_import_tail_frames") is not None:
+        images = decode_video_continuous(video_vae, curr_v)
+        sound = None
+        if audio_vae is not None and curr_a is not None:
+            sound = decode_audio_chunked(audio_vae, curr_a, core_ticks=int(audio_chunk_core_ticks),
+                                         halo_ticks=int(audio_chunk_halo_ticks),
+                                         sample_rate=curr_meta.get("sample_rate"),
+                                         global_normalize=bool(global_audio_normalize))
+        images, sound = crop_import_window(images, sound, curr_meta, latent_steps_to_pixel_frames(curr_v.shape[2]))
+        return images, sound, dict(used_prev_context=False, lead_crop_frames=curr_meta.get("minimax_prefix_frames", 0),
+                                   output_frames=len(images), decoded_video_steps=int(curr_v.shape[2]))
     bridge = curr_meta.get("minimax_bridge")
     if bridge:
         if (curr_v.shape[2] <= bridge["keep_steps"] or curr_a is None
