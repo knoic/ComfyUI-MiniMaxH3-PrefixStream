@@ -155,11 +155,18 @@ class TestRootPhotoAnchor(unittest.TestCase):
             )
             self.assertIsNotNone(_outer_key(m_ot))
 
-            # Off mode -> NOT attached, stale wrapper cleared
+            # Off mode with scene_root -> zero-cost photometric anchor stays attached
             m_off_ap, _, _, _ = applier.apply_cache(
-                m_th, cond, KVCacheConfig(anchor_sink_mode="Off (Default)", rolling_frames=39), src, tgt
+                _FakeModelPatcher(), cond, KVCacheConfig(anchor_sink_mode="Off (Default)", rolling_frames=39), src, tgt
             )
-            self.assertIsNone(_outer_key(m_off_ap))
+            self.assertIsNotNone(_outer_key(m_off_ap))
+
+            # Missing scene_root -> NOT attached, stale wrapper cleared
+            with mock.patch.object(nodes, "_talking_head_root", return_value=None):
+                m_noroot, _, _, _ = applier.apply_cache(
+                    m_th, cond, KVCacheConfig(anchor_sink_mode="Off (Default)", rolling_frames=39), src, tgt
+                )
+            self.assertIsNone(_outer_key(m_noroot))
 
             # spectral_clamp > 0 -> NOT attached, stale wrapper cleared
             m_sc, _, _, _ = applier.apply_cache(

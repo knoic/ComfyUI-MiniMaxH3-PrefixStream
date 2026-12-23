@@ -9,6 +9,7 @@ import logging
 from typing import Any, Dict, List, Optional, Tuple
 
 import torch
+import torch.nn.functional as F
 
 log = logging.getLogger("minimax_prefix_stream")
 
@@ -50,24 +51,54 @@ def _extract_video_tensor(obj: Any) -> Optional[torch.Tensor]:
     return None
 
 
-def select_root_ref_window(root_t: int, target_t: int) -> Optional[Tuple[int, int]]:
+def _window_sharpness_score(chunk_5d: torch.Tensor) -> float:
+    # Score MID+HF spatial sharpness on structural channels 0..13.
+    ch = chunk_5d[0, :14].float().transpose(0, 1)  # [T, 14, H, W]
+    s7 = F.avg_pool2d(F.pad(ch, (3, 3, 3, 3), mode="replicate"), 7, 1)
+    return float((ch - s7).square().mean().sqrt().item())
+
+
+def select_root_ref_window(
+    root_t: int,
+    target_t: int,
+    root_video: Optional[torch.Tensor] = None,
+) -> Optional[Tuple[int, int]]:
     """Select a phase-0 aligned (start_step, ref_steps) window inside the VRAM-safe budget.
 
     Targets <= 42 latent steps (124f / 141f) receive 12 clean root steps (total <= 54);
     longer windows (> 42 steps, e.g. 158f / 175f) receive 7 clean root steps so total
-    sequence length stays within the verified 54-step single-GPU budget.
+    sequence length stays within the verified 54-step single-GPU budget. When ``root_video``
+    is supplied, scores phase-0 interior candidates by ch 0..13 spatial MID+HF sharpness.
     """
     rt = int(root_t)
     tt = int(target_t)
     if rt < 7:
         return None
     ref_steps = 12 if (tt <= 42 and rt >= 12) else 7
-    start_step = max(0, ((rt - ref_steps - 5) // 5) * 5)
-    if start_step + ref_steps > rt:
-        start_step = max(0, ((rt - ref_steps) // 5) * 5)
-    if start_step + ref_steps > rt:
+    max_start = max(0, ((rt - ref_steps - 5) // 5) * 5)
+    if max_start + ref_steps > rt:
+        max_start = max(0, ((rt - ref_steps) // 5) * 5)
+    if max_start + ref_steps > rt:
         return None
-    return start_step, ref_steps
+
+    r = _extract_video_tensor(root_video) if root_video is not None else None
+    if r is not None and r.ndim == 5 and int(r.shape[1]) >= 14 and int(r.shape[2]) >= rt:
+        first_cand = 5 if max_start >= 5 else 0
+        cands = [s0 for s0 in range(first_cand, max_start + 1, 5) if s0 + ref_steps <= int(r.shape[2])]
+        if len(cands) > 1:
+            best_s0 = None
+            best_score = -1.0
+            for s0 in cands:
+                chunk = r[:, :, s0 : s0 + ref_steps]
+                if not bool(torch.isfinite(chunk).all()):
+                    continue
+                score = _window_sharpness_score(chunk)
+                if score > best_score:
+                    best_score = score
+                    best_s0 = s0
+            if best_s0 is not None:
+                return best_s0, ref_steps
+    return max_start, ref_steps
 
 
 def append_root_video_ref(
@@ -88,6 +119,8 @@ def append_root_video_ref(
     r = _extract_video_tensor(root_video)
     if r is None or r.ndim != 5 or tuple(r.shape[:2]) != (1, 24) or int(r.shape[2]) < 7:
         return conditioning, None
+    if not bool(torch.isfinite(r).all()):
+        return conditioning, None
 
     if target_video is not None:
         tv = _extract_video_tensor(target_video)
@@ -98,7 +131,7 @@ def append_root_video_ref(
         target_t = 47
 
     if start_step is None or ref_steps is None:
-        window = select_root_ref_window(int(r.shape[2]), target_t)
+        window = select_root_ref_window(int(r.shape[2]), target_t, root_video=r)
         if window is None:
             return conditioning, None
         s0, count = window
@@ -139,6 +172,111 @@ def append_root_video_ref(
         out.append([embedding, updated])
 
     info = {"start_step": s0, "end_step": s0 + count, "ref_steps": count}
+    return out, info
+
+
+def append_root_multikey_ref(
+    conditioning: List[Any],
+    root_video: Any,
+    target_video: Optional[torch.Tensor] = None,
+) -> Tuple[List[Any], Optional[Dict[str, Any]]]:
+    """Append one sharp 5-step video cycle plus up to 3 interior p0 I-frames to minimax_refs.
+
+    Falls back to ``append_root_video_ref`` when ``7 <= root_t < 10``. Never mutates caller dicts.
+    """
+    if not conditioning or has_external_video_reference(conditioning):
+        return conditioning, None
+
+    r = _extract_video_tensor(root_video)
+    if r is None or r.ndim != 5 or tuple(r.shape[:2]) != (1, 24) or int(r.shape[2]) < 7:
+        return conditioning, None
+    if not bool(torch.isfinite(r).all()):
+        return conditioning, None
+    if target_video is not None:
+        tv = _extract_video_tensor(target_video)
+        if tv is None or tv.ndim != 5 or tuple(r.shape[3:]) != tuple(tv.shape[3:]):
+            return conditioning, None
+
+    rt = int(r.shape[2])
+    if rt < 10:
+        return append_root_video_ref(conditioning, root_video, target_video=target_video)
+
+    max_c0 = max(0, ((rt - 10) // 5) * 5)
+    first_c0 = 5 if max_c0 >= 5 else 0
+    cands = [s0 for s0 in range(first_c0, max_c0 + 1, 5) if s0 + 5 <= rt]
+    c0 = None
+    best_score = -1.0
+    for s0 in cands:
+        chunk = r[:, :, s0 : s0 + 5]
+        if not bool(torch.isfinite(chunk).all()):
+            continue
+        score = _window_sharpness_score(chunk)
+        if score > best_score:
+            best_score = score
+            c0 = s0
+    if c0 is None:
+        return conditioning, None
+
+    pool = [t for t in range(5, rt - 5, 5) if (t < c0 or t >= c0 + 10) and bool(torch.isfinite(r[:, :, t : t + 1]).all())]
+    if len(pool) < 3:
+        pool = [t for t in range(0, rt - 5, 5) if (t < c0 or t >= c0 + 5) and bool(torch.isfinite(r[:, :, t : t + 1]).all())]
+    if len(pool) <= 3:
+        keys = pool
+    else:
+        step = len(pool) / 3.0
+        keys = [pool[int(round(i * step))] for i in range(3)]
+
+    h_dim, w_dim = int(r.shape[3]), int(r.shape[4])
+    z5 = r[:, :, c0 : c0 + 5].detach().float().cpu().contiguous().clone()
+    blocks: List[Dict[str, Any]] = [
+        {
+            "kind": "video",
+            "latent_t": 5,
+            "latent_h": h_dim,
+            "latent_w": w_dim,
+            "ref_audio_t": 0,
+            "latent": z5,
+            "audio_latent": None,
+            ROOT_REF2V_TAG: True,
+        }
+    ]
+    for tk in keys:
+        z1 = r[:, :, tk : tk + 1].detach().float().cpu().contiguous().clone()
+        blocks.append(
+            {
+                "kind": "image",
+                "latent_t": 1,
+                "latent_h": h_dim,
+                "latent_w": w_dim,
+                "ref_audio_t": 0,
+                "latent": z1,
+                "audio_latent": None,
+                ROOT_REF2V_TAG: True,
+            }
+        )
+
+    out: List[Any] = []
+    for item in conditioning:
+        if not isinstance(item, (list, tuple)) or len(item) != 2 or not isinstance(item[1], dict):
+            out.append(item)
+            continue
+        embedding, extra = item
+        updated = dict(extra)
+        prior_refs = [
+            dict(rb)
+            for rb in (updated.get("minimax_refs") or ())
+            if not (isinstance(rb, dict) and rb.get(ROOT_REF2V_TAG))
+        ]
+        prior_refs.extend(dict(b) for b in blocks)
+        updated["minimax_refs"] = prior_refs
+        out.append([embedding, updated])
+
+    info = {
+        "video_start": c0,
+        "video_steps": 5,
+        "p0_keys": keys,
+        "total_ref_steps": 5 + len(keys),
+    }
     return out, info
 
 

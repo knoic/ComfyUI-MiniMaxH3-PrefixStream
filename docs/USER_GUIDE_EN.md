@@ -1,6 +1,6 @@
-# MiniMax H3 visual guide · v2.7.2
+# MiniMax H3 visual guide · v2.8.0
 
-[简体中文](USER_GUIDE_CN.md) · [Install](../README_EN.md#-installation) · [First clip](#first-clip) · [Storyboard](#storyboard) · [Trim and continue](#trim-and-continue) · [Retake](#retake-a-middle-clip) · [Export](#export) · [Core nodes and wiring](#core-nodes-and-wiring)
+[简体中文](USER_GUIDE_CN.md) · [Prompt Guide](PROMPT_GUIDE_EN.md) · [Install](../README_EN.md#-installation) · [First clip](#first-clip) · [Storyboard](#storyboard) · [Trim and continue](#trim-and-continue) · [Retake](#retake-a-middle-clip) · [Export](#export) · [Core nodes and wiring](#core-nodes-and-wiring)
 
 Use **Queue** in ComfyUI to generate a new clip. Use **Export Only** at the bottom left of the storyboard to turn saved clips into a movie.
 
@@ -14,15 +14,24 @@ Drag the [full workflow](../examples/MiniMaxH3_PrefixStream_v1.0.json) into Comf
 2. In **Continuation Config**, choose **One-Take** and start with **39** overlap frames. Write your opening prompt and queue once.
 3. When the first card appears, select it. Describe the next action and queue again. You should see two linked cards.
 
-**Which preset fits the shot?** Start with **One-Take** for a moving camera or a reference image. Try **No-Ref 60s+** for a long shot without a reference image. For a single speaker, choose **Talking Head** with a Clip Bin parent and 39 frames of overlap. No separate Refresh node is needed. All non-**Off** modes append a short scene-root video latent to the tail of `minimax_refs` as a non-timeline appearance reference (**Ref2V-Latent**, skipped when an external `ref_video` is connected) and automatically apply a pure 3D-RGB photometric root anchor after sampling to curb progressive darkening (skipped in **Off**, with an external `ref_video`, or when `spectral_clamp_strength > 0`). Euler supports adaptive drift correction in Talking Head; other samplers use history replacement only. [Ref2V-Latent & photometric root anchor (CN)](REF2V_LATENT_REFRESH_CN.md)
+**Which preset fits the shot?** Newly created Config nodes default to **One-Take** (existing saved workflows keep their stored mode):
+
+| Preset | Best for | v2.8.0 Anti-Degradation Stack |
+| :--- | :--- | :--- |
+| **One-Take (Default)** | Moving camera, long single takes, or reference-guided clips | Gated `RefreshV2` + `Ref2V-Latent` + in-loop `Uni21D` + Closed-Loop 21D + `3D-RGB (1.0, ramp=4)` |
+| **No-Ref 60s+ (`Deep Sink`)** | Pure T2V long chains without a reference image | Constant `51f` relative RoPE + `Ref2V-Latent` + Closed-Loop 21D + `3D-RGB (1.0, ramp=4)` (`Uni21D` when `tail_noise_aug=0`) |
+| **Talking Head** | Single-speaker close-ups (39 frames overlap recommended) | Quiet-window `RefreshV2` + `PhaseDrift C` + `Ref2V-MultiKey` + `Uni21D` + Closed-Loop 21D + `3D-RGB (1.0, ramp=4)` |
+| **Off (Light Guard)** | Pure parent timeline with zero extra VRAM/tokens | Zero-cost Closed-Loop 21D + `3D-RGB (1.0, ramp=4)` (no `RefreshV2` / `Ref2V` / `Uni21D`) |
+
+No separate Refresh node is needed. Closed-Loop 21D and the `3D-RGB` photometric anchor auto-skip when an external `ref_video` is connected or `spectral_clamp_strength > 0` (`Ref2V-Latent` also skips with an external `ref_video`). Euler supports adaptive drift correction in Talking Head; other samplers use history replacement only. [Talking Head & Refresh V2](REFRESH_V2_EN.md) · [Ref2V-Latent & Closed-Loop 21D](REF2V_LATENT_REFRESH_EN.md)
 
 <a id="one-take"></a>
 
-## One-Take · Smart Refresh
+## One-Take · Smart Refresh (New-Node Default)
 
-Select **One-Take** or **Smart Refresh** and choose your parent in the Clip Bin Picker. Start with 39 frames of overlap. Saved workflows set to Off stay off.
+Newly created Config nodes default to **One-Take** (or pick **Smart Refresh** manually) with your parent selected in the Clip Bin Picker and 39 frames of overlap. Saved workflows set to **Off** stay on pure parent history, while automatically receiving the zero-cost Closed-Loop 21D + `3D-RGB` photometric root guard.
 
-The Applier compares the actual handover with the current scene root. It refreshes older history only for persistent channel drift, similar framing and stable recent motion. The two latest latent steps and audio come from the parent. No extra model pass or prediction correction is used.
+The Applier compares the actual handover with the current scene root. It refreshes older history only for persistent channel drift, similar framing and stable recent motion. The two latest latent steps and audio come from the parent. No extra model pass or prediction correction is used, while `Ref2V-Latent`, in-loop `Uni21D`, and v2.8.0 Closed-Loop 21D + `3D-RGB (1.0, ramp=4)` run with dual framing-change guards that auto-bypass wide pullbacks.
 
 External video references disable both timeline refresh and tail `Ref2V-Latent` injection (12 clean root steps when `target_t <= 42`, 7 steps when `target_t > 42`). Overlap below 22 frames, insufficient root history, tail noise, spectral correction or context denoise disable the timeline refresh. Bridges, retakes and mask edits keep their own paths. Use a scene cut when the next prompt changes the setting. The decision uses past frames only. Check the console for `[One-Take] refresh=True` or `[Ref2V-Latent] Appended tail scene-root video ref`, or select **Off** to keep pure parent history.
 
@@ -37,6 +46,8 @@ External video references disable both timeline refresh and tail `Ref2V-Latent` 
 3. Select the last clip, connect both VAEs and use **Export Only** for continuous decoding. The demo uses a 158-frame opening followed by nine clips adding 119 frames each. The first 1,200 of the resulting 1,229 frames give 50 seconds at 24 fps.
 
 Euler supports adaptive drift correction. Other samplers use history replacement only. Refresh is skipped for a five-frame overlap, a missing scene root or a root trimmed at the start. Use a scene cut or One-Take for large camera moves or a change of speaker.
+
+**Avoiding start/end gibberish** — In v2.8.0, `Auto` audio mode (without external `ref_audio`) respects `audio_feather_ticks = 0` for both **Talking Head** and **One-Take** (removing the implicit 4-tick / 100 ms boundary redraw), and `RefreshV2` selects a quieter phase-0 Shot 1 window via `select_quiet_window` to minimize lip-vs-audio prefix conflict. Keep script pacing matched to clip duration (~5 s for 119 new frames); when a line finishes early, explicitly prompt a natural closed-mouth pause/silence at the end so H3 does not invent filler speech. See the [Continuation Prompt Guide](PROMPT_GUIDE_EN.md) for templates and tested examples.
 
 **Advanced controls** are available through the standalone MiniMax H3 Refresh V2 node. Leave the preset off when using this node. Connect the Applier model and target latent, select the scene root with another Picker and send the resulting model to BasicGuider. Auto follows the sigma schedule. Legacy 7 keeps the seven-step Euler reference for 158-frame windows and 39-frame overlaps.
 

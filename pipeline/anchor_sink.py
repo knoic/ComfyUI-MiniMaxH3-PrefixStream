@@ -2359,8 +2359,9 @@ def _adain_lock_generated_tokens(
             anc_std = right_5.std(dim=1, unbiased=False, keepdim=True).clamp_min(1e-4)  # [5, 1, D]
             gen_mu = gen_3d.mean(dim=1, keepdim=True)  # [gen_steps, 1, D]
             gen_std = gen_3d.std(dim=1, unbiased=False, keepdim=True).clamp_min(1e-4)  # [gen_steps, 1, D]
+            k_steps_i = int(bridge_keep_steps)
             p_idx = torch.tensor(
-                [(gen_start_step + s_i) % 5 for s_i in range(gen_steps)],
+                [((gen_start_step + s_i) - k_steps_i) % 5 for s_i in range(gen_steps)],
                 device=h.device,
                 dtype=torch.long,
             )

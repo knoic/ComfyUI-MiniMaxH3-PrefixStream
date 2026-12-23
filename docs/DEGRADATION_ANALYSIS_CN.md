@@ -1,4 +1,6 @@
-# 长视频续写劣化分析：从 VAE 连续解码到纹理漂移排查（v2.0）
+# 长视频续写劣化分析：从 VAE 连续解码到闭环 21D 锚定（v2.0 – v2.8.0）
+
+[English](DEGRADATION_ANALYSIS_EN.md)
 
 在 MiniMax H3 长视频续写中，常见的画质与音质劣化可分为两类：
 1. **解码边界劣化（v2.0 已大幅解决）**：段首画面模糊、亮度/色温跳变、背景呼吸感、音频衔接爆音。
@@ -95,6 +97,9 @@ python tools/analyze_texture_drift.py clip1.png clip3.png clip5.png --roi 20 20 
 1. 保持默认 `audio_feather_ticks = 0` 与 `Match Video Handover`，避免羽化导致边界音频被重绘。
 2. 导出时统一使用 `Clip Bin Lineage Decode` 的 BigVGAN 分块 Halo 解码，避免旧版像素/波形硬拼接导致的响度台阶与爆音。
 3. 若单段直接解码（跳过拼接）即出现人声或音乐发糊，应对照 `Masked Prefix` 与 `Native Audio Guide` 以及基础模型 vs Turbo LoRA，隔离定位采样侧原因。
+4. **口播开头/尾部出现胡话的排查与 v2.8.0 修复**：
+   - **根因**：① `RefreshV2` 替换首段视频前缀时若默认尾部正处于高音量说话阶段，易与父段音频前缀形成唇音冲突；② `Auto` 音频模式在旧版中会隐式将 `audio_feather_ticks = 0` 覆盖为 `4`（约 100 ms 边界重绘），引发开头含糊；③ 提示词台词过短时，模型会在段尾空白帧自行补词。
+   - **修复与建议**：v2.8.0 在 `Talking Head` 与 `One-Take` 的 `Auto` 音频模式（无外部 `ref_audio`）下默认尊重 `audio_feather_ticks = 0`；[`pipeline/refresh_v2.py`](../pipeline/refresh_v2.py) 新增 `select_quiet_window` 在首段默认尾部较响时自动改选更安静的 phase-0 窗口。写词时建议台词长度匹配新增时长（119 新增帧约 5 秒），若台词偏短则在句尾显式注明「自然闭嘴停顿/保持安静」。
 
 ---
 
@@ -104,4 +109,6 @@ python tools/analyze_texture_drift.py clip1.png clip3.png clip5.png --roi 20 20 
 
 1. **被动历史滤波在当前样本上出现反弹**：在 `HR_Snap7` 四段对照中，静止纹理回退与中程去噪回退在第 4 段的纹理超限比例反而高于对照（`33.6% → 37.3% / 35.5%`），说明修改已有历史难以消除生成过程中的纹理偏移。
 2. **时间轴内 `Refresh V2 + PhaseDrift C`**：保留第 1 步与近端 2 步父段历史，在后续步替换首段完整周期并做分相位漂移校正，将 Shot 5→6 双颊 8–32 px 能量从 `37.04` 降至 `15.05`。
-3. **非时间轴 `Ref2V-Latent`（已接入除 Off 外的全部模式）**：在 `Continuation Applier` 中直接复用 Clip Bin 首段潜变量（`target_t <= 42` 取 12 步，否则取 7 步），追加到 `minimax_refs` 末尾供 DiT 读取外观上下文，不改动提示词与时间轴前缀，也无需 VAE 编解码。在单场景黄蓉对照中，Shot 5→6 双颊能量降至 `13.94`；50 秒 10 段同首段对照中，8 个有效匹配段双颊能量均值较 v2.7.0 降低约 15.1%（`13.60 → 11.55`），9 处接缝峰值比从 `2.328` 降至 `1.932`。`Off (Default)`、外部 `ref_video`、遮罩重绘、桥接及头部裁切首段自动跳过。
+3. **非时间轴 `Ref2V-Latent`（v2.7.1）与纯 3D-RGB 光度根锚定（v2.7.2）**：在 `Continuation Applier` 中直接复用 Clip Bin 首段潜变量（`target_t <= 42` 取 12 步，否则取 7 步），追加到 `minimax_refs` 末尾供 DiT 读取外观上下文，不改动提示词与时间轴前缀，也无需 VAE 编解码。50 秒 10 段同首段对照中，8 个有效匹配段双颊能量均值较 v2.7.0 降低约 15.1%（`13.60 → 11.55`），9 处接缝峰值比从 `2.328` 降至 `1.932`。`v2.7.2` 叠加 [`pipeline/root_photo_anchor.py`](../pipeline/root_photo_anchor.py) 后将第 2–10 段全局亮度 `Y` 均值由 `132.39` 稳定回 `138.86`。
+4. **多关键帧 `Ref2V-MultiKey` 与采样内 `Uni21D` 频谱锚定（v2.7.3）**：口播模式引入多关键帧首段潜变量参考，并挂载 [`pipeline/uni21d_spectral_anchor.py`](../pipeline/uni21d_spectral_anchor.py) 在采样内抑制 21D 纹理子空间频谱膨胀。50 秒对照中 `full_exc` 由 `22.17%` 降至 `19.82%`，双颊 8–32 px 能量降至 `10.49`，`mean_L2` 由 `0.3158` 降至 `0.2285`。
+5. **零开销闭环 21D 锚定与全模式覆盖（v2.8.0）**：新增 [`pipeline/closed_loop_21d_anchor.py`](../pipeline/closed_loop_21d_anchor.py)（`OUTER_SAMPLE` 包装器，`+0.0s` 零额外显存/Token/NFE），在严格正交 21D 子空间（`P21 = I - U_rgb @ U_rgb.T`）执行相位对齐均值收缩 + 单边小特征值协方差上限 + 三频段空间频谱锚定，配合 `root_photo_anchor(strength=1.0, ramp_steps=4)` 与双构图变化保护（大拉远自动衰减旁路）。除 `Fixed Shot Keystone` 沿用旧参数外，新建节点默认切至 `One-Take`，包括 `Off (Default)` 在内全部模式均默认接入。50 秒 10 段五方对照中，`v2.8.0` 将 `mean_L2` 压至 `0.0407`（较 `v2.7.0` -89.6%）、`ch16` 降至 `+0.0061`、`full_exc` 降至 `17.21%`（低于首段 `20.88%`）、全局亮度 `Y=140.22`、接缝光流比均值 `1.058`（峰值 `1.286`），详情见 [REF2V_LATENT_REFRESH_CN.md](REF2V_LATENT_REFRESH_CN.md#35-v273--v280-闭环-21d-锚定与-50-秒五方对照)。

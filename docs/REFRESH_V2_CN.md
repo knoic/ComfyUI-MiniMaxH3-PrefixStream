@@ -1,5 +1,7 @@
 # 口播模式 · 自动调度与 Refresh 实测
 
+[English](REFRESH_V2_EN.md)
+
 ## 推荐用法
 
 在「MiniMax H3 续写配置」里点 **口播模式**，用 Clip Bin Picker 选真实父段，照常连接续写应用器与采样器。应用器沿当前分支回溯到最近一次切镜后的首段。首段尾部裁切时只使用切点前可对齐的历史。若首段头部已裁切（`minimax_video_start_step != 0`），跳过刷新。无需另接 Refresh 节点，也不用填写加速 LoRA 名称。已有 Fixed Shot Keystone 工作流仍执行旧逻辑，手动点口播预设才会切换。
@@ -135,3 +137,9 @@
 
 - **单段 Shot 5→6**：未叠加 `PhaseDrift` 时，双颊 8–32 px 能量为 `13.94`（Base `37.04` / V2 `15.51` / V3-C `15.05` / 前端 `Ref2V` `15.39`），21D 尾段超限 `24.16%`（仍高于 V3-C），眼周高频 `4.49`，眼周旋转 `0.73°`，接缝比 `1.41`，耗时 `125s`；`move` 样本未见明显景别回拉（`112s`）。
 - **50 秒 10 段同首段对照**（`HR_TalkingHead_50s_ref2v` vs `v2.7.0`）：Shots 2–7、9–10 双颊 8–32 px 能量均低于 `v2.7.0`（均值 `13.60 → 11.55`，约 -15.1%），Shots 2–9 眼周高频高于 `v2.7.0`（Shot 10 较低：`5.19 → 4.50`），9 处接缝峰值比由 `2.328` 降至 `1.932`（均值 `1.436 → 1.371`），`prefix_max_err = 0.0`。上述数据来自单场景黄蓉样本，详情与边界见 [REF2V_LATENT_REFRESH_CN.md](REF2V_LATENT_REFRESH_CN.md)。
+
+## v2.8.0 音频静默窗选择与闭环 21D 协同
+
+1. **静默首段窗口择优（`select_quiet_window`）**：[`pipeline/refresh_v2.py`](../pipeline/refresh_v2.py) 新增 `select_quiet_window(root_video, root_audio, span=10, energy_ratio_threshold=1.35, min_delta=0.02)`。当用户未手动指定 `root_start` 且关闭 `match_window` 时，比较首段末尾默认窗口与各 phase-0 候选窗口的音频 RMS；若默认尾部人声能量明显高于更安静窗口（`last_rms > 1.35 * best_rms` 且差值 `>= 0.02`），则改选最安静窗口作为视频前缀来源，降低唇形与父段音频前缀的冲突。
+2. **`Auto` 音频模式尊重 `audio_feather_ticks = 0`**：`Talking Head` 与 `One-Take` 在无外部 `ref_audio` 时不再被隐式覆盖为 4 tick（100 ms）边界重绘，减少段首含糊与杂音；`Off` 与其余模式保留既有兼容行为。
+3. **完整口播管线**：v2.8.0 口播预设串联 `RefreshV2`（静默窗）+ `PhaseDrift C` + `Ref2V-MultiKey` + 采样内 `Uni21D`（[`pipeline/uni21d_spectral_anchor.py`](../pipeline/uni21d_spectral_anchor.py)）+ 零开销闭环 21D（[`pipeline/closed_loop_21d_anchor.py`](../pipeline/closed_loop_21d_anchor.py)）+ `root_photo_anchor(1.0, ramp=4)`，实现 `+0.0s` 额外耗时的 50 秒稳定收敛（`mean_L2=0.0407`、`full_exc=17.21%`、`seam_warp=1.058`）。完整五方对照见 [REF2V_LATENT_REFRESH_CN.md](REF2V_LATENT_REFRESH_CN.md#35-v273--v280-闭环-21d-锚定与-50-秒五方对照)。

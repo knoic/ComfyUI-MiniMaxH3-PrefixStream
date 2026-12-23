@@ -448,6 +448,38 @@ class NativeMaskedAVTests(unittest.TestCase):
         self.assertTrue(torch.all(am_exp[..., :65] == 0))
         self.assertTrue(torch.all(am_exp[..., 65:] == 1))
 
+    def test_talking_head_and_one_take_auto_audio_respects_zero_feather(self):
+        from pipeline.anchor_sink import ONE_TAKE_MODE, TALKING_HEAD_MODE
+
+        source_v = torch.randn(1, 24, 37, 2, 2)
+        source_a = torch.randn(1, 32, 2, 207)
+        target_v = torch.zeros_like(source_v)
+        target_a = torch.randn_like(source_a)
+        source = nodes.pack_av_latent(source_v, source_a)
+        target = nodes.pack_av_latent(target_v, target_a)
+        applier = nodes.MiniMaxPrefixCacheApplierNode()
+        cond_with_ref_audio = [[torch.zeros(1), {
+            "minimax_refs": [{"kind": "audio", "ref_audio_t": 207, "audio_latent": torch.randn(1, 32, 2, 207)}]
+        }]]
+
+        for mode in (TALKING_HEAD_MODE, ONE_TAKE_MODE):
+            cfg = KVCacheConfig(anchor_sink_mode=mode, audio_feather_ticks=0)
+            with mock.patch.object(nodes, "_require_native_masked_av_support"), mock.patch.object(
+                nodes, "_talking_head_root", return_value=None
+            ):
+                _, _, _, masked_plain = applier.apply_cache(object(), [[torch.zeros(1), {}]], cfg, source, target)
+            _, am_plain = nodes._unpack_latent({"samples": masked_plain["noise_mask"]})
+            self.assertTrue(torch.all(am_plain[..., :65] == 0), f"{mode} should keep 0-tick feather")
+            self.assertTrue(torch.all(am_plain[..., 65:] == 1))
+
+            with mock.patch.object(nodes, "_require_native_masked_av_support"), mock.patch.object(
+                nodes, "_talking_head_root", return_value=None
+            ):
+                _, out_cond, _, masked_ref = applier.apply_cache(object(), cond_with_ref_audio, cfg, source, target)
+            _, am_ref = nodes._unpack_latent({"samples": masked_ref["noise_mask"]})
+            self.assertTrue(torch.all(am_ref == 1))
+            self.assertEqual(len(out_cond[0][1]["minimax_keyframes"]), 1)
+
     def test_safe_native_pads_odd_spatial_keyframes_for_h3_patchify(self):
         # 752x1344 pixel video -> latent H=47 (odd), W=84; H3 patchify_video needs even H/W (48x84)
         video = torch.randn(1, 24, 37, 47, 84)

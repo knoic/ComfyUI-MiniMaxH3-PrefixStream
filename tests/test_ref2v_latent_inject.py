@@ -8,6 +8,7 @@ from pipeline.anchor_sink import ANCHOR_SINK_MODES
 from pipeline.long_video_director import KVCacheConfig
 from pipeline.ref2v_latent_inject import (
     ROOT_REF2V_TAG,
+    append_root_multikey_ref,
     append_root_video_ref,
     has_external_video_reference,
     is_root_ref2v_enabled,
@@ -58,7 +59,10 @@ class TestRef2VLatentInject(unittest.TestCase):
         target_v = torch.randn(1, 24, 42, 4, 4)
 
         out_cond, info = append_root_video_ref(cond, root_v, target_video=target_v)
-        self.assertEqual(info, {"start_step": 30, "end_step": 42, "ref_steps": 12})
+        self.assertIsNotNone(info)
+        self.assertEqual(info["ref_steps"], 12)
+        self.assertEqual(info["start_step"] % 5, 0)
+        self.assertEqual(info["end_step"], info["start_step"] + 12)
         # Caller list untouched
         self.assertEqual(len(orig_refs), 2)
         refs = out_cond[0][1]["minimax_refs"]
@@ -67,12 +71,16 @@ class TestRef2VLatentInject(unittest.TestCase):
         self.assertEqual(refs[1]["kind"], "audio")
         self.assertEqual(refs[2]["kind"], "video")
         self.assertTrue(refs[2][ROOT_REF2V_TAG])
-        self.assertTrue(torch.equal(refs[2]["latent"], root_v[:, :, 30:42]))
+        s0, e0 = info["start_step"], info["end_step"]
+        self.assertTrue(torch.equal(refs[2]["latent"], root_v[:, :, s0:e0]))
         self.assertFalse(has_external_video_reference(out_cond))
 
         # Re-appending replaces the internal tagged entry without duplicating
         out_cond2, info2 = append_root_video_ref(out_cond, root_v, target_video=torch.randn(1, 24, 47, 4, 4))
-        self.assertEqual(info2, {"start_step": 35, "end_step": 42, "ref_steps": 7})
+        self.assertIsNotNone(info2)
+        self.assertEqual(info2["ref_steps"], 7)
+        self.assertEqual(info2["start_step"] % 5, 0)
+        self.assertEqual(info2["end_step"], info2["start_step"] + 7)
         self.assertEqual(len(out_cond2[0][1]["minimax_refs"]), 3)
         self.assertEqual(out_cond2[0][1]["minimax_refs"][2]["latent_t"], 7)
 
@@ -92,6 +100,47 @@ class TestRef2VLatentInject(unittest.TestCase):
         bad_root = root_v.clone()
         bad_root[0, 0, 35, 0, 0] = float("nan")
         self.assertIsNone(append_root_video_ref(cond_ok, bad_root, target_video=root_v)[1])
+
+    def test_select_root_ref_window_sharpest_interior(self):
+        # Smooth root everywhere except sharp high-frequency pattern in [10:22]
+        root_v = torch.zeros(1, 24, 47, 12, 12)
+        yy, xx = torch.meshgrid(torch.arange(12), torch.arange(12), indexing="ij")
+        checker = ((yy + xx) % 2).float() * 2.0 - 1.0
+        root_v[:, :14, 10:22] = checker[None, None, None]
+        self.assertEqual(select_root_ref_window(47, 42, root_video=root_v), (10, 12))
+        self.assertEqual(select_root_ref_window(47, 47, root_video=root_v), (10, 7))
+
+    def test_append_root_multikey_ref_structure_immutability_and_skip(self):
+        img_ref = {"kind": "image", "latent": torch.randn(1, 24, 1, 10, 10), "latent_h": 10, "latent_w": 10}
+        orig_refs = [img_ref]
+        cond = [[torch.zeros(1), {"minimax_refs": orig_refs}]]
+        root_v = torch.zeros(1, 24, 47, 10, 10)
+        yy, xx = torch.meshgrid(torch.arange(10), torch.arange(10), indexing="ij")
+        checker = ((yy + xx) % 2).float() * 2.0 - 1.0
+        root_v[:, :14, 5:10] = checker[None, None, None]
+
+        out_cond, info = append_root_multikey_ref(cond, root_v, target_video=root_v)
+        self.assertEqual(info["video_start"], 5)
+        self.assertEqual(info["video_steps"], 5)
+        self.assertEqual(info["p0_keys"], [15, 25, 35])
+        self.assertEqual(info["total_ref_steps"], 8)
+        self.assertEqual(len(orig_refs), 1)
+        refs = out_cond[0][1]["minimax_refs"]
+        self.assertEqual(len(refs), 5)
+        self.assertEqual([r["kind"] for r in refs], ["image", "video", "image", "image", "image"])
+        self.assertEqual(refs[1]["latent_t"], 5)
+        self.assertTrue(all(r.get(ROOT_REF2V_TAG) for r in refs[1:]))
+        self.assertFalse(has_external_video_reference(out_cond))
+
+        # Idempotent re-append does not duplicate tagged entries
+        out_cond2, _ = append_root_multikey_ref(out_cond, root_v, target_video=root_v)
+        self.assertEqual(len(out_cond2[0][1]["minimax_refs"]), 5)
+
+        # External video ref skips cleanly
+        ext_cond = [[torch.zeros(1), {"minimax_refs": [{"kind": "video", "latent": torch.randn(1, 24, 5, 10, 10)}]}]]
+        out_ext, info_ext = append_root_multikey_ref(ext_cond, root_v, target_video=root_v)
+        self.assertIsNone(info_ext)
+        self.assertIs(out_ext, ext_cond)
 
     def test_applier_all_modes_and_external_ref_skip(self):
         source_v = torch.randn(1, 24, 47, 4, 4)
@@ -122,6 +171,11 @@ class TestRef2VLatentInject(unittest.TestCase):
                 if mode == "Off (Default)":
                     self.assertIs(out_refs, base_refs)
                     self.assertEqual(len(out_refs), 1)
+                elif mode == "Talking Head (口播模式)":
+                    self.assertEqual(len(out_refs), 5, msg=f"mode={mode}")
+                    self.assertEqual([r["kind"] for r in out_refs], ["image", "video", "image", "image", "image"])
+                    self.assertEqual(out_refs[1]["latent_t"], 5)
+                    self.assertTrue(all(r.get(ROOT_REF2V_TAG) for r in out_refs[1:]))
                 else:
                     self.assertEqual(len(out_refs), 2, msg=f"mode={mode}")
                     self.assertEqual(out_refs[0]["kind"], "image")

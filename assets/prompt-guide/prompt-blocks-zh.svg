@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="532" viewBox="0 0 1080 532" lang="zh-CN" role="img" aria-labelledby="title">
+<title id="title">提示词结构</title>
+<rect width="1080" height="532" rx="16" fill="#0e1727"/>
+<g font-family="Arial, Microsoft YaHei, PingFang SC, sans-serif" fill="#f3f7ff">
+<text x="32" y="45" fill="#f3f7ff" text-anchor="start" font-size="27" font-weight="700">五段式提示词：每段改哪里？</text>
+<text x="32" y="76" fill="#b9c9df" text-anchor="start" font-size="18" font-weight="400">同场景连续镜头，保留稳定描述，按当前动作更新内容。</text>
+<rect x="32" y="101" width="1016" height="62" rx="9" fill="#1b2d46" stroke="#80baff"/>
+<text x="49" y="138" fill="#80baff" text-anchor="start" font-size="20" font-weight="700">subject_definitions</text>
+<text x="410" y="138" fill="#f3f7ff" text-anchor="start" font-size="18" font-weight="400">人物外观、服装、参考图</text>
+<rect x="852" y="113" width="178" height="38" rx="9" fill="#0e1727" stroke="#80baff"/>
+<text x="941" y="138" fill="#80baff" text-anchor="middle" font-size="17" font-weight="700">复用</text>
+<rect x="32" y="176" width="1016" height="62" rx="9" fill="#1b2d46" stroke="#80baff"/>
+<text x="49" y="213" fill="#80baff" text-anchor="start" font-size="20" font-weight="700">summary</text>
+<text x="410" y="213" fill="#f3f7ff" text-anchor="start" font-size="18" font-weight="400">场景与镜头类型</text>
+<rect x="852" y="188" width="178" height="38" rx="9" fill="#0e1727" stroke="#80baff"/>
+<text x="941" y="213" fill="#80baff" text-anchor="middle" font-size="17" font-weight="700">承接 / 按需更新</text>
+<rect x="32" y="251" width="1016" height="62" rx="9" fill="#123d35" stroke="#70e2b0"/>
+<text x="49" y="288" fill="#70e2b0" text-anchor="start" font-size="20" font-weight="700">detailed_description</text>
+<text x="410" y="288" fill="#f3f7ff" text-anchor="start" font-size="18" font-weight="400">入场姿态 → 新动作 / 台词 → 出口状态</text>
+<rect x="852" y="263" width="178" height="38" rx="9" fill="#0e1727" stroke="#70e2b0"/>
+<text x="941" y="288" fill="#70e2b0" text-anchor="middle" font-size="17" font-weight="700">逐段改写</text>
+<rect x="32" y="326" width="1016" height="62" rx="9" fill="#1b2d46" stroke="#80baff"/>
+<text x="49" y="363" fill="#80baff" text-anchor="start" font-size="20" font-weight="700">overall_soundscape</text>
+<text x="410" y="363" fill="#f3f7ff" text-anchor="start" font-size="18" font-weight="400">人声音色、语速、环境声</text>
+<rect x="852" y="338" width="178" height="38" rx="9" fill="#0e1727" stroke="#80baff"/>
+<text x="941" y="363" fill="#80baff" text-anchor="middle" font-size="17" font-weight="700">复用 / 按需更新</text>
+<rect x="32" y="401" width="1016" height="62" rx="9" fill="#1b2d46" stroke="#80baff"/>
+<text x="49" y="438" fill="#80baff" text-anchor="start" font-size="20" font-weight="700">non_diegetic_music</text>
+<text x="410" y="438" fill="#f3f7ff" text-anchor="start" font-size="18" font-weight="400">配乐风格或 None</text>
+<rect x="852" y="413" width="178" height="38" rx="9" fill="#0e1727" stroke="#80baff"/>
+<text x="941" y="438" fill="#80baff" text-anchor="middle" font-size="17" font-weight="700">复用</text>
+<text x="32" y="505" fill="#b9c9df" text-anchor="start" font-size="18" font-weight="400">口播切到无对白时，同步更新 summary、动作与声景。</text>
+</g>
+</svg>

@@ -82,6 +82,7 @@ try:
     )
     from .pipeline.ref2v_latent_inject import (
         ROOT_REF2V_TAG,
+        append_root_multikey_ref,
         append_root_video_ref,
         has_external_video_reference,
         is_root_ref2v_enabled,
@@ -91,6 +92,14 @@ try:
         DEFAULT_ROOT_PHOTO_STRENGTH,
         attach_root_photo_anchor_wrapper,
     )
+    from .pipeline.uni21d_spectral_anchor import (
+        DEFAULT_UNI21D_GAIN,
+        attach_uni21d_spectral_anchor_wrapper,
+    )
+    from .pipeline.closed_loop_21d_anchor import (
+        attach_closed_loop_21d_anchor_wrapper,
+    )
+    from .pipeline.refresh_v2 import select_quiet_window
     from .pipeline.latent_stitcher import (
         stitch_latent_chain,
         load_bridge_context,
@@ -186,6 +195,7 @@ except (ImportError, ValueError):
     )
     from pipeline.ref2v_latent_inject import (
         ROOT_REF2V_TAG,
+        append_root_multikey_ref,
         append_root_video_ref,
         has_external_video_reference,
         is_root_ref2v_enabled,
@@ -195,6 +205,14 @@ except (ImportError, ValueError):
         DEFAULT_ROOT_PHOTO_STRENGTH,
         attach_root_photo_anchor_wrapper,
     )
+    from pipeline.uni21d_spectral_anchor import (
+        DEFAULT_UNI21D_GAIN,
+        attach_uni21d_spectral_anchor_wrapper,
+    )
+    from pipeline.closed_loop_21d_anchor import (
+        attach_closed_loop_21d_anchor_wrapper,
+    )
+    from pipeline.refresh_v2 import select_quiet_window
     from pipeline.latent_stitcher import (
         stitch_latent_chain,
         load_bridge_context,
@@ -298,8 +316,8 @@ class MiniMaxPrefixCacheConfigNode:
                     "tooltip": "Auto（推荐）：检测到外部参考音频(ref_audio)时自动使用 Native Audio Guide，避免冻结前缀与参考音轨冲突；无参考音频时使用 Masked Prefix 并自动施加 4 tick 羽化消除硬接缝。也可手动固定为 Masked Prefix 或 Native Audio Guide。"
                 }),
                 "anchor_sink_mode": (list(ANCHOR_SINK_MODES), {
-                    "default": ANCHOR_SINK_MODES[0],
-                    "tooltip": "除 Off 外各模式会在 minimax_refs 末尾追加一小段场景首段视频潜变量作为非时间轴外观参考（有外部 ref_video 时自动跳过）。Off 保留完整父段历史；一镜到底按漂移与运动自动刷新；单人讲话选口播模式；无参考图长接力可用 Deep Sink。建议重叠 39 帧。"
+                    "default": ONE_TAKE_MODE,
+                    "tooltip": "默认启用 One-Take (智能刷新) 全套 v2.8.0 防劣化栈；单人口播可选口播模式；无参考图长接力可用 Deep Sink；Off 不加额外 token/显存，仍启用零成本闭环 21D + 光度锁。建议重叠 39 帧。"
                 }),
                 "tail_noise_aug": ("FLOAT", {
                     "default": 0.0, "min": 0.0, "max": 0.25, "step": 0.01,
@@ -339,7 +357,7 @@ class MiniMaxPrefixCacheConfigNode:
         audio_feather_ticks: int = 0,
         video_context_denoise: float = 0.0,
         audio_continuation_mode: str = "Auto (Recommended)",
-        anchor_sink_mode: str = "Off (Default)",
+        anchor_sink_mode: str = ONE_TAKE_MODE,
         tail_noise_aug: float = 0.0,
         spectral_clamp_strength: float = 0.0,
         dit_feature_guard: float = 0.55,
@@ -439,6 +457,27 @@ def _talking_head_root(context, video):
             limit = pixel_frames_to_latent_steps(frames)
             if latent_steps_to_pixel_frames(limit) > frames:
                 limit -= 1
+    return None
+
+
+def _talking_head_root_audio(context, audio):
+    """Follow only the selected branch and return the scene root audio latent if available."""
+    src = context.get("minimax_clip_source") or {}
+    project, key = src.get("project"), src.get("clip_id")
+    if not project or not key:
+        return None
+    clips = {item["clip_id"]: item for item in load_project_index(project)["clips"]}
+    seen = set()
+    while key in clips and key not in seen:
+        seen.add(key)
+        item = clips[key]
+        if not item.get("parent_clip_id") or item.get("link_type") == "scene_cut":
+            if item.get("minimax_video_start_step") or item.get("minimax_prefix_frames"):
+                return None
+            return audio if key == src["clip_id"] else load_clip_asset(project, key)[1]
+        if item.get("link_type") not in (None, "", "continue"):
+            return None
+        key = item["parent_clip_id"]
     return None
 
 
@@ -917,6 +956,19 @@ class MiniMaxPrefixCacheApplierNode:
                 )
             if root_spectral:
                 masked[ROOT_SPECTRAL_BASELINE_KEY] = root_spectral
+            sink_mode_bridge = str(getattr(cfg, "anchor_sink_mode", "Off (Default)") or "Off (Default)")
+            if is_root_ref2v_enabled(sink_mode_bridge) and not _has_video_reference(out_cond):
+                scene_root_bridge = _talking_head_root(ctx_target, v_ctx)
+                if scene_root_bridge is not None:
+                    out_cond, ref2v_info = append_root_video_ref(out_cond, scene_root_bridge, target_video=out_v)
+                    if ref2v_info is not None:
+                        logger.info(
+                            "[Bridge Ref2V-Latent] Appended tail scene-root video ref [%d:%d] (%d steps) for mode=%s",
+                            ref2v_info["start_step"],
+                            ref2v_info["end_step"],
+                            ref2v_info["ref_steps"],
+                            sink_mode_bridge,
+                        )
             if tail_aug > 0.0 or spectral_clamp > 0.0 or feature_guard > 0.0 or ref_balance > 1.0 + 1e-4:
                 model = attach_bridge_anchor_wrapper(
                     model,
@@ -949,6 +1001,8 @@ class MiniMaxPrefixCacheApplierNode:
         if cfg.is_native_masked_av_mode():
             if ctx_target is None:
                 model = attach_audio_rope_phase_wrapper(model, 0.0)
+                model = attach_uni21d_spectral_anchor_wrapper(model, None, 0, 0.0)
+                model = attach_closed_loop_21d_anchor_wrapper(model, None, 0, enabled=False)
                 model = attach_root_photo_anchor_wrapper(model, None, 0, 0.0)
                 sess.last_rolling_steps = 0
                 sess.last_rolling_frames = 0
@@ -972,11 +1026,15 @@ class MiniMaxPrefixCacheApplierNode:
             )
             _require_native_masked_av_support()
             sess.is_current_clip_trimmed = False
+            sink_mode = getattr(cfg, "anchor_sink_mode", "Off")
             raw_audio_mode = str(cfg.audio_continuation_mode or "Auto (Recommended)").strip()
             is_auto_audio = raw_audio_mode.lower().startswith("auto")
             if is_auto_audio:
                 if _has_audio_reference(conditioning):
                     effective_audio_mode = "Native Audio Guide"
+                    effective_audio_feather = int(cfg.audio_feather_ticks)
+                elif sink_mode in (TALKING_HEAD_MODE, ONE_TAKE_MODE):
+                    effective_audio_mode = "Masked Prefix"
                     effective_audio_feather = int(cfg.audio_feather_ticks)
                 else:
                     effective_audio_mode = "Masked Prefix"
@@ -1075,11 +1133,27 @@ class MiniMaxPrefixCacheApplierNode:
                     audio_rope_shift,
                 )
 
-            sink_mode = getattr(cfg, "anchor_sink_mode", "Off")
             tail_aug = max(0.0, min(0.25, float(getattr(cfg, "tail_noise_aug", 0.0) or 0.0)))
             spectral_clamp = max(0.0, min(1.0, float(getattr(cfg, "spectral_clamp_strength", 0.0) or 0.0)))
             feature_guard = max(0.0, min(1.0, float(getattr(cfg, "dit_feature_guard", 0.0) or 0.0)))
             ref_balance = max(1.0, min(2.5, float(getattr(cfg, "ref_lighting_balance", 1.0) or 1.0)))
+
+            scene_root = None
+            try:
+                scene_root = _talking_head_root(ctx_target, v_ctx)
+            except (KeyError, IndexError, TypeError, ValueError, OSError, RuntimeError) as exc:
+                logger.warning("[Refresh] Could not load scene root: %s", exc)
+                scene_root = None
+
+            use_clean_root_stack = (
+                is_root_ref2v_enabled(sink_mode)
+                and scene_root is not None
+                and not _has_video_reference(out_cond)
+                and spectral_clamp <= 0.0
+                and not is_fixed_shot_keystone_mode(sink_mode)
+            )
+            eff_feature_guard = 0.0 if use_clean_root_stack else feature_guard
+
             if is_fixed_shot_keystone_mode(sink_mode) and sink_bank:
                 original_slot0 = out_v[:, :, 0:1].clone()
                 keystone_lat = match_keystone_spatial(sink_bank[0]["latent"], out_v)
@@ -1150,7 +1224,7 @@ class MiniMaxPrefixCacheApplierNode:
                         )
                         if active_anchors:
                             out_cond = inject_sink_anchor_keyframes(out_cond, active_anchors)
-                if effective_origin > 0 or tail_aug > 0.0 or spectral_clamp > 0.0 or feature_guard > 0.0 or ref_balance > 1.0 + 1e-4:
+                if effective_origin > 0 or tail_aug > 0.0 or spectral_clamp > 0.0 or eff_feature_guard > 0.0 or ref_balance > 1.0 + 1e-4:
                     model = attach_anchor_sink_wrapper(
                         model,
                         clean_video_prefix=out_v,
@@ -1159,7 +1233,7 @@ class MiniMaxPrefixCacheApplierNode:
                         tail_noise_aug=tail_aug,
                         root_spectral_baseline=root_spectral,
                         spectral_clamp_strength=spectral_clamp,
-                        dit_feature_guard=feature_guard,
+                        dit_feature_guard=eff_feature_guard,
                         ref_lighting_balance=ref_balance,
                     )
                     logger.info(
@@ -1172,17 +1246,16 @@ class MiniMaxPrefixCacheApplierNode:
                         effective_origin,
                         tail_aug,
                         spectral_clamp,
-                        feature_guard,
+                        eff_feature_guard,
                         ref_balance,
                     )
 
-            scene_root = None
-            if is_root_ref2v_enabled(sink_mode):
-                try:
-                    scene_root = _talking_head_root(ctx_target, v_ctx)
-                except (KeyError, IndexError, TypeError, ValueError, OSError, RuntimeError) as exc:
-                    logger.warning("[Refresh] Could not load scene root: %s", exc)
-                    scene_root = None
+            will_use_uni21d = (
+                is_root_ref2v_enabled(sink_mode)
+                and scene_root is not None
+                and not _has_video_reference(out_cond)
+                and not (tail_aug or spectral_clamp or cfg.video_context_denoise)
+            )
 
             if sink_mode in (TALKING_HEAD_MODE, ONE_TAKE_MODE):
                 one_take = sink_mode == ONE_TAKE_MODE
@@ -1194,33 +1267,98 @@ class MiniMaxPrefixCacheApplierNode:
                     if scene_root is None:
                         logger.warning("[Refresh] No usable Clip Bin scene root; keeping native history")
                     elif not one_take or should_refresh(scene_root, out_v[:, :, :int(plan["context_steps"])]):
-                        model, = RefreshV2().patch(model, masked_latent, {"samples": scene_root},
-                                                   2, 0, False, "0", phase_drift="Off" if one_take else "C")
-
-            if is_root_ref2v_enabled(sink_mode) and scene_root is not None:
-                if _has_video_reference(out_cond):
-                    logger.info("[Ref2V-Latent] External ref_video detected; skipping implicit scene-root video ref.")
-                    model = attach_root_photo_anchor_wrapper(model, None, 0, 0.0)
-                else:
-                    out_cond, ref2v_info = append_root_video_ref(out_cond, scene_root, target_video=out_v)
-                    if ref2v_info is not None:
-                        logger.info(
-                            "[Ref2V-Latent] Appended tail scene-root video ref [%d:%d] (%d steps) for mode=%s",
-                            ref2v_info["start_step"],
-                            ref2v_info["end_step"],
-                            ref2v_info["ref_steps"],
-                            sink_mode,
+                        quiet_start = None
+                        if sink_mode == TALKING_HEAD_MODE:
+                            try:
+                                root_audio = _talking_head_root_audio(ctx_target, a_ctx_from_latent)
+                                span_q = min(int(plan["context_steps"]), int(scene_root.shape[2])) - 2
+                                quiet_start = select_quiet_window(scene_root, root_audio, span=span_q)
+                                if quiet_start is not None:
+                                    logger.info("[Refresh] Selected quieter phase-0 root window start=%d (span=%d)", quiet_start, span_q)
+                            except (KeyError, IndexError, TypeError, ValueError, OSError, RuntimeError) as exc:
+                                logger.debug("[Refresh] Quiet window selection skipped: %s", exc)
+                                quiet_start = None
+                        model, = RefreshV2().patch(
+                            model,
+                            masked_latent,
+                            {"samples": scene_root},
+                            2,
+                            0,
+                            False,
+                            "0",
+                            root_start=quiet_start if quiet_start is not None else -1,
+                            phase_drift="Off" if (one_take or will_use_uni21d) else "C",
                         )
-                    if spectral_clamp <= 0.0:
-                        model = attach_root_photo_anchor_wrapper(
+
+            has_ext_ref_video = _has_video_reference(out_cond)
+            if is_root_ref2v_enabled(sink_mode) and scene_root is not None:
+                if has_ext_ref_video:
+                    logger.info("[Ref2V-Latent] External ref_video detected; skipping implicit scene-root video ref.")
+                    model = attach_uni21d_spectral_anchor_wrapper(model, None, 0, 0.0)
+                else:
+                    if sink_mode == TALKING_HEAD_MODE:
+                        out_cond, mk_info = append_root_multikey_ref(out_cond, scene_root, target_video=out_v)
+                        if mk_info is not None:
+                            logger.info(
+                                "[Ref2V-MultiKey] Appended cycle [%d:%d] + p0 keys=%s (%d ref steps) for mode=%s",
+                                mk_info.get("video_start", mk_info.get("start_step", 0)),
+                                mk_info.get("video_start", mk_info.get("start_step", 0))
+                                + mk_info.get("video_steps", mk_info.get("ref_steps", 0)),
+                                mk_info.get("p0_keys", []),
+                                mk_info.get("total_ref_steps", mk_info.get("ref_steps", 0)),
+                                sink_mode,
+                            )
+                    else:
+                        out_cond, ref2v_info = append_root_video_ref(out_cond, scene_root, target_video=out_v)
+                        if ref2v_info is not None:
+                            logger.info(
+                                "[Ref2V-Latent] Appended tail scene-root video ref [%d:%d] (%d steps) for mode=%s",
+                                ref2v_info["start_step"],
+                                ref2v_info["end_step"],
+                                ref2v_info["ref_steps"],
+                                sink_mode,
+                            )
+                    if will_use_uni21d:
+                        model = attach_uni21d_spectral_anchor_wrapper(
                             model,
                             scene_root,
                             prefix_steps=int(plan["context_steps"]),
-                            strength=DEFAULT_ROOT_PHOTO_STRENGTH,
+                            gain=DEFAULT_UNI21D_GAIN,
                         )
                     else:
-                        model = attach_root_photo_anchor_wrapper(model, None, 0, 0.0)
+                        model = attach_uni21d_spectral_anchor_wrapper(model, None, 0, 0.0)
             else:
+                model = attach_uni21d_spectral_anchor_wrapper(model, None, 0, 0.0)
+
+            # Zero-cost OUTER_SAMPLE anchors run across all modes (including Off) whenever a clean scene root exists.
+            if scene_root is not None and not has_ext_ref_video and spectral_clamp <= 0.0:
+                if not is_fixed_shot_keystone_mode(sink_mode):
+                    model = attach_closed_loop_21d_anchor_wrapper(
+                        model,
+                        scene_root,
+                        prefix_steps=int(plan["context_steps"]),
+                        enabled=True,
+                    )
+                    model = attach_root_photo_anchor_wrapper(
+                        model,
+                        scene_root,
+                        prefix_steps=int(plan["context_steps"]),
+                        strength=1.0,
+                        ramp_steps=4,
+                    )
+                elif is_root_ref2v_enabled(sink_mode):
+                    model = attach_closed_loop_21d_anchor_wrapper(model, None, 0, enabled=False)
+                    model = attach_root_photo_anchor_wrapper(
+                        model,
+                        scene_root,
+                        prefix_steps=int(plan["context_steps"]),
+                        strength=DEFAULT_ROOT_PHOTO_STRENGTH,
+                    )
+                else:
+                    model = attach_closed_loop_21d_anchor_wrapper(model, None, 0, enabled=False)
+                    model = attach_root_photo_anchor_wrapper(model, None, 0, 0.0)
+            else:
+                model = attach_closed_loop_21d_anchor_wrapper(model, None, 0, enabled=False)
                 model = attach_root_photo_anchor_wrapper(model, None, 0, 0.0)
             sess.last_rolling_steps = int(plan["context_steps"])
             sess.last_rolling_frames = int(plan["actual_context_frames"])

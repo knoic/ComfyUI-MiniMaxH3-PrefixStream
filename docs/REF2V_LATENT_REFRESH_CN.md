@@ -1,6 +1,8 @@
-# Ref2V-Latent · 非时间轴首段视频潜变量参考
+# Ref2V-Latent · 非时间轴首段参考与闭环 21D 锚定
 
-2026-12-22 · 实现：[pipeline/ref2v_latent_inject.py](../pipeline/ref2v_latent_inject.py) · 挂载：[nodes.py](../nodes.py)
+[English](REF2V_LATENT_REFRESH_EN.md)
+
+2026-12-23 · 实现：[pipeline/ref2v_latent_inject.py](../pipeline/ref2v_latent_inject.py) · [pipeline/uni21d_spectral_anchor.py](../pipeline/uni21d_spectral_anchor.py) · [pipeline/root_photo_anchor.py](../pipeline/root_photo_anchor.py) · [pipeline/closed_loop_21d_anchor.py](../pipeline/closed_loop_21d_anchor.py) · 挂载：[nodes.py](../nodes.py)
 
 ## 一、作用与边界
 
@@ -54,18 +56,18 @@
 - **区分内外部视频参考**：`has_external_video_reference`（`nodes.py` 中 `_has_video_reference` 直接调用）忽略带 `_minimax_root_ref2v` 标记的条目，确保内部首段参考不会触发外部 `ref_video` 的跳过逻辑。
 - **与模型布局的配合**：`comfy/model_base.py` 的 `PackedLayout` 会把 `kind="video"` 参考排布为独立于目标时间轴的 `ref_img` 段（`t = max(t_v, 0.999)`），因此不会强行约束当前段的动作时间线，也会一并进入 `anchor_sink.py` 的 `ref_lighting_balance` 参考段权重调整。
 
-### 4. 全模式开关与跳过条件
+### 4. 全模式开关与跳过条件（v2.8.0）
 
-| `anchor_sink_mode` | 时间轴策略 | `Ref2V-Latent` |
-| :--- | :--- | :---: |
-| `Off (Default)` | 保留完整父段历史 | 关闭（原样透传 `minimax_refs`） |
-| `One-Take (智能刷新)` | 漂移/构图/运动门控按需刷新 | 开启 |
-| `Talking Head (口播模式)` | `RefreshV2` + `PhaseDrift C` | 开启 |
-| `Deep Sink (60s+ 相对锚定)` | 恒定 51f 相对 RoPE 锚点 | 开启 |
-| `Origin 1f (Global RoPE)` | 全局 RoPE 首帧锚点 | 开启 |
-| `Fixed Shot Keystone (固定机位防劣化)` | 槽位 0 锁定首帧 | 开启 |
+| `anchor_sink_mode` | 时间轴策略 | `Ref2V` | 采样内 `Uni21D` | `ClosedLoop21D` | `RootPhoto`（3D-RGB） |
+| :--- | :--- | :---: | :---: | :---: | :---: |
+| `One-Take (智能刷新)` *（新节点默认）* | 门控 `RefreshV2` | `Ref2V-Latent` | 开启 | 开启 | `1.0, ramp=4` |
+| `Talking Head (口播模式)` | 静默窗 `RefreshV2` + `PhaseDrift C` | `Ref2V-MultiKey` | 开启 | 开启 | `1.0, ramp=4` |
+| `Deep Sink (60s+ 相对锚定)` | 恒定 51f 相对 RoPE 锚点 | `Ref2V-Latent` | 仅 `tail_noise=0` 时 | 开启 | `1.0, ramp=4` |
+| `Origin 1f (Global RoPE)` | 全局 RoPE 首帧锚点 | `Ref2V-Latent` | 开启 | 开启 | `1.0, ramp=4` |
+| `Off (Default)` *（轻量模式）* | 保留完整父段历史 | 关闭 | 关闭 | 开启 | `1.0, ramp=4` |
+| `Fixed Shot Keystone (固定机位防劣化)` | 槽位 0 锁定首帧 | `Ref2V-Latent` | 关闭 | 关闭 | `0.75, ramp=10` |
 
-以下情况自动跳过：首段生成、检测到外部 `ref_video`（`kind` 为 `video` 或 `video_audio` 且无内部标记）、遮罩重绘（Mask Edit）、双端重生成与首尾闭环桥接、无 Clip Bin 场景首段或首段头部被裁切、空间尺寸不一致或张量含 NaN/Inf。
+以下情况自动跳过 `Ref2V`：首段生成、检测到外部 `ref_video`（`kind` 为 `video` 或 `video_audio` 且无内部标记）、遮罩重绘（Mask Edit）、双端重生成与首尾闭环桥接、无 Clip Bin 场景首段或首段头部被裁切、空间尺寸不一致或张量含 NaN/Inf。`ClosedLoop21D` 与 `RootPhoto` 除无场景首段或外部 `ref_video` 外，在 `spectral_clamp_strength > 0` 时同样自动跳过。
 
 ---
 
@@ -170,3 +172,36 @@
 ![50 秒 10 段面部三方对比（v2.7.0 vs v2.7.1 vs v2.7.2）](../assets/ref2v/talk50-3way-faces.jpg)
 
 ![50 秒 4 处大动作交接三方对比（31s / 36s / 41s / 46s）](../assets/ref2v/talk50-3way-seams.jpg)
+
+### 3.5 v2.7.3 & v2.8.0 闭环 21D 锚定与 50 秒五方对照
+
+[`pipeline/closed_loop_21d_anchor.py`](../pipeline/closed_loop_21d_anchor.py) 在 `WrappersMP.OUTER_SAMPLE` 内执行（`+0.0s`，零额外显存/Token/NFE），与 `root_photo_anchor(strength=1.0, ramp_steps=4)` 组成严格正交分解：
+
+- **严格正交 21D 子空间**：通过 `P21 = I - U_rgb @ U_rgb.T`（`U_rgb` 为 `_H3_LATENT_RGB_FACTORS` 的 QR 正交基）隔离 3D 线性 RGB 与 21D 纹理/结构/运动子空间，3D-RGB 泄漏 `< 1e-5`，受保护前缀比特级不变。
+- **三项协同修正 + 4 步余弦接缝渐变**：① 按相位（`0..4`）中位数加权均值收缩（`mean_strength=1.0`, `mean_clamp=0.14`）；② 在首段 21D 协方差特征基上施加单边小特征值方差上限（保留前 `keep_top_k=6` 维主运动/结构方向，`cov_strength=0.80`, `cov_max_ratio=1.04`）；③ 21D 子空间内三频段（LF / MID / HF）空间频谱锚定（`spec_strength=0.45`）。
+- **双构图变化保护（自动衰减旁路）**：均值偏移 `mean_d_rms` 在 `0.18 → 0.38` 间线性衰减至 0，小特征值最大比 `cov_max_ratio` 在 `1.60 → 2.20` 间线性衰减至 0，大拉远景别（如 `MOVE` 实测 `mean_d_rms=0.478`, `cov_max_ratio=3.332`）自动旁路以免破坏运镜；3D-RGB `root_photo_anchor` 保持 `0.35 → 0.60` 亮度差衰减。
+
+#### 强漂移单段消融（Shot 5 → 6，种子 `624105`，`output/exp_antidrift_results.json`）
+
+| 方案 | 尾段 / 全段 21D 超限 | 双颊 8–32 px | 眼周高频 | 全局 `Y` | `mean_L2` | `ch16` | 接缝光流比 | 耗时 |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `Base`（39f） | 43.44% / 47.55% | 37.04 | 3.11 | — | — | — | 2.20 | — |
+| `R0_v273`（v2.7.3） | 13.08% / 21.08% | 11.83 | 4.67 | 137.77 | 0.2540 | +0.1595 | 1.857 | 120.6s |
+| **`R10_R7_Ramp4`（v2.8.0）** | **10.77% / 18.40%** | **11.44** | **4.67** | **140.01** | **0.0790** | **+0.0293** | **1.618** | **80.4s** |
+
+#### 50 秒 10 段五方对照均值（`output/talk50_5way.json`，共用 Shot 1：`full_exc=20.88%`, `cheek=10.37`, `eye=4.75`, `Y=140.72`）
+
+Shots 2–10 均值（双颊 8–32 px 与眼周高频取未遮挡的 8 段：Shots 2–7、9–10）；9 处接缝取均值（括号内为峰值）：
+
+| 版本 | 21D 全段超限 | 双颊 8–32 px | 眼周高频 | 全局 `Y` | `mean_L2` | `ch16` | `ch22` | `stdR 0–13 / 14–23` | 接缝原始比（峰值） | 接缝光流比（峰值） |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `v2.7.0` | 22.03% | 13.60 | 4.38 | 132.90 | 0.3922 | +0.2017 | +0.1390 | 0.972 / 1.046 | 1.436 (2.328) | 1.388 (1.962) |
+| `v2.7.1` | 21.92% | 11.55 | 4.44 | 132.39 | 0.3694 | +0.1806 | +0.1283 | 0.974 / 1.047 | 1.371 (1.932) | 1.386 (2.030) |
+| `v2.7.2` | 22.17% | 11.51 | 4.93 | 138.86 | 0.3158 | +0.1784 | +0.1061 | 0.988 / 1.043 | 1.301 (1.932) | 1.251 (1.697) |
+| `v2.7.3` | 19.82% | 10.49 | 5.01 | 138.61 | 0.2285 | +0.1179 | +0.0627 | 1.002 / 1.033 | 1.147 (1.756) | 1.105 (1.573) |
+| **`v2.8.0`** | **17.21%** | **10.24** | 4.94 | **140.22** | **0.0407** | **+0.0061** | **+0.0057** | **0.999 / 1.019** | **1.137 (1.566)** | **1.058 (1.286)** |
+
+- `v2.8.0` 相比 `v2.7.3`：`mean_L2` 降低 **82.2%**、`ch16` 降低 **94.8%**、`ch22` 降低 **90.9%**；相比 `v2.7.0`：`mean_L2` 降低 **89.6%**。
+- 21D 全段超限均值（`17.21%`）与双颊频带能量（`10.24`）均低于共用首段 Shot 1（`20.88%` / `10.37`），且所有续写段 `prefix_max_err = 0.0`、无额外采样耗时（`+0.0s`）。
+
+![50 秒 10 段面部五方对比（v2.7.0 – v2.8.0）](../assets/ref2v/talk50-5way-faces.jpg)

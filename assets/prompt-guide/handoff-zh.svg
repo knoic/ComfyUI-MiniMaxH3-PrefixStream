@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="451" viewBox="0 0 1080 451" lang="zh-CN" role="img" aria-labelledby="title">
+<title id="title">跨段姿势与台词交接</title>
+<rect width="1080" height="451" rx="16" fill="#0e1727"/>
+<g font-family="Arial, Microsoft YaHei, PingFang SC, sans-serif" fill="#f3f7ff">
+<text x="32" y="45" fill="#f3f7ff" text-anchor="start" font-size="27" font-weight="700">跨段交接：姿势接力与口播收尾</text>
+<text x="32" y="83" fill="#b9c9df" text-anchor="start" font-size="20" font-weight="400">姿势接力 · Shot 8 → Shot 9（实测脚本的动作编排）</text>
+<rect x="32" y="107" width="316" height="120" rx="9" fill="#123d35" stroke="#70e2b0"/>
+<text x="190" y="137" fill="#70e2b0" text-anchor="middle" font-size="19" font-weight="700">Shot 8 新增动作</text>
+<text x="190" y="176" fill="#f3f7ff" text-anchor="middle" font-size="20" font-weight="400">抬右手托右腮</text>
+<text x="190" y="201" fill="#b9c9df" text-anchor="middle" font-size="17" font-weight="400">保持到最后一帧</text>
+<path d="M355 167L366 167" fill="none" stroke="#80baff" stroke-width="2"/><path d="M365 161L376 167L365 173Z" fill="#80baff"/>
+<rect x="382" y="107" width="316" height="120" rx="9" fill="#1b2d46" stroke="#80baff"/>
+<text x="540" y="137" fill="#80baff" text-anchor="middle" font-size="19" font-weight="700">Shot 9 入场</text>
+<text x="540" y="176" fill="#f3f7ff" text-anchor="middle" font-size="20" font-weight="400">仍然右手托右腮</text>
+<text x="540" y="201" fill="#b9c9df" text-anchor="middle" font-size="17" font-weight="400">停留一拍</text>
+<path d="M705 167L716 167" fill="none" stroke="#80baff" stroke-width="2"/><path d="M715 161L726 167L715 173Z" fill="#80baff"/>
+<rect x="732" y="107" width="316" height="120" rx="9" fill="#123d35" stroke="#70e2b0"/>
+<text x="890" y="137" fill="#70e2b0" text-anchor="middle" font-size="19" font-weight="700">Shot 9 新动作</text>
+<text x="890" y="176" fill="#f3f7ff" text-anchor="middle" font-size="20" font-weight="400">离开手掌、放下右手</text>
+<text x="890" y="201" fill="#b9c9df" text-anchor="middle" font-size="17" font-weight="400">转头看向画面右侧</text>
+<text x="32" y="267" fill="#b9c9df" text-anchor="start" font-size="20" font-weight="400">台词收尾 · Shot 10（新增 119f ≈ 4.96s）</text>
+<rect x="64" y="292" width="576" height="64" rx="9" fill="#123d35" stroke="#70e2b0"/><text x="352.0" y="318" fill="#70e2b0" text-anchor="middle" font-size="20" font-weight="700">新增台词 · 3s 内结束</text><text x="352.0" y="341" fill="#b9c9df" text-anchor="middle" font-size="16" font-weight="400">下回你来，我一定看好火候。</text>
+<rect x="640" y="292" width="376" height="64" rx="9" fill="#20392f" stroke="#70e2b0"/><text x="828.0" y="318" fill="#70e2b0" text-anchor="middle" font-size="20" font-weight="700">闭嘴微笑、静音</text><text x="828.0" y="341" fill="#b9c9df" text-anchor="middle" font-size="16" font-weight="400">保持至最后一帧</text>
+<text x="64" y="386" fill="#b9c9df" text-anchor="start" font-size="17" font-weight="400">0.00s</text>
+<text x="640" y="386" fill="#b9c9df" text-anchor="middle" font-size="17" font-weight="400">3.00s</text>
+<text x="1016" y="386" fill="#b9c9df" text-anchor="end" font-size="17" font-weight="400">4.96s</text>
+<text x="32" y="426" fill="#ffc570" text-anchor="start" font-size="18" font-weight="400">此处使用新增片段时间。若写窗口秒数，需加上实际冻结前缀时长。</text>
+</g>
+</svg>

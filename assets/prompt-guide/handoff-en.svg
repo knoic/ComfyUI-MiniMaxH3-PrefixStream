@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="451" viewBox="0 0 1080 451" lang="en" role="img" aria-labelledby="title">
+<title id="title">Pose and dialogue handoff</title>
+<rect width="1080" height="451" rx="16" fill="#0e1727"/>
+<g font-family="Arial, Microsoft YaHei, PingFang SC, sans-serif" fill="#f3f7ff">
+<text x="32" y="45" fill="#f3f7ff" text-anchor="start" font-size="27" font-weight="700">Cross-clip handoff: pose and dialogue</text>
+<text x="32" y="83" fill="#b9c9df" text-anchor="start" font-size="20" font-weight="400">Pose handoff · Shot 8 → Shot 9 (actions from the benchmark script)</text>
+<rect x="32" y="107" width="316" height="120" rx="9" fill="#123d35" stroke="#70e2b0"/>
+<text x="190" y="137" fill="#70e2b0" text-anchor="middle" font-size="19" font-weight="700">Shot 8 new action</text>
+<text x="190" y="176" fill="#f3f7ff" text-anchor="middle" font-size="20" font-weight="400">Raise right hand to cheek</text>
+<text x="190" y="201" fill="#b9c9df" text-anchor="middle" font-size="17" font-weight="400">Hold through last frame</text>
+<path d="M355 167L366 167" fill="none" stroke="#80baff" stroke-width="2"/><path d="M365 161L376 167L365 173Z" fill="#80baff"/>
+<rect x="382" y="107" width="316" height="120" rx="9" fill="#1b2d46" stroke="#80baff"/>
+<text x="540" y="137" fill="#80baff" text-anchor="middle" font-size="19" font-weight="700">Shot 9 entry</text>
+<text x="540" y="176" fill="#f3f7ff" text-anchor="middle" font-size="20" font-weight="400">Right cheek still in palm</text>
+<text x="540" y="201" fill="#b9c9df" text-anchor="middle" font-size="17" font-weight="400">Hold for a beat</text>
+<path d="M705 167L716 167" fill="none" stroke="#80baff" stroke-width="2"/><path d="M715 161L726 167L715 173Z" fill="#80baff"/>
+<rect x="732" y="107" width="316" height="120" rx="9" fill="#123d35" stroke="#70e2b0"/>
+<text x="890" y="137" fill="#70e2b0" text-anchor="middle" font-size="19" font-weight="700">Shot 9 new action</text>
+<text x="890" y="176" fill="#f3f7ff" text-anchor="middle" font-size="20" font-weight="400">Lift cheek, lower hand</text>
+<text x="890" y="201" fill="#b9c9df" text-anchor="middle" font-size="17" font-weight="400">Turn toward screen right</text>
+<text x="32" y="267" fill="#b9c9df" text-anchor="start" font-size="20" font-weight="400">Dialogue ending · Shot 10 (119 new frames ≈ 4.96s)</text>
+<rect x="64" y="292" width="576" height="64" rx="9" fill="#123d35" stroke="#70e2b0"/><text x="352.0" y="318" fill="#70e2b0" text-anchor="middle" font-size="20" font-weight="700">New line · finish within 3s</text><text x="352.0" y="341" fill="#b9c9df" text-anchor="middle" font-size="16" font-weight="400">Speak the short line clearly</text>
+<rect x="640" y="292" width="376" height="64" rx="9" fill="#20392f" stroke="#70e2b0"/><text x="828.0" y="318" fill="#70e2b0" text-anchor="middle" font-size="20" font-weight="700">Closed-mouth smile, silence</text><text x="828.0" y="341" fill="#b9c9df" text-anchor="middle" font-size="16" font-weight="400">Hold through the last frame</text>
+<text x="64" y="386" fill="#b9c9df" text-anchor="start" font-size="17" font-weight="400">0.00s</text>
+<text x="640" y="386" fill="#b9c9df" text-anchor="middle" font-size="17" font-weight="400">3.00s</text>
+<text x="1016" y="386" fill="#b9c9df" text-anchor="end" font-size="17" font-weight="400">4.96s</text>
+<text x="32" y="426" fill="#ffc570" text-anchor="start" font-size="18" font-weight="400">This uses new-clip time. For window timestamps, add the actual frozen-prefix duration.</text>
+</g>
+</svg>

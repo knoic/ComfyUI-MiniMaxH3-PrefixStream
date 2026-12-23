@@ -1541,6 +1541,33 @@ class TestAnchorSink(unittest.TestCase):
         ch2_misaligned_drop = abs(float(seq[:, 2, 29, 16:20, 16:20].mean() - cal[:, 2, 29, 16:20, 16:20].mean()))
         self.assertGreater(ch2_aligned_drop, ch2_misaligned_drop + 0.05)
 
+    def test_bridge_feature_guard_adain_phase_alignment_when_keep_steps_not_mult5(self):
+        from types import SimpleNamespace
+        from pipeline.anchor_sink import _adain_lock_generated_tokens
+
+        # latent_t=52, prefix_steps=12, keep_steps=47 (47 % 5 == 2 != 0!)
+        # Assign distinct constant per VAE phase p=0..4 (p=0 is dark -10.0, p=1..4 are +1,+2,+3,+4).
+        latent_t, lat_h, lat_w = 52, 4, 4
+        ft = (lat_h // 2) * (lat_w // 2)  # 4 tokens per step
+        h = torch.zeros((latent_t * ft, 8), dtype=torch.float32)
+        phase_vals = {0: -10.0, 1: 1.0, 2: 2.0, 3: 3.0, 4: 4.0}
+        for t in range(latent_t):
+            h[t * ft:(t + 1) * ft] = phase_vals[t % 5]
+        # Shift generated body slightly away from right target while preserving phase means to test pull direction
+        layout = SimpleNamespace(
+            signature=(1, latent_t, lat_h, lat_w),
+            segments=[(0, latent_t * ft, "video")],
+        )
+        # Set generated body uniformly to 0.0 so each step must pull toward its TRUE matching phase in right_5!
+        h[12 * ft:47 * ft] = 0.0
+        _adain_lock_generated_tokens(
+            h, layout, prefix_steps=12, strength=1.0, skip_first=False, bridge_keep_steps=47
+        )
+        # Step t=45 (p=0) MUST pull NEGATIVE toward right[3] (step 50, p=0 = -10.0), NOT positive toward step 47 (p=2)!
+        self.assertLess(h[45 * ft].mean().item(), -0.1)
+        # Step t=43 (p=3) MUST pull POSITIVE toward right[1] (step 48, p=3 = +3.0), NOT negative toward step 50 (p=0)!
+        self.assertGreater(h[43 * ft].mean().item(), 0.05)
+
 
 if __name__ == "__main__":
     unittest.main()

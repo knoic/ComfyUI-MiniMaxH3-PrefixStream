@@ -416,6 +416,7 @@ def _load_lineage_entry(project_name: str, clip_id: str, index_meta: Dict[str, A
 
 def load_bridge_context(
     project_name: str, left_latent: Dict[str, Any], original_id: str, rejoin_id: str, left_id: str,
+    max_right_frames: int = 39,
 ) -> Dict[str, Any]:
     """Use the same overlap and parent cut points as the original export route."""
     by_id = {c["clip_id"]: c for c in load_project_index(project_name).get("clips", [])}
@@ -462,12 +463,14 @@ def load_bridge_context(
                   else min(oa.shape[-1], round(original_end_frames * AUDIO_HZ / FPS)))
     right_skip_ticks = round(right_overlap_frames * AUDIO_HZ / FPS)
     right_bounds = latent_boundaries(rv.shape[2] - right_skip, rstart + right_skip)
-    # Choose the largest head within roughly one second that fits both streams.
+    avail_right_frames = int(right_bounds[-1]) if right_bounds else 0
+    right_cap = max(22, min(int(max_right_frames), max(22, avail_right_frames // 2)))
+    # Lock up to ~39 frames (2+ H3 cycles) when available so a single seam cycle does not dominate.
     right_steps, right_ticks = 0, 0
     start_tick = round(keep_frames * AUDIO_HZ / FPS)
     for steps, frames in enumerate(right_bounds[1:], start=1):
         ticks = round((keep_frames + frames) * AUDIO_HZ / FPS) - start_tick
-        if frames > 22 or right_skip_ticks + ticks > ra.shape[-1]:
+        if frames > right_cap or right_skip_ticks + ticks > ra.shape[-1]:
             break
         right_steps, right_ticks = steps, ticks
     if left_end_tick < prefix_ticks or keep_ticks <= prefix_ticks or right_steps == 0 or right_ticks <= 0:

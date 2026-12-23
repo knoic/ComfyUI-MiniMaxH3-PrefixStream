@@ -7,6 +7,66 @@ import torch.nn.functional as F
 log = logging.getLogger("minimax_prefix_stream")
 
 
+def select_quiet_window(
+    root_video,
+    root_audio,
+    span=10,
+    energy_ratio_threshold=1.35,
+    min_delta=0.02,
+):
+    """Return the quietest phase-0 aligned root window start if default tail is notably louder."""
+    if not torch.is_tensor(root_video) or not torch.is_tensor(root_audio):
+        return None
+    if root_video.ndim != 5 or tuple(root_video.shape[:2]) != (1, 24):
+        return None
+    if root_audio.ndim != 4 or tuple(root_audio.shape[:3]) != (1, 32, 2):
+        return None
+    rt = int(root_video.shape[2])
+    ta = int(root_audio.shape[3])
+    sp = int(span)
+    if sp <= 0 or rt < sp + 2 or ta <= 0:
+        return None
+
+    last = rt - sp - 2
+    if last < 0 or last % 5 != 0:
+        return None
+
+    frame_per_token = (1, 4, 4, 4, 4)
+    bounds = [0]
+    for k in range(rt):
+        bounds.append(bounds[-1] + frame_per_token[k % 5])
+
+    def _window_rms(s0):
+        f0 = bounds[s0]
+        f1 = bounds[s0 + sp]
+        a0 = max(0, min(ta - 1, round(f0 * 40 / 24)))
+        a1 = max(a0 + 1, min(ta, round(f1 * 40 / 24)))
+        seg = root_audio[..., a0:a1].float()
+        if not bool(torch.isfinite(seg).all()):
+            return float("inf")
+        return float(seg.square().mean().sqrt().item())
+
+    interior_max = rt - sp - 5
+    if rt >= sp + 7 and interior_max >= 0:
+        cands = list(range(0, interior_max + 1, 5))
+    else:
+        cands = list(range(0, last + 1, 5))
+    if last not in cands:
+        cands.append(last)
+
+    rms_map = {s0: _window_rms(s0) for s0 in cands}
+    last_rms = rms_map[last]
+    if not torch.isfinite(torch.tensor(last_rms)):
+        return None
+    best_s0 = min(cands, key=lambda s0: (rms_map[s0], -s0))
+    best_rms = rms_map[best_s0]
+    if best_s0 == last or not torch.isfinite(torch.tensor(best_rms)):
+        return None
+    if last_rms > float(energy_ratio_threshold) * best_rms and (last_rms - best_rms) >= float(min_delta):
+        return int(best_s0)
+    return None
+
+
 def select_window(root, seam, match, span=10):
     # Score contiguous two-cycle windows by their actual next two phases.
     last = root.shape[2] - span - 2

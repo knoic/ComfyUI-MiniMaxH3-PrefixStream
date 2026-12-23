@@ -71,3 +71,21 @@ class RefreshTests(unittest.TestCase):
         r=torch.randn(1,24,47,32,32,generator=torch.Generator().manual_seed(17))
         self.assertEqual(select_window(r,r[:,:,20:22],False)[0],35)
         self.assertEqual(select_window(r,r[:,:,20:22],True)[0],10)
+
+    def test_select_quiet_window_prefers_silent_phase0_window(self):
+        from pipeline.refresh_v2 import select_quiet_window
+
+        root_v = torch.zeros(1, 24, 47, 4, 4)
+        # Default tail window [35:45] is loud speech; window [10:20] is quiet pause
+        root_a = torch.full((1, 32, 2, 263), 0.25)
+        # Frame boundaries for steps 10..20: 10->34, 20->68 frames -> ticks 57..113
+        root_a[..., 57:113] = 0.01
+        got = select_quiet_window(root_v, root_a, span=10)
+        self.assertEqual(got, 10)
+
+        # Already quiet tail -> returns None (keep default)
+        quiet_a = torch.full((1, 32, 2, 263), 0.05)
+        self.assertIsNone(select_quiet_window(root_v, quiet_a, span=10))
+
+        # Missing root audio -> returns None
+        self.assertIsNone(select_quiet_window(root_v, None, span=10))

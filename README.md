@@ -2,35 +2,107 @@
 
 # ComfyUI-MiniMaxH3-PrefixStream
 
-**MiniMax H3 长视频续写与媒体库工作台套件**
+**MiniMax H3 长视频续写、长链防劣化与故事板工作台**
 
-生成第一个镜头后，逐段续写画面和声音。想试试另一种走向时，可以从镜头中途分叉，保留原来的版本。最后在镜头树中选定路线，连续解码并导出。
+基于 Native Masked AV 实现音画同步逐段续写；通过 AV Latent 连续解码与零额外耗时闭环根锚定显著抑制长链纹理漂移、渐进变暗和接缝跳变，并提供 2D Canvas 故事板完成分叉、重拍、闭环与遮罩重绘。
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.7.2-blue.svg)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/tag/v2.7.2)
+[![Version](https://img.shields.io/badge/version-2.8.0-blue.svg)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/tag/v2.8.0)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-green.svg)]()
 [![Model](https://img.shields.io/badge/model-MiniMax--H3-orange.svg)]()
 
-[English](README_EN.md) · **[English Node Guide](docs/USER_GUIDE_EN.md)** · **[中文节点指南](docs/USER_GUIDE_CN.md)**
+[English](README_EN.md) · [节点指南](docs/USER_GUIDE_CN.md) · [提示词指南](docs/PROMPT_GUIDE_CN.md) · [实测数据](docs/REF2V_LATENT_REFRESH_CN.md)
 
-[演示视频](#-演示视频) · [核心功能](#-核心功能) · [遮罩重绘](#mask-edit) · [首尾闭环](#tail-context) · [导入视频](#import-video) · [双端重生成](#two-sided-retake) · [核心节点](#-核心节点) · [安装与验证](#-安装与验证) · [更新日志](#-更新日志)
+[防劣化实测](#anti-degradation) · [演示视频](#demo) · [机制与预设](#architecture) · [故事板与编辑](#storyboard) · [安装与工作流](#installation) · [文档索引](#docs) · [更新日志](#changelog)
 
 </div>
 
-## 🎬 演示视频
+---
 
-### 黄蓉讲桃花岛的故事 · 50 秒有声口播
+<a id="anti-degradation"></a>
+
+## 长链防劣化实测
+
+MiniMax H3 多段续写容易出现渐进变暗、脸颊中频斑驳、潜空间均值偏移和接缝跳变。以下为同一首段、同一提示词与同一组种子下的 50 秒 10 段口播对照（608 × 832，24 fps，DMAD 0.8，Euler / simple 6+1 步，`158f/39f`；取第 2–10 段均值，双颊/眼周取未遮挡的 8 段：Shots 2–7、9–10，9 处接缝括号内为峰值）。
+
+![50 秒 10 段面部时间轴五方对比（v2.7.0 – v2.8.0）](assets/ref2v/talk50-5way-faces.jpg)
+
+| 版本 | 引入机制 | 21D 超限 ↓ | 双颊 8–32 px ↓ | 眼周高频 ↑ | 亮度 `Y` | `mean_L2` ↓ | `ch16` | 接缝光流 (峰) ↓ |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| Shot 1 基线 | 共用首段 | 20.88% | 10.37 | 4.75 | 140.72 | — | — | — |
+| `v2.7.0` | `RefreshV2` + `PhaseDrift C` | 22.03% | 13.60 | 4.38 | 132.90 | 0.3922 | +0.2017 | 1.388 (1.962) |
+| `v2.7.1` | `+ Ref2V-Latent` | 21.92% | 11.55 | 4.44 | 132.39 | 0.3694 | +0.1806 | 1.386 (2.030) |
+| `v2.7.2` | `+ 3D-RGB (0.75, ramp=10)` | 22.17% | 11.51 | 4.93 | 138.86 | 0.3158 | +0.1784 | 1.251 (1.697) |
+| `v2.7.3` | `+ Ref2V-MultiKey` + `Uni21D` | 19.82% | 10.49 | 5.01 | 138.61 | 0.2285 | +0.1179 | 1.105 (1.573) |
+| **`v2.8.0`** | **`+ ClosedLoop21D + 3D-RGB (1.0, ramp=4)`** | **17.21%** | **10.24** | 4.94 | **140.22** | **0.0407** | **+0.0061** | **1.058 (1.286)** |
+
+指标说明：`21D 超限` 为非 RGB 潜空间纹理异常占比，`双颊 8–32 px` 衡量像素域皮肤斑驳，`眼周高频` 用于确认细节未被平滑抹掉，`mean_L2` / `ch16` 反映相对首段的潜空间均值漂移，`接缝光流` 为运动补偿后的交接帧跳变比（越接近 1 越平顺）。
+测试范围：`v2.8.0` 采样后锚定额外耗时 `+0.0s`、零额外显存/Token/NFE 且前缀误差 `prefix_max_err = 0.0`；当前数据基于单场景口播素材，大幅换光、多人交互或不同 LoRA/采样器组合仍需按实际场景复核。
+
+<details>
+<summary>展开更多对照：强漂移单段消融、大幅拉远保护、大动作接缝</summary>
+
+#### 1. 强漂移单段消融（Shot 5 → 6，种子 `624105`，119 新增帧）
+
+| 方案 | 尾段 / 全段 21D 超限 | 双颊 8–32 px | 眼周高频 | 全局 `Y` | `mean_L2` | `ch16` | 接缝光流比 | 耗时 |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `Base`（39f） | 43.44% / 47.55% | 37.04 | 3.11 | — | — | — | 2.20 | — |
+| `V2`（39f） | 25.30% / 33.03% | 15.51 | 4.01 | — | — | — | 2.34 | — |
+| `V3-C`（39f） | 13.71% / 22.73% | 15.05 | 4.08 | — | — | — | 2.34 | — |
+| `Ref2V-Latent`（22f） | 24.16% / 29.29% | 13.94 | 4.49 | — | — | — | 2.36 | 125s |
+| `R0_v273`（v2.7.3） | 13.08% / 21.08% | 11.83 | 4.67 | 137.77 | 0.2540 | +0.1595 | 1.857 | 120.6s |
+| **`R10_R7_Ramp4`（v2.8.0）** | **10.77% / 18.40%** | **11.44** | **4.67** | **140.01** | **0.0790** | **+0.0293** | **1.618** | **80.4s** |
+
+![Shot 5→6 固定机位对比](assets/ref2v/ref2v-latent-fixed-compare.jpg)
+
+#### 2. 大幅拉远转身与构图保护（`move`，22f 重叠 + 7 步首段参考）
+
+双构图变化保护在均值偏移 `mean_d_rms`（`0.18 → 0.38`）与小特征值最大比 `cov_max_ratio`（`1.60 → 2.20`）超出阈值时线性衰减至 0。实测大幅拉远样本 `MOVE`（`mean_d_rms=0.478`, `cov_max_ratio=3.332`）自动旁路，避免破坏运镜与景别过渡。
+
+![拉远转身对照](assets/ref2v/ref2v-latent-move-compare.jpg)
+
+#### 3. 50 秒 4 处大动作交接（31s 摇头 / 36s 抬手 / 41s 跨段托腮 / 46s 转身回望）
+
+![50 秒 4 处大动作交接三方对比（31s / 36s / 41s / 46s）](assets/ref2v/talk50-3way-seams.jpg)
+
+</details>
+
+详细数据与实现见：[3 分钟 36 段实测报告](docs/TALK3MIN_V28_CN.md) · [Ref2V-Latent 与闭环 21D 实测报告](docs/REF2V_LATENT_REFRESH_CN.md) · [劣化分析总览](docs/DEGRADATION_ANALYSIS_CN.md) · [口播与 Refresh V2 实测](docs/REFRESH_V2_CN.md)
+
+---
+
+<a id="demo"></a>
+
+## 演示视频
+
+### 黄蓉讲桃花岛的故事 · 3 分钟 36 段有声口播（v2.8.0 原版）
+
+![黄蓉 3 分钟 36 段关键帧时间轴（Shot 01–36）](assets/ref2v/talk3min-v28-timeline.jpg)
+
+[下载原片（MP4，97.3 MiB / 102.0 MB，v2.8.0 Release）](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/download/v2.8.0/HuangRong_3min.mp4) · [查看完整 36 段实测报告与提示词存档](docs/TALK3MIN_V28_CN.md)
+
+从同一首段连续续写 **36 段（4,320 帧 / 180.00s）**，全程 `prefix_max_err = 0.0`：
+
+| 指标 | Shot 1 基线 | 第 1 分钟（2–12） | 第 2 分钟（13–24） | 第 3 分钟（25–36） | 全链均值（2–36） | 斜率 / 段 |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| 21D 全段超限 ↓ | 20.88% | 17.10% | 15.34% | 15.97% | **16.11%** | `-0.0442%` |
+| 双颊 8–32 px ↓ | 10.37 | 10.22 | 9.39 | 9.81 | **9.78** | `-0.0169` |
+| 眼周高频 ↑ | 4.75 | 4.90 | 4.85 | 4.92 | **4.89** | `+0.0039` |
+| 全局亮度 `Y` | 140.72 | 140.26 | 139.70 | 139.47 | **139.79** | `-0.0382` |
+| `mean_L2` ↓ | 0.0298 | 0.0405 | 0.0559 | 0.0750 | **0.0576** | `+0.0017` |
+
+**复现设置**：608 × 832，24 fps，DMAD LoRA 0.8，Euler / simple 6+1 步，每窗 158 帧，重叠 39 帧，预设 `Talking Head (口播模式)`（`dit_feature_guard=0.55`、`ref_lighting_balance=1.6`），沿镜头树连续解码导出 180s 原片。35 处接缝 `raw` 均值 `1.221`、`warp` 均值 `1.159`（注：原版 Shot 18 含一次前倾抬手提示词诱发跳变 `f2105`，保留原版未做重拍替换，详见[报告说明](docs/TALK3MIN_V28_CN.md)）。
+
+<details>
+<summary>50 秒口播演示（v2.7.0）、工作流动图与往期一镜到底演示</summary>
+
+#### 黄蓉讲桃花岛的故事 · 50 秒有声口播（v2.7.0）
 
 https://github.com/user-attachments/assets/52a7095d-1d66-4232-9cb3-2bd0e4bc36d7
 
 [下载原片（MP4，24.8 MB）](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/download/v2.7.0/HuangRong_50s.mp4) · [查看动作截图](assets/readme/talking-head-50s.jpg)
 
-这条 AI 生成视频从首段开始连续续写，共 10 段。**31 秒**开始摇头，**36 秒**抬手托腮，**41 秒**跨段保持托腮再放下手，**46 秒**转身回望。
-
-**复现设置**　608 × 832，24 fps，DMAD LoRA 0.8，Euler / simple 6+1 步，每窗 158 帧，重叠 39 帧。沿镜头树连续解码后截取前 1,200 帧。[口播设置与适用范围](docs/USER_GUIDE_CN.md#talking-head)
-
-<details>
-<summary>工作流动图与往期一镜到底演示</summary>
+从首段开始连续续写 10 段。**31 秒**开始摇头，**36 秒**抬手托腮，**41 秒**跨段保持托腮再放下手，**46 秒**转身回望。[口播设置与适用范围](docs/USER_GUIDE_CN.md#talking-head)
 
 ![生成首个镜头、逐段续写、分叉并导出](assets/readme/overview-zh.gif)
 
@@ -42,28 +114,62 @@ https://github.com/user-attachments/assets/6366a7d1-8607-4f9c-bf29-95c7ac4cd92b
 
 </details>
 
+---
+
+<a id="architecture"></a>
+
+## 防劣化机制与续写预设
+
+### 四层防劣化管线
+
+| 层级 | 模块 | 作用机制 | 开销 |
+| :--- | :--- | :--- | :---: |
+| **1. 解码与音画基座** | `Clip Bin Lineage Decode` / `Context AV VAE Decode` | AV Latent 空间拼接后执行单次连续视频 VAE 解码 + BigVGAN 分块 Halo 音频解码（`256 core + 32 halo` + 全局峰值归一化，闭环导出自动首尾 Halo）；全局整数 Audio Tick 网格与亚 tick RoPE 相位补偿（`-1/3 / 0 / +1/3`） | 抑制冷启动接缝与累积音画漂移 |
+| **2. 非时间轴外观参考** | [`pipeline/ref2v_latent_inject.py`](pipeline/ref2v_latent_inject.py) | `Ref2V-Latent` / `Ref2V-MultiKey` 复用首段 phase-0 干净潜变量（`12` 或 `7` 步；口播使用多关键帧），追加至 `minimax_refs` 末尾，不改提示词、不做 VAE 往返 | +7 / +12 ref 步（外部 `ref_video` 跳过） |
+| **3. 采样内稳定** | [`pipeline/refresh_v2.py`](pipeline/refresh_v2.py) · [`pipeline/uni21d_spectral_anchor.py`](pipeline/uni21d_spectral_anchor.py) | 保留末两步视频历史与父段音频；`select_quiet_window` 降低首段尾部高音量人声冲突；`Auto` 音频尊重 `audio_feather_ticks=0`；`Uni21D` 采样内约束 21D 频谱膨胀 | 0 额外 NFE |
+| **4. 采样后正交闭环（v2.8.0）** | [`pipeline/closed_loop_21d_anchor.py`](pipeline/closed_loop_21d_anchor.py) · [`pipeline/root_photo_anchor.py`](pipeline/root_photo_anchor.py) | `OUTER_SAMPLE` 正交分解（`P21 = I - U_rgb @ U_rgb.T`，3D-RGB 泄漏 `< 1e-5`）：21D 均值收缩 + 单边小特征值协方差上限（保留前 `6` 维）+ 三频段频谱锚定；3D 线性 RGB 锁定曝光（`1.0, ramp=4`）；双构图保护自动旁路大拉远，前缀比特级不变 | `+0.0s`（0 额外显存/Token/NFE） |
+
+### 续写预设矩阵（v2.8.0）
+
+| 预设 | 适用场景 | 启用策略 | 额外开销 |
+| :--- | :--- | :--- | :---: |
+| **One-Take（一镜到底，默认）** | 常规运镜、多场景长镜、带参考图续写 | 门控 `RefreshV2` + `Ref2V-Latent` + 采样内 `Uni21D` + `ClosedLoop21D` + `3D-RGB (1.0, ramp=4)` | 低（+7/+12 ref 步，闭环 `+0.0s`） |
+| **Talking Head（口播模式）** | 单人近景讲话（建议重叠 39 帧） | 静默窗 `RefreshV2` + `PhaseDrift C` + `Ref2V-MultiKey` + `Uni21D` + `ClosedLoop21D` + `3D-RGB (1.0, ramp=4)` | 低（闭环 `+0.0s`） |
+| **No-Ref 60s+（Deep Sink）** | 无 `ref_img` / `ref_video` 纯文生视频长链 | 恒定 `51f` 相对 RoPE + `Ref2V-Latent` + `ClosedLoop21D` + `3D-RGB (1.0, ramp=4)`（`tail_noise_aug=0` 时启用 `Uni21D`） | 低（闭环 `+0.0s`） |
+| **Off（Light Guard 轻量模式）** | 完全保留父段历史、零额外显存/Token | 仅 `ClosedLoop21D` + `3D-RGB (1.0, ramp=4)`（无 `RefreshV2` / `Ref2V` / `Uni21D`） | `+0.0s` / 0 额外显存/Token |
+
 <details>
-<summary>v2.7.0 / v2.7.1 / v2.7.2（纯 3D-RGB 光度根锚定）50 秒面部对比</summary>
+<summary>展开底层说明：连续解码原理、其余护栏与自动跳过条件</summary>
 
-![50 秒 10 段面部时间轴对比（v2.7.0 vs v2.7.1 vs v2.7.2）](assets/ref2v/talk50-3way-faces.jpg)
+#### 连续解码为何能减少接缝劣化
 
-同首段、同提示词与同种子对照（第 2 / 4 / 6 / 8 / 10 段中点）。`v2.7.2` 第 2–10 段全局亮度 `Y` 稳定在 `137.47–138.29`（`v2.7.1` 第 10 段降至 `128.83`）。完整指标与接缝对比见 [Ref2V-Latent 与光度根锚定实测](docs/REF2V_LATENT_REFRESH_CN.md)。
+> 感谢 [@FrancescoSaverioZuppichini](https://github.com/FrancescoSaverioZuppichini) 在 [Issue #3](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/issues/3) 中提出的架构建议，促成了 v2.0 的连续解码重构。
+
+- **因果 3D 视频 VAE 的冷启动边界效应**：每段单独从零状态解码时，段首若干帧重建偏软、亮色易偏移，拼接后形成周期性接缝。
+- **BigVGAN 音频 VAE 的切片断层**：独立解码音频容易在接缝处出现相位不连续或轻微爆音。
+- **处理方式**：`Clip Bin Lineage Decode` 自动识别每段真实重叠帧（兼容 `5 / 22 / 39f` 混合链），在 Latent 空间拼接后执行单次连续视频解码 + BigVGAN Halo 音频解码；`Context AV VAE Decode` 在实时预览时自动拼上完整上一段 Latent 再裁切新增部分。
+
+#### 其余护栏与自动跳过条件
+
+- **频谱与光度根锚定（`spectral_clamp_strength`，默认 `0.0`，按需开启）**：采用与 `sigma_shift_video` 解耦的归一化步进窗（末步跳过），基于实测 `minimax_h3_video_vae_fp16` 24ch→3D RGB 线性子空间与跨周期线性插值抑制 17 帧周期轻闪；真实切景自动绕行。
+- **接缝护盾光影层注意力权重（`ref_lighting_balance`，默认 `x1.6`）**：在 H3 光影/肤质层（blocks 31–47）保护接缝首步不跳切，其余新生成帧守恒迁回清晰参考（`ref_img` / 桥接右端目标）。
+- **DiT 隐层特征护盾（`dit_feature_guard`，默认 `0.55`）**：在 blocks 26–47 对继承前缀施加渐进高频阻尼，并在桥接模式下逐相位对齐目标端特征。
+- **桥接 / 闭环末端校准**：同相位（`0..4`）9 通道光度 + 末端全 24 通道全局对齐 + 宽核宏观 2D 光照场 + 结构/运动双门控中尺度局部色差收敛，配合短前缀左缝护栏。
+- **自动跳过条件**：接入外部 `ref_video` 时跳过 `Ref2V`、`ClosedLoop21D`、`RootPhoto` 与静态 FL2VA `cond` 注入；开启 `spectral_clamp_strength > 0` 或无场景首段时跳过 `ClosedLoop21D` 与 `RootPhoto`；旧版 `Fixed Shot Keystone` 沿用 `Ref2V-Latent` + `RootPhoto(0.75, ramp=10)`。
 
 </details>
 
 ---
 
-## ✨ 核心功能
+<a id="storyboard"></a>
 
-| ⚡ 长链续写与防劣化 | 🌿 2D Canvas 故事板 |
-| :--- | :--- |
-| 基于 Native Masked AV 逐段续写音画，除 Off 外各模式会在 `minimax_refs` 末尾追加一小段场景首段视频潜变量（`Ref2V-Latent`）作为非时间轴外观参考，配合光影层权重与 DiT 特征护盾减缓长链劣化。 | 关系树 / 卡片流双视图，支持切镜新场景、中段截断分叉、虚拟占位预览、片段原地改名、双端重生成、指定尾部上下文与遮罩重绘。 |
-| **🧩 组合 Latent 连续解码** | **🎛️ Studio 续写配置** |
-| 先在 AV Latent 空间拼接，再执行单次连续视频 VAE 解码 + BigVGAN 分块 Halo 音频解码，避免分段解码导致的段首模糊、亮色台阶与音频爆音。 | `MiniMax H3 续写配置` 紧凑卡片：场景预设胶囊 + 重叠帧数选择 + 折叠音画高级抽屉，随 ComfyUI 自动切换简体中文 / English。 |
+## 故事板与编辑功能
+
+2D Canvas 故事板支持关系树 / 卡片流双视图、切镜新场景、中段截断分叉、虚拟占位预览与片段原地改名；`MiniMax H3 续写配置` 提供场景预设胶囊、重叠帧数选择与折叠音画高级抽屉，随 ComfyUI 自动切换简体中文 / English。
 
 <a id="mask-edit"></a>
 
-### 🎨 遮罩重绘（实验）
+### 遮罩重绘（实验）
 
 **已有续写工作流和遮罩生成流程？只加两根线。**
 
@@ -119,109 +225,77 @@ H3 提示词描述**改完后的画面**，例如“主帆为蓝色，中央有�
 
 <a id="tail-context"></a>
 
-### 🔗 指定尾部上下文（首尾接续 / 无缝循环 / 尾锁新片头）
+### 指定尾部上下文（无缝循环 / 跨支线桥接 / 尾锁新片头）
 
 在续写、分叉或生成独立新片头时，可以把即将生成的片段**片尾锁定到媒体库中任意镜头的片头**，在 **Native Masked AV** 模式下一次采样完成双端或尾端衔接：
 
 ![指定尾部上下文：跨支线首尾接续、首尾闭环循环与尾部固定新片头操作演示](assets/readme/tail-context-zh.gif)
 
-- **常见用法**：
-  1. **无缝循环视频（首尾闭环）**：把右侧端口拖回首段片头，让尾段自然过渡回第一帧，适合**动态壁纸、舞台/直播背景、商品展示或氛围循环短片**（导出单遍循环时 `VHS_VideoCombine` 的 `loop_count` 保持 `0`；闭环导出自动启用首尾 Halo 连续解码）。
-  2. **跨支线串联两个满意镜头**：两条支线各有一段满意镜头（如 Shot 201 与 Shot 17）时，从前者连到后者，自动生成中间过渡桥段并跨支线连续导出。
-  3. **倒推开场与前传（尾部固定新片头 / 新场景）**：切到 **独立新片头** 或 **切镜新场景**，把右侧端口连到既有镜头片头，在零左端上下文下生成平滑落位到该镜头的开场。
-  4. **中段截断直连**：可与「中段截断分叉」叠加，从某段中途剪开并直接桥接到另一段镜头片头。
-- **操作方式**：在关系树画布**直接拖线磁吸**（边缘自动滚屏）、点击右侧端口进入**画布点选模式**（`Esc` 取消），或在侧边栏 **「🔗 尾部上下文 (首尾接续)」** 下拉框中选择与取消（关系树 / 卡片流通用）。
+- **无缝循环（首尾闭环）**：右侧端口拖回首段片头即可自然过渡回第一帧（单遍循环导出时 `VHS_VideoCombine` 的 `loop_count` 保持 `0`；闭环导出自动启用首尾 Halo 连续解码）。
+- **跨支线桥接 / 倒推开场 / 中段直连**：可连接任意另一支线镜头生成过渡桥段，或在「独立新片头 / 切镜新场景」下零左端上下文生成落位到既有镜头的开场，亦可叠加「中段截断分叉」。
+- **操作方式**：关系树画布直接**拖线磁吸**（边缘自动滚屏）、点击右侧端口进入**画布点选模式**（`Esc` 取消），或在侧边栏 **「尾部上下文 (首尾接续)」** 下拉框中选择（关系树 / 卡片流通用）。
 
 <a id="import-video"></a>
 
-### 📥 将已有视频导入为镜头
+### 导入已有视频为镜头
 
-在 **MiniMax H3 Clip Bin Tree Picker** 中选择外部视频，点击 **确认入库**。插件分块编码画面和声音，保存为**一个镜头**并自动选中，随后即可直接续写、分叉或闭环接回。
+在 **MiniMax H3 Clip Bin Tree Picker** 中选择外部视频并点击 **确认入库**，插件分块编码音视频为**一个镜头**并自动选中，随后即可续写、分叉或闭环接回。
 
 ![在镜头树左侧栏导入视频，拖动 IN 选择片段，入库后双击镜头查看分辨率](assets/readme/import-video-zh.gif)
 
 *动图使用示例项目演示实际镜头库界面，编码进度为模拟数据。*
 
-**首次接线**　将支持编码的 H3 视频 VAE 接到 `video_vae`，音频 VAE 接到 `audio_vae`（可复用工作流里的加载器；即使无声素材也需连接音频 VAE）。环境中需安装 `ffmpeg` 和 `ffprobe`。
-
-1. **选择镜头位置。** 滚动到镜头库左侧栏底部，点击「＋ 导入视频」创建独立镜头；要接在已有镜头后，右键目标镜头按切镜关系导入。
-2. **选择文件和区间。** 拖入或选择视频文件。浏览器支持预览时可拖动 **IN / OUT** 截取片段；按需修改镜头名或取消「保留原声」（无声/静音素材自动编码静音音轨）。
-3. **确认并查看。** 点击「确认入库」。导入任务单独排队，不触发采样器。完成后双击树中的镜头，在详情右栏查看「视频分辨率」。
-
-- **时长对齐说明**：画面转为 24 fps 后，会从选区开头裁去最多 16 帧以对齐 H3 时间网格并保留片尾（至少需要 5 帧）。例如 10 秒 / 240 帧选区对齐后保留 226 帧（约 9.42 秒）。
-- **分辨率与自动裁切**：默认自动匹配父镜头或项目已有的 H3 镜头，也可选「原片尺寸」、常用长边或自定义长边。长宽比差异较小（裁切损失 ≤ 10%，如 32 像素对齐）时自动等比铺满并居中裁切，避免引入黑边；差异较大（如横竖屏混用）时自动补黑边保留完整构图。整链导出建议保持各段尺寸一致。
-- **存储位置**：原片保存在 ComfyUI 的 `input/minimax_import`，镜头库另存选区预览与音视频 Latent。
+- **首次接线**：将支持编码的 H3 视频 VAE 接到 `video_vae`、音频 VAE 接到 `audio_vae`（无声素材也需接音频 VAE），环境需安装 `ffmpeg` 和 `ffprobe`。
+- **操作流程**：在左侧栏底部点击「＋ 导入视频」（或右键既有镜头按切镜关系导入）→ 选文件并拖动 **IN / OUT** 截取区间（可选取消「保留原声」）→ 点击「确认入库」（独立排队不触发采样器），双击镜头查看「视频分辨率」。
+- **对齐与存储**：转 24 fps 后最多从选区开头裁去 16 帧对齐 H3 时间网格（至少 5 帧）；差异 ≤ 10% 时自动居中裁切不留黑边，差异较大时自动补黑边；原片保存在 `input/minimax_import`。
 
 <a id="two-sided-retake"></a>
 
-### 🔁 中段分叉与双端重生成
+### 中段分叉与双端重生成
 
-中间某段需要重做时，可以保留原版，让新版同时锁住前一段片尾与后一段片头，无缝接回同一个后续镜头：
+中间某段需要重做时，保留原版并让新版同时锁住前一段片尾与后一段片头，无缝接回同一个后续镜头：
 
 ![Shot 9 的重生成入口与两条虚线，分别连接 Shot 8 片尾和 Shot 10 片头](assets/readme/two-sided-retake.png)
 
-1. 在关系树里把鼠标移到目标镜头（如 **Shot 9**）卡片上，点击 **「重生成」**；有多个可接回镜头时，在侧栏选好目标并确认。
-2. 两条虚线表示采样时锁定的音视频上下文（前段片尾 + 后段片头）。保持 **Native Masked AV** 模式，修改提示词后正常排队。
-3. 保存后，直接点击 **「原版」** 或 **「新版」** 卡片切换导出路线，确认蓝线经过目标版本后点 **「仅导出」**。
+1. 悬停目标镜头（如 **Shot 9**）点击 **「重生成」**（多个可接回镜头时在侧栏确认目标）。
+2. 两条虚线表示采样时锁定的前段片尾 + 后段片头上下文，保持 **Native Masked AV** 并修改提示词后排队。
+3. 保存后点击 **「原版」** 或 **「新版」** 切换蓝线经过的导出路线，再点击 **「仅导出」**。
 
 此外还支持 **[从片段中间裁剪接续](docs/USER_GUIDE_CN.md#从片段中间裁剪接续)**、**切镜新场景（Scene Cut）**、**片段原地改名** 与 **详情窗调整切镜串联顺序**。
 
 ---
 
-## 🧠 工作原理
+<a id="installation"></a><a id="-安装与验证"></a>
 
-<details>
-<summary><b>为什么「组合 Latent 连续解码」能消除大部分接缝劣化？</b></summary>
+## 安装与工作流
 
-> 特别感谢 [@FrancescoSaverioZuppichini](https://github.com/FrancescoSaverioZuppichini) 在 [Issue #3](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/issues/3) 中提出的架构建议，促成了 v2.0 的连续解码重构。
+```bash
+cd ComfyUI/custom_nodes
+git clone https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream.git
+cd ComfyUI-MiniMaxH3-PrefixStream
+pip install -r requirements.txt
+```
 
-在分段续写中，**许多肉眼可见的劣化（段首模糊、色偏跳变、细节漂移、音频接缝爆音）来自「逐段独立 VAE 解码」**：
+重启 ComfyUI 后即可使用。
 
-- **因果 3D 视频 VAE 的冷启动边界效应**：MiniMax H3 视频 VAE 依赖前序时间步的因果上下文。每段单独从零状态解码时，段首若干帧重建偏软、亮色易偏移，拼接后形成周期性接缝。
-- **BigVGAN 音频 VAE 的切片断层**：独立解码音频容易在接缝处出现相位不连续或轻微爆音。
+### 示例工作流
 
-**解法——先在 Latent 空间组合，再连续解码：**
-
-1. **整链 / 区间组合连续导出（`Clip Bin Lineage Decode`）**：自动识别每段真实重叠帧（兼容 `5 / 22 / 39f` 混合链），在 AV Latent 空间无损拼接后执行**单次连续视频 VAE 解码** + **BigVGAN 分块 Halo 音频解码**（`256 core + 32 halo` ticks + 全局峰值归一化）；闭环导出自动补入首尾缓冲帧再裁切。
-2. **单段带上下文预览解码（`Context AV VAE Decode`）**：实时预览时自动拼接完整上一段 Latent 合并解码，再精准裁切出新增音画。
-
-</details>
-
-<details>
-<summary><b>长链防劣化机制与续写预设说明</b></summary>
-
-- **防劣化组件（零额外 NFE）**：
-  - **频谱与光度根锚定（`spectral_clamp_strength`，默认 `0.0`，长链/闭环可按需开启）**：采用与 `sigma_shift_video` 解耦的归一化步进窗（末步跳过），结合按实测 `minimax_h3_video_vae_fp16` 响应建立的 24ch→3D RGB 线性子空间与跨周期连续线性插值，锚定高光与阴影底同时抑制 17 帧周期轻闪；真实切景自动绕行。
-  - **接缝护盾光影层注意力权重（`ref_lighting_balance`，默认 `x1.6`）**：在 H3 光影/肤质层（blocks 31–47）保护接缝首步不跳切，其余新生成帧守恒迁回清晰参考（`ref_img` / 桥接右端目标）。
-  - **DiT 隐层特征护盾（`dit_feature_guard`，默认 `0.55`）**：在 blocks 26–47 对继承前缀施加渐进高频阻尼，并在桥接模式下逐相位对齐目标端特征。
-  - **桥接/闭环末端校准**：同相位（0..4）9 通道光度 + 末端全 24 通道全局对齐 + 宽核宏观 2D 光照场 + 结构/运动双门控中尺度局部色差收敛，配合短前缀左缝护栏。
-- **三个开箱预设**：
-  - **⚡ 一镜到底 ★** 点击预设启用[智能刷新](docs/USER_GUIDE_CN.md#one-take)。当历史出现持续漂移、构图与首段接近且接缝运动平稳时，才借用首段外观。已有 `Off` 工作流保持常规续写。
-  - **🌊 无图 60s+（`Deep Sink`）**：适合无 `ref_img` / `ref_video` 的纯文生视频长续写，从首段抽取多景别干净帧以恒定 `51f` 相对 RoPE 间距挂接（含外部 `ref_video` 时自动跳过静态 FL2VA `cond` 注入以防末尾姿态吸附）。
-  - **🎯 口播模式** 适合单人近景。自动从 Clip Bin 当前场景首段恢复外观，按采样调度保护接缝。推荐 Euler 和 39 帧重叠。旧 Keystone 工作流继续沿用原逻辑。[口播模式说明](docs/REFRESH_V2_CN.md)
-
-</details>
-
----
-
-## 🔀 工作流一览
+| 工作流 | 说明 |
+| :--- | :--- |
+| [`MiniMaxH3_PrefixStream_v1.0.json`](examples/MiniMaxH3_PrefixStream_v1.0.json) | 完整续写 + 一键导出（推荐） |
+| [`MiniMaxH3_Mask_Edit_SAM31.json`](examples/MiniMaxH3_Mask_Edit_SAM31.json) | 遮罩重绘（SAM 3.1 追踪 + H3 局部重绘 + 自动切回续写） |
+| [`MiniMaxH3_LatentChain_ContinuousDecode.json`](examples/MiniMaxH3_LatentChain_ContinuousDecode.json) | 轻量独立全量导出（无 DiT） |
 
 ![生成与仅导出两条流程](assets/readme/workflow-zh.svg)
 
----
-
-## 🧩 核心节点
-
-### 续写与归档
-
-下图以从 Shot 9 续写 Shot 10 为例。**预览**只显示新增的 85 帧，**归档**保留含 39 帧重叠的完整采样结果。
+下图以从 Shot 9 续写 Shot 10 为例：**预览**只显示新增的 85 帧，**归档**保留含 39 帧重叠的完整采样结果。
 
 ![六个核心节点的输入和输出，从选择上一段、设置重叠到预览、归档和导出](assets/readme/core-nodes-zh.svg)
 
 [查看接线图解与端口表](docs/USER_GUIDE_CN.md#核心节点与接线)
 
 <details>
-<summary>查看节点英文名称和分类</summary>
+<summary>6 个核心节点英文名称与分类</summary>
 
 | 节点 | 分类 | 用途 |
 | :--- | :--- | :--- |
@@ -234,7 +308,8 @@ H3 提示词描述**改完后的画面**，例如“主帆为蓝色，中央有�
 
 </details>
 
-### 自定义媒体库目录（配置文件）
+<details>
+<summary>自定义媒体库目录（`clip_bin_config.json` / 环境变量）</summary>
 
 媒体库数据（项目、Latent、关键帧、视频与时间线状态）默认保存在 `Output/minimax_h3_bins`。需要更换位置时，编辑自定义节点根目录下的 [`clip_bin_config.json`](clip_bin_config.json)：
 
@@ -252,33 +327,10 @@ H3 提示词描述**改完后的画面**，例如“主帆为蓝色，中央有�
 - 也可用环境变量 `MINIMAX_CLIP_BIN_DIR`（优先级高于配置文件）；
 - 目录切换只通过本地配置文件完成，不提供网页/HTTP 修改入口。
 
----
-
-## 📂 示例工作流
-
-| 工作流 | 说明 |
-| :--- | :--- |
-| [`MiniMaxH3_PrefixStream_v1.0.json`](examples/MiniMaxH3_PrefixStream_v1.0.json) | **完整续写 + 一键导出（推荐）** |
-| [`MiniMaxH3_Mask_Edit_SAM31.json`](examples/MiniMaxH3_Mask_Edit_SAM31.json) | **遮罩重绘（SAM 3.1 追踪 + H3 局部重绘 + 自动切回续写）** |
-| [`MiniMaxH3_LatentChain_ContinuousDecode.json`](examples/MiniMaxH3_LatentChain_ContinuousDecode.json) | 轻量独立全量导出（无 DiT） |
-| [中文节点指南](docs/USER_GUIDE_CN.md) · [English Node Guide](docs/USER_GUIDE_EN.md) | 图解续写、重拍、导出和节点接线 |
-| [Ref2V-Latent 首段潜变量参考](docs/REF2V_LATENT_REFRESH_CN.md) · [Refresh V2](docs/REFRESH_V2_CN.md) · [劣化分析](docs/DEGRADATION_ANALYSIS_CN.md) | 作用、实现、适用边界与黄蓉 50 秒对照数据 |
-
----
-
-## 🚀 安装与验证
-
-```bash
-cd ComfyUI/custom_nodes
-git clone https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream.git
-cd ComfyUI-MiniMaxH3-PrefixStream
-pip install -r requirements.txt
-```
-
-重启 ComfyUI 后即可使用。
+</details>
 
 <details>
-<summary><b>本地单元测试</b></summary>
+<summary>本地单元测试</summary>
 
 ```bash
 python -m unittest discover -s tests -p "test_*.py" -v
@@ -290,51 +342,68 @@ node tests/test_continuation_ui.mjs
 
 ---
 
-## 📋 更新日志
+<a id="docs"></a>
+
+## 文档与研究记录
+
+| 文档 | 中文 | English | 内容 |
+| :--- | :---: | :---: | :--- |
+| 节点与操作指南 | [USER_GUIDE_CN.md](docs/USER_GUIDE_CN.md) | [USER_GUIDE_EN.md](docs/USER_GUIDE_EN.md) | 续写、One-Take、口播模式、重拍、导出与接线 |
+| 接续提示词编写指南 | [PROMPT_GUIDE_CN.md](docs/PROMPT_GUIDE_CN.md) | [PROMPT_GUIDE_EN.md](docs/PROMPT_GUIDE_EN.md) | 冻结前缀时间轴偏移、新增时长台词预算、模板与跨段/桥接/循环范例 |
+| Ref2V-Latent 与闭环 21D 锚定 | [REF2V_LATENT_REFRESH_CN.md](docs/REF2V_LATENT_REFRESH_CN.md) | [REF2V_LATENT_REFRESH_EN.md](docs/REF2V_LATENT_REFRESH_EN.md) | 架构、开关表、消融与黄蓉 50 秒五方实测 |
+| 3 分钟 36 段实测与 Shot 18 修复 | [TALK3MIN_V28_CN.md](docs/TALK3MIN_V28_CN.md) | [TALK3MIN_V28_EN.md](docs/TALK3MIN_V28_EN.md) | 分时段稳定性、36 段全部提示词存档与双端重生成修复 |
+| 劣化分析总览（v2.0 – v2.8.0） | [DEGRADATION_ANALYSIS_CN.md](docs/DEGRADATION_ANALYSIS_CN.md) | [DEGRADATION_ANALYSIS_EN.md](docs/DEGRADATION_ANALYSIS_EN.md) | 连续解码、DiT 反馈漂移排查矩阵与演进路线 |
+| 口播模式与 Refresh V2 实测 | [REFRESH_V2_CN.md](docs/REFRESH_V2_CN.md) | [REFRESH_V2_EN.md](docs/REFRESH_V2_EN.md) | 自动调度、`PhaseDrift C`、静默窗与接缝像素复核 |
+
+<details>
+<summary>展开防劣化研究与实验档案（7 份中英双语报告，历史/探索阶段）</summary>
+
+| 报告 | 中文 | English | 范围与结论 |
+| :--- | :---: | :---: | :--- |
+| 10+2 首段历史替换原型（v1） | [ROOT_HISTORY_REFRESH_CN.md](docs/ROOT_HISTORY_REFRESH_CN.md) | [ROOT_HISTORY_REFRESH_EN.md](docs/ROOT_HISTORY_REFRESH_EN.md) | Shot 5→6 早期固定机位原型，后续演进为 Refresh V2 |
+| 交接尾段历史纹理控制提案 | [ADAPTIVE_CONTINUATION_CN.md](docs/ADAPTIVE_CONTINUATION_CN.md) | [ADAPTIVE_CONTINUATION_EN.md](docs/ADAPTIVE_CONTINUATION_EN.md) | v2.3.1 离线诊断提案与长链验收协议（未作首选升级） |
+| 真实 H3 权重单步传播实验 | [H3_PROPAGATION_STUDY_CN.md](docs/H3_PROPAGATION_STUDY_CN.md) | [H3_PROPAGATION_STUDY_EN.md](docs/H3_PROPAGATION_STUDY_EN.md) | 50 层 K/V 回填、早期 vs 中后期传播与精度对比 |
+| 运动与外观双路径原型 | [DUAL_PATH_CN.md](docs/DUAL_PATH_CN.md) | [DUAL_PATH_EN.md](docs/DUAL_PATH_EN.md) | 注意力组重分配诊断（无稳定净收益，未接入正式节点） |
+| 顺序续写与父段去噪轨迹 | [SEQUENTIAL_HISTORY_CN.md](docs/SEQUENTIAL_HISTORY_CN.md) | [SEQUENTIAL_HISTORY_EN.md](docs/SEQUENTIAL_HISTORY_EN.md) | VAE 交接复核、直线回放否定与末期纹理突增检测 |
+| VAE 往返均值校正与回测设计 | [H3_CYCLE_STUDY_CN.md](docs/H3_CYCLE_STUDY_CN.md) | [H3_CYCLE_STUDY_EN.md](docs/H3_CYCLE_STUDY_EN.md) | 否定固定均值校正，提出同镜头过去段回测方案 |
+| H3 长视频论文复核与协方差回放 | [H3_PAPERS_TAIL_PC_CN.md](docs/H3_PAPERS_TAIL_PC_CN.md) | [H3_PAPERS_TAIL_PC_EN.md](docs/H3_PAPERS_TAIL_PC_EN.md) | RH-H3 Infinite 等论文复核与 15 处交接点回放 |
+
+</details>
+
+---
+
+<a id="changelog"></a>
+
+## 更新日志
+
+### v2.8.0 · 闭环 21D 锚定、默认 One-Take、轻量模式防劣化与口播音频修复
+
+- 新增 [`pipeline/closed_loop_21d_anchor.py`](pipeline/closed_loop_21d_anchor.py)（`OUTER_SAMPLE` 包装器，`+0.0s`）：在严格正交 21D 子空间（`P21 = I - U_rgb @ U_rgb.T`）执行相位对齐均值收缩、单边小特征值协方差上限与三频段空间频谱锚定，配合 4 步余弦接缝渐变与双构图变化保护（大拉远自动旁路），前缀比特级不变。
+- [`pipeline/root_photo_anchor.py`](pipeline/root_photo_anchor.py) 默认调整为 `strength=1.0, ramp_steps=4`（`Fixed Shot Keystone` 保持 `0.75, ramp=10`）；同步整合采样内 `Uni21D` 频谱锚定（[`pipeline/uni21d_spectral_anchor.py`](pipeline/uni21d_spectral_anchor.py)）与口播多关键帧 `Ref2V-MultiKey`。
+- 新建续写配置节点默认切换为 `One-Take`（旧工作流保持原设置）；`Off (Default)` 升级为 Light Guard，无外部 `ref_video` 且 `spectral_clamp_strength <= 0` 时默认启用闭环 21D + `3D-RGB (1.0, ramp=4)`。
+- 修复口播音频开头/尾部稳定性：`Talking Head` 与 `One-Take` 在 `Auto` 音频模式（无外部 `ref_audio`）下尊重 `audio_feather_ticks=0`；[`pipeline/refresh_v2.py`](pipeline/refresh_v2.py) 新增 `select_quiet_window` 在首段默认尾部人声较响时改选更安静的 phase-0 窗口。数据见[防劣化实测](#anti-degradation)与[完整对照报告](docs/REF2V_LATENT_REFRESH_CN.md#35-v273--v280-闭环-21d-锚定与-50-秒五方对照)。
+- 双端重生成（`bridge`）仅限桥接分支的三项修复（零影响正常前向续写）：[`pipeline/anchor_sink.py`](pipeline/anchor_sink.py) 修复 `is_bridge` 下 `p_idx` 相位偏移 `bridge_keep_steps % 5` 导致的周期闪烁；[`pipeline/latent_stitcher.py`](pipeline/latent_stitcher.py) 将 `load_bridge_context` 右端锁定上限从 `22f` 对齐至 `39f`；[`nodes.py`](nodes.py) 为桥接分支补接 `[Bridge Ref2V-Latent]`。
 
 ### v2.7.2 · 纯 3D-RGB 光度根锚定（防渐进变暗）
 
-- 新增 [`pipeline/root_photo_anchor.py`](pipeline/root_photo_anchor.py)（`OUTER_SAMPLE` 包装器）：仅在实测 `minimax_h3_video_vae_fp16` 的 3D 线性 RGB 子空间内按相位（`p0` / `p1..4`）对齐场景首段低频亮度与对比度，并通过岭回归伪逆回投，21D 正交纹理/结构/运动子空间零扰动，受保护前缀比特级不变。
-- 内置双保护机制：同号高光保护（仅在中位数 `q50` 与高光 `q90` 同向偏移时施加限幅移位/缩放，避免大拉远景别过曝发灰）与大亮度差/切镜线性衰减（`mean(|q50_v - q50_r|)` 在 `0.35 → 0.60` 间衰减至 0），接缝处施加 10 步余弦平滑过渡。
-- 除 `Off (Default)` 外随 `Ref2V-Latent` 自动启用；当 `spectral_clamp_strength > 0`、接入外部 `ref_video` 或无场景首段时自动跳过。50 秒 10 段口播闭环中，第 2–10 段全局亮度 `Y` 稳定在 `137.47–138.29`（`v2.7.1` 第 10 段为 `128.83`）。[实现与三方对照](docs/REF2V_LATENT_REFRESH_CN.md#34-v272-纯-3d-rgb-光度根锚定防渐进变暗)
+- 新增 [`pipeline/root_photo_anchor.py`](pipeline/root_photo_anchor.py)：仅在实测 `minimax_h3_video_vae_fp16` 的 3D 线性 RGB 子空间内按相位对齐场景首段低频亮度与对比度，内置同号高光保护、大亮度差衰减（`0.35 → 0.60`）与 10 步余弦平滑过渡。[实现与三方对照](docs/REF2V_LATENT_REFRESH_CN.md#34-v272-纯-3d-rgb-光度根锚定防渐进变暗)
 
 ### v2.7.1 · One-Take 智能刷新、Ref2V-Latent 与全局音画对齐
 
-- 新增 **一镜到底（One-Take）** 预设与门控刷新模式：采样前比较场景首段与交接历史，仅在漂移、构图和运动满足阈值时按噪声调度刷新较早历史，保留末两步与父段音频。
-- 全模式（除 `Off (Default)`）接入 **Ref2V-Latent**：在文本编码后直接复用 Clip Bin 首段视频潜变量（`target_t <= 42` 取 12 步、`target_t > 42` 取 7 步），追加至 `minimax_refs` 末尾作为非时间轴外观参考；外部 `ref_video`、遮罩重绘、桥接与头部裁切首段自动跳过。[实现与实测](docs/REF2V_LATENT_REFRESH_CN.md)
-- 新增 **全局精确 Audio Tick 网格与亚 tick 音频 RoPE 补偿**：续写按全局视频帧区间分配整数音频 tick（按需调整目标 `audio_t` ±1 tick 并对 `audio` / `cond_audio` 施加 `-1/3 / 0 / +1/3` RoPE 相位偏移），消除 `158f/39f`、`141f/56f` 等组合在长链续写中的累积音画漂移；对未携带新元数据的旧存档，连续解码时自动启用分段连续微重采样兜底。
+- 新增 `One-Take` 门控刷新预设，以及除 `Off (Default)` 外全模式接入的 `Ref2V-Latent` 非时间轴首段潜变量参考。[实现与实测](docs/REF2V_LATENT_REFRESH_CN.md)
+- 新增全局精确 Audio Tick 网格与亚 tick 音频 RoPE 补偿（`-1/3 / 0 / +1/3` 偏移）；旧存档导出时自动启用分段微重采样兜底。
 
 ### v2.7.0 · 口播模式与自适应历史刷新
 
-- 在续写配置中选 **口播模式**。应用器沿镜头树找到当前场景首段，保留父段接缝附近的动作和声音。旧版固定机位工作流继续使用 Keystone。
-- Auto 读取实际采样调度和重叠长度，Euler 可按预测稳定性校正漂移。其他采样器仅刷新历史。已用 DMAD 4 步、6+1 步和 Ref2V Turbo 8 步验证。
-- 新增独立实验节点 `MiniMax H3 Refresh V2`，可选择窗口、时间间隔与 Legacy 7。[技术说明与实测](docs/REFRESH_V2_CN.md)
-
-### v2.6.0 · 遮罩重绘（实验）与 SAM 3.1 示例工作流
-
-- 新增[遮罩重绘（实验）](#mask-edit)：在故事板树谱切至 **遮罩重绘** 模式，仅需增加两根线（`video_frames → images`、`MASK → mask`）即可对已有镜头做局部音画保留重绘，切回 **自动续写** 时服务端自动跳过私有遮罩分支，无需断线。
-- 支持自动局部裁剪、像素/时间扩张、Latent 空间内向羽化、反选（缺帧自动保护）以及上下文解码器与归档器的完整画幅自动回贴。
-- 待重绘卡片支持独立的**锁前 / 锁后**邻接镜头锁定，重绘新版可作为独立版本另存并无损接回后续镜头。
-- 新增开箱即用的 SAM 3.1 遮罩重绘示例工作流 [`examples/MiniMaxH3_Mask_Edit_SAM31.json`](examples/MiniMaxH3_Mask_Edit_SAM31.json)。
-
-### v2.5.2 · 自动居中裁切导入、去周期闪烁与闭环接缝修复
-
-- 视频导入改为自动适配：小幅比例差（裁切损失 ≤ 10%，如 32 像素对齐）自动居中裁切不引入黑边；大比例差自动补黑边保留构图。
-- 尾接续/闭环校准升级为同相位（0..4）9 通道光度 + 末端全 24 通道全局对齐 + 宏观 2D 光照场与结构/运动双门控中尺度局部色差收敛，并补齐左缝护栏。
-- 根锚定光度校准改为跨周期步进连续线性插值且 `p0` 跟随相邻 `p1..4`，减少开启 `spectral_clamp_strength` 时的 17 帧周期亮度轻闪。
-- 含外部 `ref_video`（`ref2va`）的续写镜头启用 `Deep Sink` 时自动跳过 FL2VA `cond` 静态关键帧注入，避免末尾姿态吸附回首段参考帧。
-
-### v2.5.1 · 修复接续亮色漂移与闭环接缝
-
-- 按实测 `minimax_h3_video_vae_fp16` 响应修正了 H3 视频色彩通道权重，并去除纯参考图模式下的全局背景色均值偏移。
-- 尾接续/闭环模式挂载防劣化、目标端光影权重与端点亮色渐变校准；`Fixed Shot Keystone` 补齐采样后根锚定光度校准。
-- 尾接续右侧锁定上下文上限从 22 帧提升至 39 帧，闭环导出自动补入首尾缓冲帧一起解码再裁切。
-- `spectral_clamp_strength` 默认值调整为 `0.0`（按需开启）。
+- 新增 `Talking Head` 预设与独立实验节点 `MiniMax H3 Refresh V2`；Auto 读取实际采样调度和重叠长度，Euler 支持预测稳定性纠偏。[技术说明与实测](docs/REFRESH_V2_CN.md)
 
 <details>
-<summary><b>查看早期版本（v2.5.0 – v2.2.0）</b></summary>
+<summary>查看早期版本（v2.6.0 – v2.2.0）</summary>
 
-- **v2.5.0**：新增[外部视频导入为镜头](#import-video)（支持 IN/OUT 选区、24fps 网格对齐与自动分辨率匹配）。
+- **v2.6.0**：新增[遮罩重绘（实验）](#mask-edit)与 SAM 3.1 示例工作流 [`examples/MiniMaxH3_Mask_Edit_SAM31.json`](examples/MiniMaxH3_Mask_Edit_SAM31.json)。
+- **v2.5.2**：视频导入支持自动居中裁切（裁切损失 ≤ 10% 不留黑边）；升级桥接/闭环末端校准；根锚定跨周期线性插值降低 17 帧轻闪；含外部 `ref_video` 时 `Deep Sink` 自动跳过静态 FL2VA 注入。
+- **v2.5.1**：按实测 `minimax_h3_video_vae_fp16` 修正 RGB 通道权重；右端锁上下文上限提升至 39 帧并补齐闭环 Halo 解码；`spectral_clamp_strength` 默认设为 `0.0`。
+- **v2.5.0**：新增[外部视频导入为镜头](#import-video)（IN/OUT 选区、24 fps 网格对齐与自动分辨率匹配）。
 - **v2.4.0**：新增[指定尾部上下文](#tail-context)（首尾闭环循环、跨支线桥接、尾锁新片头与中段截断直连）。
 - **v2.3.1**：支持片段原地改名、详情窗左右分栏、提示词直复制与切镜串联顺序调整/重置。
 - **v2.3.0**：支持通过 `clip_bin_config.json` 或 `MINIMAX_CLIP_BIN_DIR` 自定义媒体库根目录，收紧本地路径校验。
@@ -344,7 +413,9 @@ node tests/test_continuation_ui.mjs
 
 ---
 
-## 🙏 致谢与许可证
+<a id="acknowledgements"></a>
+
+## 致谢与许可证
 
 特别感谢以下贡献者与开源项目的启发和参考：
 
