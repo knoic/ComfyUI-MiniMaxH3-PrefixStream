@@ -358,7 +358,6 @@ function setupCacheConfigWidget(node) {
         { key: "off", value: RAW_ANCHOR_MODES.off, labelKey: "anchorOff", subKey: "anchorOffSub", titleKey: "anchorOffTitle" },
         { key: "smart", value: RAW_ANCHOR_MODES.smart, labelKey: "anchorSmart", subKey: "anchorSmartSub", titleKey: "anchorSmartTitle" },
         { key: "deep", value: RAW_ANCHOR_MODES.deep, labelKey: "anchorDeep", subKey: "anchorDeepSub", titleKey: "anchorDeepTitle" },
-        { key: "rope", value: RAW_ANCHOR_MODES.rope, labelKey: "anchorRoPE", subKey: "anchorRoPESub", titleKey: "anchorRoPETitle" },
         { key: "talk", value: RAW_ANCHOR_MODES.talk, labelKey: "anchorKeystone", subKey: "anchorKeystoneSub", titleKey: "anchorKeystoneTitle" },
     ];
     const anchorBtns = anchorDefs.map(def => {
