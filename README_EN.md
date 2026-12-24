@@ -125,18 +125,36 @@ https://github.com/user-attachments/assets/6366a7d1-8607-4f9c-bf29-95c7ac4cd92b
 | Layer | Module | Mechanism | Overhead |
 | :--- | :--- | :--- | :---: |
 | **1. Decode & A/V Sync** | `Clip Bin Lineage Decode` / `Context AV VAE Decode` | Lossless stitching in AV latent space, followed by a single continuous Video VAE pass + chunked BigVGAN Halo audio decoding (`256 core + 32 halo` + global peak normalization; wrap-around Halo on closed loops), plus a global integer Audio Tick grid & sub-tick RoPE phase compensation (`-1/3 / 0 / +1/3`) | Reduces cold-start seams & cumulative A/V drift |
-| **2. Non-Timeline Appearance** | [`pipeline/ref2v_latent_inject.py`](pipeline/ref2v_latent_inject.py) | `Ref2V-Latent` / `Ref2V-MultiKey` reuses clean phase-0 scene-root video latents (`12` or `7` steps; multi-keyframe for Talking Head) appended to the tail of `minimax_refs` — no prompt edits or VAE round-trips | +7 / +12 ref steps (skipped with external `ref_video`) |
-| **3. In-Loop Stability** | [`pipeline/refresh_v2.py`](pipeline/refresh_v2.py) · [`pipeline/uni21d_spectral_anchor.py`](pipeline/uni21d_spectral_anchor.py) | Keeps the last 2 video steps and parent audio; `select_quiet_window` reduces loud root-tail lip/audio clashes; `Auto` audio respects `audio_feather_ticks=0`; `Uni21D` constrains 21D spectral inflation inside sampling | 0 extra NFE |
-| **4. Post-Sample Orthogonal Loop (v2.8.0)** | [`pipeline/closed_loop_21d_anchor.py`](pipeline/closed_loop_21d_anchor.py) · [`pipeline/root_photo_anchor.py`](pipeline/root_photo_anchor.py) | Orthogonal `OUTER_SAMPLE` decomposition (`P21 = I - U_rgb @ U_rgb.T`, 3D-RGB leakage `< 1e-5`): 21D mean contraction + one-sided minor-eigenvector covariance cap (keeps top `6`) + 3-band spectral anchor; 3D linear RGB exposure lock (`1.0, ramp=4`); dual framing-change guards auto-bypass wide pullbacks, bit-exact prefix | `+0.0s` (0 extra VRAM/tokens/NFE) |
+| **2. In-Loop Stability** | [`pipeline/refresh_v2.py`](pipeline/refresh_v2.py) · [`pipeline/uni21d_spectral_anchor.py`](pipeline/uni21d_spectral_anchor.py) | Keeps the last 2 video steps and parent audio while overwriting the first `10` video latent steps with root history (`select_quiet_window` reduces lip/audio clashes); `Uni21D` constrains 21D spectral changes inside sampling (`v2.8.2` adds 21D scene-change taper `0.18 → 0.38`) | `0` extra tokens / NFE |
+| **3. Post-Sample Orthogonal Loop** | [`pipeline/closed_loop_21d_anchor.py`](pipeline/closed_loop_21d_anchor.py) · [`pipeline/root_photo_anchor.py`](pipeline/root_photo_anchor.py) · [`pipeline/rolling_scene_anchor.py`](pipeline/rolling_scene_anchor.py) | Orthogonal `OUTER_SAMPLE` decomposition (`P21 = I - U_rgb @ U_rgb.T`, 3D-RGB leakage `< 1e-5`): 21D mean contraction + one-sided minor-eigenvector covariance cap (keeps top `6`) + 3-band spectral anchor; 3D linear RGB exposure lock (`1.0, ramp=4`; `v2.8.2` adds 21D scene-change taper plus all-channel RGB sign & `chroma_gap` guards); `v2.8.3` adds Rolling Scene Anchor & `same_scene_verified` for `One-Take`, bit-exact prefix | `+0.0s` (0 extra VRAM/tokens/NFE) |
+| **4. Non-Timeline Appearance** | [`pipeline/ref2v_latent_inject.py`](pipeline/ref2v_latent_inject.py) | `Ref2V-Latent` / `Ref2V-MultiKey` appends phase-0 scene-root video latents to the tail of `minimax_refs` for extra appearance/multi-angle reference (no prompt edits or VAE round-trips) | +7 / +8 / +12 ref steps (skipped with external `ref_video` or on `One-Take` move/roll) |
 
-### Continuation Presets (v2.8.0)
+> Role split (on the samples below): luminance stability and 21D mean/variance control are primarily handled by Layers 2–3 (`RefreshV2 + Uni21D + ClosedLoop21D + RootPhoto`). Layer 4 (`Ref2V`) acts mainly as an appearance reference; alone in the bamboo test below, it still darkened and drifted in 21D space.
+
+### Continuation Presets (v2.8.3)
 
 | Preset | Best For | Active Strategy | Extra Cost |
 | :--- | :--- | :--- | :---: |
-| **One-Take (Default)** | Moving camera, long single takes, ref-guided clips | Gated `RefreshV2` + `Ref2V-Latent` + in-loop `Uni21D` + `ClosedLoop21D` + `3D-RGB (1.0, ramp=4)` | Low (+7/+12 ref steps, loop `+0.0s`) |
-| **Talking Head** | Single-speaker close-ups (39f overlap recommended) | Quiet-window `RefreshV2` + `PhaseDrift C` + `Ref2V-MultiKey` + `Uni21D` + `ClosedLoop21D` + `3D-RGB (1.0, ramp=4)` | Low (loop `+0.0s`) |
+| **One-Take (Default)** | Moving camera, multi-scene long takes, ref-guided clips | `framing >= 0.90`: gated `RefreshV2` + `Ref2V-Latent` + `Uni21D`; `< 0.90`: skips `Ref2V`/`Uni21D`; `< 0.65`: also skips `ClosedLoop21D`/`RootPhoto`; after 2 settled clips in a new scene with sufficient sharpness, rolls `scene_root` automatically (`RefreshV2 + Uni21D + ClosedLoop21D + RootPhoto`, no `Ref2V`) | Comparable to unanchored on rolled scenes (~`0.5s` diff on `S7/S8`) |
+| **Talking Head** | Single-speaker close-ups (39f overlap recommended) | Quiet-window `RefreshV2` + `PhaseDrift C` + `Ref2V-MultiKey` + `Uni21D` + `ClosedLoop21D` + `3D-RGB (1.0, ramp=4)` (keeps default `MultiKey`) | Low (+8 ref steps, loop `+0.0s`) |
 | **No-Ref 60s+ (Deep Sink)** | Pure T2V long chains without `ref_img` / `ref_video` | Constant `51f` relative RoPE + `Ref2V-Latent` + `ClosedLoop21D` + `3D-RGB (1.0, ramp=4)` (`Uni21D` when `tail_noise_aug=0`) | Low (loop `+0.0s`) |
 | **Off (Light Guard)** | Pure parent timeline, zero extra VRAM/tokens | `ClosedLoop21D` + `3D-RGB (1.0, ramp=4)` only (no `RefreshV2` / `Ref2V` / `Uni21D`) | `+0.0s` / 0 extra VRAM/tokens |
+
+> Legacy `Origin 1f (Global RoPE)` is hidden from the Config Studio UI (the backend enum stays supported for older workflows).
+
+### Additional Checks: Rolling Scene Anchor (v2.8.3) & No-`Ref2V`
+
+Measured on a single character (Huang Rong) with fixed seeds and scripts; other subjects and camera paths should be checked separately.
+
+- **Settled bamboo sequence (`896×576`, `S5–S8`, identical `S1–S4` and seeds)**:
+
+| Variant (`S8` / `S5→S8` trend) | `S7/S8` Time | `21D` Full / Tail | `mean_L2` | `ch16_d` | `stdR 0–13 / 14–23` | Luma `Y` | `LapCtr` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `v2.8.2` (anchors off after leaving root) | `80.3s / 80.3s` | 13.86% / 12.82% | 1.3625 | +0.9254 | 0.939 / 1.095 | 91.07 → 83.47 | 107.2 |
+| `Ref2V-Latent` only (Rolling V1) | `88.5s / 88.7s` | 14.07% / 14.17% | 1.2879 | +0.8483 | 0.941 / 1.082 | 91.76 → 84.49 | 110.3 |
+| `v2.8.3` Rolling + 4 layers (no `Ref2V`) | `80.7s / 80.8s` | 4.66% / 3.69% | 0.0496 | -0.0002 | 0.998 / 1.004 | 99.58 → 100.17 | 136.3 |
+
+- **50-second 10-shot Talking Head without `Ref2V`** (`608×832`, matched `Shot 1` and seeds): keeping the 4 layers without `Ref2V-MultiKey` gave `Shots 2–10` averages of `21D` 15.93% (vs 17.21%), `mean_L2` 0.0454 (vs 0.0407), `Y` 139.76 (vs 140.16), and `seam_raw` 1.104 (vs 1.121). `S8–S10` showed a slight `L2` rise (0.0605 / 0.0668 / 0.0627 vs 0.0511 / 0.0407 / 0.0460) and 3-minute chains were not tested without `Ref2V`, so `Talking Head` retains `Ref2V-MultiKey` by default.
 
 <details>
 <summary>Deep dive: continuous decoding rationale, additional guards, and auto-skip rules</summary>
@@ -379,12 +397,12 @@ node tests/test_continuation_ui.mjs
 
 - **Added [`pipeline/rolling_scene_anchor.py`](pipeline/rolling_scene_anchor.py) and enabled it by default in `One-Take`** ([`nodes.py`](nodes.py)): once two consecutive clips leave the current root (`framing < 0.65`), share settled framing (`adj_framing >= 0.85`), and pass the sharpness check (`>= 0.70×` old root), the confirmed settled clip is promoted as the new local `scene_root` with the zero-extra-token 4-layer stack (`RefreshV2 + Uni21D + ClosedLoop21D + RootPhoto`, skipping `Ref2V-Latent`).
 - **Added `same_scene_verified` flag** ([`pipeline/closed_loop_21d_anchor.py`](pipeline/closed_loop_21d_anchor.py), [`pipeline/root_photo_anchor.py`](pipeline/root_photo_anchor.py), [`pipeline/uni21d_spectral_anchor.py`](pipeline/uni21d_spectral_anchor.py)): defaults to `False` (zero change to existing modes) and prevents the `0.18 → 0.38` taper from prematurely shutting off inside a verified settled rolled scene (`framing >= 0.90`).
-- **Verified benchmark** (`896×576` red corridor → settled bamboo forest `S5–S8` vs `v2.8.2`): `mean_L2` `1.3625 → 0.0496` (**-96.4%**), `ch16` `+0.9254 → -0.0002` (**-99.98%**), `21D` `13.86% → 4.66%` (**-66.4%**), luma `Y` `91.07 → 83.47` (`-7.60`) → **`99.58 → 100.17`** (`+0.59`), sharpness `+27.1%`, overhead `+0.5s`. `Talking Head` mode is unchanged.
+- **Single-sample measurement** (`896×576` red corridor → settled bamboo forest `S5–S8`, vs `v2.8.2`): `mean_L2` `1.3625 → 0.0496`, `ch16` `+0.9254 → -0.0002`, `21D` `13.86% → 4.66%`, luma `Y` `91.07 → 83.47` vs `99.58 → 100.17`, `LapCtr` `107.2 → 136.3`, `S7/S8` time `80.3s → 80.7–80.8s`. `Talking Head` mode is unchanged.
 
 ### v2.8.2 · One-Take framing gates, pullback fix & cross-scene color guard
 
-- **Framing and scene-change gating for `One-Take`** ([`nodes.py`](nodes.py)): reuses `history_scores()` to skip `Ref2V-Latent` and `Uni21D` when `framing < 0.90` (preventing moving-camera pullback toward Shot 1 while saving extra video-token overhead), and also bypasses `ClosedLoop21D` and `RootPhoto` when `framing < 0.65` (preserving zero-cost protection on minor turns in `0.65–0.90`).
-- **Fixed cross-scene magenta cast and amplified `16×16 / 32×32` VAE block seams** ([`pipeline/root_photo_anchor.py`](pipeline/root_photo_anchor.py)): added the 21D scene-change taper (`0.18 → 0.38`), required all 3 RGB channels to agree in shift sign, and tapered on `chroma_gap` (`0.06 → 0.12`). Verified zero regression across all 35 continuations of the 3-minute Talking Head benchmark.
+- **Framing and scene-change gating for `One-Take`** ([`nodes.py`](nodes.py)): reuses `history_scores()` to skip `Ref2V-Latent` and `Uni21D` when `framing < 0.90` (reducing moving-camera pullback toward Shot 1 while saving extra video-token overhead), and also bypasses `ClosedLoop21D` and `RootPhoto` when `framing < 0.65` (preserving zero-cost protection on minor turns in `0.65–0.90`).
+- **Fixed cross-scene magenta cast and amplified `16×16 / 32×32` VAE block seams** ([`pipeline/root_photo_anchor.py`](pipeline/root_photo_anchor.py)): added the 21D scene-change taper (`0.18 → 0.38`), required all 3 RGB channels to agree in shift sign, and tapered on `chroma_gap` (`0.06 → 0.12`). Checked across all 35 continuations of the 3-minute Talking Head benchmark with no regression observed.
 - **Added 21D scene-change taper to in-loop `Uni21D`** ([`pipeline/uni21d_spectral_anchor.py`](pipeline/uni21d_spectral_anchor.py)): tapers `mean_d_rms` from `0.18 → 0.38` so new scenes are not pulled back toward Shot 1's 21D statistics.
 
 ### v2.8.1 · Video sequences and scene-cut links

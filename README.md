@@ -125,18 +125,36 @@ https://github.com/user-attachments/assets/6366a7d1-8607-4f9c-bf29-95c7ac4cd92b
 | 层级 | 模块 | 作用机制 | 开销 |
 | :--- | :--- | :--- | :---: |
 | **1. 解码与音画基座** | `Clip Bin Lineage Decode` / `Context AV VAE Decode` | AV Latent 空间拼接后执行单次连续视频 VAE 解码 + BigVGAN 分块 Halo 音频解码（`256 core + 32 halo` + 全局峰值归一化，闭环导出自动首尾 Halo）；全局整数 Audio Tick 网格与亚 tick RoPE 相位补偿（`-1/3 / 0 / +1/3`） | 抑制冷启动接缝与累积音画漂移 |
-| **2. 非时间轴外观参考** | [`pipeline/ref2v_latent_inject.py`](pipeline/ref2v_latent_inject.py) | `Ref2V-Latent` / `Ref2V-MultiKey` 复用首段 phase-0 干净潜变量（`12` 或 `7` 步；口播使用多关键帧），追加至 `minimax_refs` 末尾，不改提示词、不做 VAE 往返 | +7 / +12 ref 步（外部 `ref_video` 跳过） |
-| **3. 采样内稳定** | [`pipeline/refresh_v2.py`](pipeline/refresh_v2.py) · [`pipeline/uni21d_spectral_anchor.py`](pipeline/uni21d_spectral_anchor.py) | 保留末两步视频历史与父段音频；`select_quiet_window` 降低首段尾部高音量人声冲突；`Auto` 音频尊重 `audio_feather_ticks=0`；`Uni21D` 采样内约束 21D 频谱膨胀 | 0 额外 NFE |
-| **4. 采样后正交闭环（v2.8.0）** | [`pipeline/closed_loop_21d_anchor.py`](pipeline/closed_loop_21d_anchor.py) · [`pipeline/root_photo_anchor.py`](pipeline/root_photo_anchor.py) | `OUTER_SAMPLE` 正交分解（`P21 = I - U_rgb @ U_rgb.T`，3D-RGB 泄漏 `< 1e-5`）：21D 均值收缩 + 单边小特征值协方差上限（保留前 `6` 维）+ 三频段频谱锚定；3D 线性 RGB 锁定曝光（`1.0, ramp=4`）；双构图保护自动旁路大拉远，前缀比特级不变 | `+0.0s`（0 额外显存/Token/NFE） |
+| **2. 采样内稳定** | [`pipeline/refresh_v2.py`](pipeline/refresh_v2.py) · [`pipeline/uni21d_spectral_anchor.py`](pipeline/uni21d_spectral_anchor.py) | 保留末两步视频历史与父段音频，覆写前 `10` 个时间步为首段画面（`select_quiet_window` 降音唇冲突）；`Uni21D` 采样内约束 21D 频谱变化（`v2.8.2` 新增 21D 换景衰减 `0.18 → 0.38`） | `0` 额外 Token / NFE |
+| **3. 采样后正交闭环** | [`pipeline/closed_loop_21d_anchor.py`](pipeline/closed_loop_21d_anchor.py) · [`pipeline/root_photo_anchor.py`](pipeline/root_photo_anchor.py) · [`pipeline/rolling_scene_anchor.py`](pipeline/rolling_scene_anchor.py) | `OUTER_SAMPLE` 正交分解（`P21 = I - U_rgb @ U_rgb.T`，3D-RGB 泄漏 `< 1e-5`）：21D 均值收缩 + 单边小特征值协方差上限（保留前 `6` 维）+ 三频段频谱锚定；3D 线性 RGB 约束曝光（`1.0, ramp=4`，`v2.8.2` 补齐 21D 换景衰减与 RGB 三通道同向/色差保护）；`v2.8.3` 在 `One-Take` 下支持动态场景锚点滚转与 `same_scene_verified`，前缀比特级不变 | `+0.0s`（0 额外显存/Token/NFE） |
+| **4. 非时间轴外观参考** | [`pipeline/ref2v_latent_inject.py`](pipeline/ref2v_latent_inject.py) | `Ref2V-Latent` / `Ref2V-MultiKey` 复用首段 phase-0 潜变量追加至 `minimax_refs` 末尾，补充外观/多角度参考（不改提示词、不做 VAE 往返） | +7 / +8 / +12 ref 步（外部 `ref_video` 或 `One-Take` 换景/滚转时跳过） |
 
-### 续写预设矩阵（v2.8.0）
+> 角色分工（基于下表样本）：亮度保持与 21D 均值/方差收敛主要由层 2、层 3（`RefreshV2 + Uni21D + ClosedLoop21D + RootPhoto`）承担；层 4（`Ref2V`）偏向外观参考，在本次竹林样本中单独开启时仍出现明显变暗与 21D 偏移。
+
+### 续写预设矩阵（v2.8.3）
 
 | 预设 | 适用场景 | 启用策略 | 额外开销 |
 | :--- | :--- | :--- | :---: |
-| **One-Take（一镜到底，默认）** | 常规运镜、多场景长镜、带参考图续写 | 门控 `RefreshV2` + `Ref2V-Latent` + 采样内 `Uni21D` + `ClosedLoop21D` + `3D-RGB (1.0, ramp=4)` | 低（+7/+12 ref 步，闭环 `+0.0s`） |
-| **Talking Head（口播模式）** | 单人近景讲话（建议重叠 39 帧） | 静默窗 `RefreshV2` + `PhaseDrift C` + `Ref2V-MultiKey` + `Uni21D` + `ClosedLoop21D` + `3D-RGB (1.0, ramp=4)` | 低（闭环 `+0.0s`） |
+| **One-Take（一镜到底，默认）** | 运镜、多场景长镜、带参考图续写 | `framing >= 0.90` 启用门控 `RefreshV2` + `Ref2V-Latent` + `Uni21D`；`< 0.90` 跳过 `Ref2V`/`Uni21D`；`< 0.65` 同步跳过 `ClosedLoop21D`/`RootPhoto`；离开旧景连续 2 段停稳且清晰度达标后滚转新 `scene_root`（挂载 `RefreshV2 + Uni21D + ClosedLoop21D + RootPhoto`，不挂 `Ref2V`） | 滚转后与关闭锚点相近（样本中 `S7/S8` 差约 `0.5s`） |
+| **Talking Head（口播模式）** | 单人近景讲话（建议重叠 39 帧） | 静默窗 `RefreshV2` + `PhaseDrift C` + `Ref2V-MultiKey` + `Uni21D` + `ClosedLoop21D` + `3D-RGB (1.0, ramp=4)`（保留默认 `MultiKey`） | 低（+8 ref 步，闭环 `+0.0s`） |
 | **No-Ref 60s+（Deep Sink）** | 无 `ref_img` / `ref_video` 纯文生视频长链 | 恒定 `51f` 相对 RoPE + `Ref2V-Latent` + `ClosedLoop21D` + `3D-RGB (1.0, ramp=4)`（`tail_noise_aug=0` 时启用 `Uni21D`） | 低（闭环 `+0.0s`） |
 | **Off（Light Guard 轻量模式）** | 完全保留父段历史、零额外显存/Token | 仅 `ClosedLoop21D` + `3D-RGB (1.0, ramp=4)`（无 `RefreshV2` / `Ref2V` / `Uni21D`） | `+0.0s` / 0 额外显存/Token |
+
+> 旧版 `Origin 1f (Global RoPE)` 已从面板隐藏（后端枚举保留以兼容旧工作流）。
+
+### 补充对照：跨场景滚转（v2.8.3）与去 `Ref2V`
+
+以下为单角色（黄蓉）、单组种子、固定实验脚本下的实测数据，其他素材与运镜组合需单独复核。
+
+- **竹林停稳 4 段（`896×576`，`S5–S8`，共用同一份 `S1–S4` 与种子）**：
+
+| 方案（末段 `S8` / `S5→S8` 趋势） | `S7/S8` 单段耗时 | `21D` 全 / 尾 | `mean_L2` | `ch16_d` | `stdR 0–13 / 14–23` | 亮度 `Y` | `LapCtr` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `v2.8.2`（离开起点后锚点关闭） | `80.3s / 80.3s` | 13.86% / 12.82% | 1.3625 | +0.9254 | 0.939 / 1.095 | 91.07 → 83.47 | 107.2 |
+| 仅 `Ref2V-Latent`（Rolling V1） | `88.5s / 88.7s` | 14.07% / 14.17% | 1.2879 | +0.8483 | 0.941 / 1.082 | 91.76 → 84.49 | 110.3 |
+| `v2.8.3` 滚转 + 4 层（不挂 `Ref2V`） | `80.7s / 80.8s` | 4.66% / 3.69% | 0.0496 | -0.0002 | 0.998 / 1.004 | 99.58 → 100.17 | 136.3 |
+
+- **50 秒 10 段口播去 `Ref2V` 对照**（`608×832`，同源 `Shot 1` 与种子）：保留 4 层、去掉 `Ref2V-MultiKey` 时，`Shots 2–10` 均值 `21D` 15.93%（vs 17.21%）、`mean_L2` 0.0454（vs 0.0407）、`Y` 139.76（vs 140.16）、`seam_raw` 1.104（vs 1.121）；`S8–S10` 出现轻微 `L2` 回升（0.0605 / 0.0668 / 0.0627，vs 0.0511 / 0.0407 / 0.0460），且 3 分钟长链未测无 `Ref2V`，故口播模式保持默认 `Ref2V-MultiKey` 不变。
 
 <details>
 <summary>展开底层说明：连续解码原理、其余护栏与自动跳过条件</summary>
@@ -384,12 +402,12 @@ node tests/test_continuation_ui.mjs
 
 - **新增 [`pipeline/rolling_scene_anchor.py`](pipeline/rolling_scene_anchor.py) 并默认接入 `One-Take (智能刷新)`**（[`nodes.py`](nodes.py)）：连续 2 段离开旧场景（`framing < 0.65`）、相邻帧停稳（`adj_framing >= 0.85`）且清晰度达标（`>= 0.70×` 旧锚点）时，自动将新场景稳定段晋升为局部 `scene_root`，挂载零额外 Token 的 `RefreshV2 + Uni21D + ClosedLoop21D + RootPhoto` 四层保护（不重复挂 `Ref2V-Latent`）。
 - **新增 `same_scene_verified` 参数**（[`pipeline/closed_loop_21d_anchor.py`](pipeline/closed_loop_21d_anchor.py)、[`pipeline/root_photo_anchor.py`](pipeline/root_photo_anchor.py)、[`pipeline/uni21d_spectral_anchor.py`](pipeline/uni21d_spectral_anchor.py)）：默认 `False`（零影响现有模式），仅在滚转后 `framing >= 0.90` 已确认同场景时保持保护全开，防止累积漂移超过 `0.38` 后提前关断。
-- **实测收益**（`896×576` 红走廊走入绿竹林停稳连拍 `S5–S8`，对比 `v2.8.2`）：`mean_L2` 从 `1.3625 → 0.0496`（**-96.4%**）、`ch16` 从 `+0.9254 → -0.0002`（**-99.98%**）、`21D` 从 `13.86% → 4.66%`（**-66.4%**）、亮度 `Y` 从 `91.07 → 83.47`（`-7.60`）变为 **`99.58 → 100.17`**（`+0.59`）、锐度 `+27.1%`，耗时仅 `+0.5s`；口播模式（`Talking Head`）保持原样不变。
+- **单样本实测**（`896×576` 红走廊走入绿竹林停稳连拍 `S5–S8`，对比 `v2.8.2`）：`mean_L2` `1.3625 → 0.0496`、`ch16` `+0.9254 → -0.0002`、`21D` `13.86% → 4.66%`、亮度 `Y` 从 `91.07 → 83.47` 变为 `99.58 → 100.17`、`LapCtr` `107.2 → 136.3`，`S7/S8` 耗时 `80.3s → 80.7–80.8s`；口播模式（`Talking Head`）保持原样不变。
 
 ### v2.8.2 · One-Take 换景门控、防拉回与跨场景防偏色
 
-- **`One-Take (智能刷新)` 补齐构图/换景门控**（[`nodes.py`](nodes.py)）：复用 `history_scores()`，当 `framing < 0.90` 时自动跳过 `Ref2V-Latent` 与 `Uni21D`（消除长镜头推进被拉回起点的现象，并降低多余视频 Token 算力开销）；当 `framing < 0.65` 时进一步跳过 `ClosedLoop21D` 与 `RootPhoto`（避免跨场景拉色与干扰，`0.65–0.90` 的轻微转头/摇镜仍保留零开销防劣化保护）。
-- **修复跨场景紫红偏色与 `16×16 / 32×32` 解码块放大**（[`pipeline/root_photo_anchor.py`](pipeline/root_photo_anchor.py)）：补齐 21D 换景衰减（`0.18 → 0.38`）、RGB 三通道同向偏移约束及 `chroma_gap` 衰减（`0.06 → 0.12`），杜绝平均亮度相近但主色相反的场景（如红走廊切入绿竹林）出现单通道拉偏；同步验证口播模式（35/35 段）零退化。
+- **`One-Take (智能刷新)` 补齐构图/换景门控**（[`nodes.py`](nodes.py)）：复用 `history_scores()`，当 `framing < 0.90` 时自动跳过 `Ref2V-Latent` 与 `Uni21D`（减少长镜头推进被拉回起点的情况，并降低多余视频 Token 算力开销）；当 `framing < 0.65` 时进一步跳过 `ClosedLoop21D` 与 `RootPhoto`（避免跨场景拉色与干扰，`0.65–0.90` 的轻微转头/摇镜仍保留零开销防劣化保护）。
+- **修复跨场景紫红偏色与 `16×16 / 32×32` 解码块放大**（[`pipeline/root_photo_anchor.py`](pipeline/root_photo_anchor.py)）：补齐 21D 换景衰减（`0.18 → 0.38`）、RGB 三通道同向偏移约束及 `chroma_gap` 衰减（`0.06 → 0.12`），抑制平均亮度相近但主色相反的场景（如红走廊切入绿竹林）出现单通道拉偏；在 3 分钟口播基准（35/35 段）上未见退化。
 - **采样内 `Uni21D` 补齐 21D 换景衰减**（[`pipeline/uni21d_spectral_anchor.py`](pipeline/uni21d_spectral_anchor.py)）：`mean_d_rms` 在 `0.18 → 0.38` 间线性衰减至 0，避免跨场景被拉回首段 21D 均值与频谱。
 
 ### v2.8.1 · 连续导入与切镜串联
