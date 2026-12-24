@@ -7,7 +7,7 @@
 基于 Native Masked AV 实现音画同步逐段续写；通过 AV Latent 连续解码与零额外耗时闭环根锚定显著抑制长链纹理漂移、渐进变暗和接缝跳变，并提供 2D Canvas 故事板完成分叉、重拍、闭环与遮罩重绘。
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.8.2-blue.svg)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/tag/v2.8.2)
+[![Version](https://img.shields.io/badge/version-2.8.3-blue.svg)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/tag/v2.8.3)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-green.svg)]()
 [![Model](https://img.shields.io/badge/model-MiniMax--H3-orange.svg)]()
 
@@ -379,6 +379,12 @@ node tests/test_continuation_ui.mjs
 <a id="changelog"></a>
 
 ## 更新日志
+
+### v2.8.3 · One-Take 动态场景锚点滚转（Rolling Scene Anchor）
+
+- **新增 [`pipeline/rolling_scene_anchor.py`](pipeline/rolling_scene_anchor.py) 并默认接入 `One-Take (智能刷新)`**（[`nodes.py`](nodes.py)）：连续 2 段离开旧场景（`framing < 0.65`）、相邻帧停稳（`adj_framing >= 0.85`）且清晰度达标（`>= 0.70×` 旧锚点）时，自动将新场景稳定段晋升为局部 `scene_root`，挂载零额外 Token 的 `RefreshV2 + Uni21D + ClosedLoop21D + RootPhoto` 四层保护（不重复挂 `Ref2V-Latent`）。
+- **新增 `same_scene_verified` 参数**（[`pipeline/closed_loop_21d_anchor.py`](pipeline/closed_loop_21d_anchor.py)、[`pipeline/root_photo_anchor.py`](pipeline/root_photo_anchor.py)、[`pipeline/uni21d_spectral_anchor.py`](pipeline/uni21d_spectral_anchor.py)）：默认 `False`（零影响现有模式），仅在滚转后 `framing >= 0.90` 已确认同场景时保持保护全开，防止累积漂移超过 `0.38` 后提前关断。
+- **实测收益**（`896×576` 红走廊走入绿竹林停稳连拍 `S5–S8`，对比 `v2.8.2`）：`mean_L2` 从 `1.3625 → 0.0496`（**-96.4%**）、`ch16` 从 `+0.9254 → -0.0002`（**-99.98%**）、`21D` 从 `13.86% → 4.66%`（**-66.4%**）、亮度 `Y` 从 `91.07 → 83.47`（`-7.60`）变为 **`99.58 → 100.17`**（`+0.59`）、锐度 `+27.1%`，耗时仅 `+0.5s`；口播模式（`Talking Head`）保持原样不变。
 
 ### v2.8.2 · One-Take 换景门控、防拉回与跨场景防偏色
 

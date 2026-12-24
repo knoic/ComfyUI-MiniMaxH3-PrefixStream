@@ -49,6 +49,7 @@ def apply_pure_3d_rgb_photo_anchor(
     prefix_steps: int,
     strength: float = DEFAULT_ROOT_PHOTO_STRENGTH,
     ramp_steps: int = DEFAULT_ROOT_PHOTO_RAMP_STEPS,
+    same_scene_verified: bool = False,
 ) -> Tuple[torch.Tensor, Dict[str, Any]]:
     """Apply same-sign highlight-guarded pure 3D-RGB photometric anchoring.
 
@@ -108,7 +109,7 @@ def apply_pure_3d_rgb_photo_anchor(
         return ((cycles * w_m).sum(1) / w_m.sum(1)) @ p21
 
     scene_guard = 1.0
-    if int(r_clean.shape[2]) >= 5 and body_t >= 5:
+    if not same_scene_verified and int(r_clean.shape[2]) >= 5 and body_t >= 5:
         d21 = _phase_means_21(v_body, p_steps % 5) - _phase_means_21(r_clean, 0)
         d21_rms = float(d21.square().mean().sqrt().item())
         scene_guard = 1.0 if d21_rms <= 0.18 else max(0.0, 1.0 - (d21_rms - 0.18) / 0.20)
@@ -189,6 +190,7 @@ def attach_root_photo_anchor_wrapper(
     prefix_steps: int,
     strength: float = DEFAULT_ROOT_PHOTO_STRENGTH,
     ramp_steps: int = DEFAULT_ROOT_PHOTO_RAMP_STEPS,
+    same_scene_verified: bool = False,
 ) -> Any:
     """Attach (or clear when disabled) the pure 3D-RGB photometric anchor OUTER_SAMPLE wrapper."""
     cloned = model_patcher.clone() if hasattr(model_patcher, "clone") else model_patcher
@@ -210,6 +212,7 @@ def attach_root_photo_anchor_wrapper(
     p_steps = max(0, int(prefix_steps or 0))
     p_str = float(strength)
     p_ramp = max(1, int(ramp_steps))
+    p_verified = bool(same_scene_verified)
 
     def _outer_wrapper(executor, *args, **kwargs):
         out = executor(*args, **kwargs)
@@ -223,7 +226,12 @@ def attach_root_photo_anchor_wrapper(
             else:
                 parts = [out.clone()]
             parts[0], stats = apply_pure_3d_rgb_photo_anchor(
-                parts[0], root_v_cpu, prefix_steps=p_steps, strength=p_str, ramp_steps=p_ramp
+                parts[0],
+                root_v_cpu,
+                prefix_steps=p_steps,
+                strength=p_str,
+                ramp_steps=p_ramp,
+                same_scene_verified=p_verified,
             )
             if stats.get("applied"):
                 logger.info(

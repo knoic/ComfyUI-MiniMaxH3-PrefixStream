@@ -7,7 +7,7 @@
 Extend video and audio clip by clip with Native Masked AV. Continuous AV latent decoding and zero-overhead closed-loop root anchoring substantially reduce texture drift, progressive darkening, and seam jumps, paired with a 2D Canvas storyboard for branching, retakes, loops, and mask editing.
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.8.2-blue.svg)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/tag/v2.8.2)
+[![Version](https://img.shields.io/badge/version-2.8.3-blue.svg)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/tag/v2.8.3)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-green.svg)]()
 [![Model](https://img.shields.io/badge/model-MiniMax--H3-orange.svg)]()
 
@@ -374,6 +374,12 @@ node tests/test_continuation_ui.mjs
 <a id="changelog"></a>
 
 ## Changelog
+
+### v2.8.3 · Rolling Scene Anchor for multi-scene One-Take
+
+- **Added [`pipeline/rolling_scene_anchor.py`](pipeline/rolling_scene_anchor.py) and enabled it by default in `One-Take`** ([`nodes.py`](nodes.py)): once two consecutive clips leave the current root (`framing < 0.65`), share settled framing (`adj_framing >= 0.85`), and pass the sharpness check (`>= 0.70×` old root), the confirmed settled clip is promoted as the new local `scene_root` with the zero-extra-token 4-layer stack (`RefreshV2 + Uni21D + ClosedLoop21D + RootPhoto`, skipping `Ref2V-Latent`).
+- **Added `same_scene_verified` flag** ([`pipeline/closed_loop_21d_anchor.py`](pipeline/closed_loop_21d_anchor.py), [`pipeline/root_photo_anchor.py`](pipeline/root_photo_anchor.py), [`pipeline/uni21d_spectral_anchor.py`](pipeline/uni21d_spectral_anchor.py)): defaults to `False` (zero change to existing modes) and prevents the `0.18 → 0.38` taper from prematurely shutting off inside a verified settled rolled scene (`framing >= 0.90`).
+- **Verified benchmark** (`896×576` red corridor → settled bamboo forest `S5–S8` vs `v2.8.2`): `mean_L2` `1.3625 → 0.0496` (**-96.4%**), `ch16` `+0.9254 → -0.0002` (**-99.98%**), `21D` `13.86% → 4.66%` (**-66.4%**), luma `Y` `91.07 → 83.47` (`-7.60`) → **`99.58 → 100.17`** (`+0.59`), sharpness `+27.1%`, overhead `+0.5s`. `Talking Head` mode is unchanged.
 
 ### v2.8.2 · One-Take framing gates, pullback fix & cross-scene color guard
 

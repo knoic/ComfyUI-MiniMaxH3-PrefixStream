@@ -105,6 +105,7 @@ def compute_uni21d_step_correction(
     prev_state: Optional[Tuple[torch.Tensor, torch.Tensor]],
     gain: float = DEFAULT_UNI21D_GAIN,
     step_weight: float = 1.0,
+    same_scene_verified: bool = False,
 ) -> Tuple[Optional[torch.Tensor], Tuple[torch.Tensor, torch.Tensor], Dict[str, Any]]:
     """Compute one step's 21D orthogonal x0 correction delta (v_new = v - delta_x0 / sigma)."""
     skip_stats: Dict[str, Any] = {"applied": False, "phases": 0, "mean_rms": 0.0, "spec_rms": 0.0}
@@ -133,7 +134,7 @@ def compute_uni21d_step_correction(
 
     new_prev = (d.detach(), coarse.detach())
     d_rms = float(d.square().mean().sqrt().item())
-    scene_guard = 1.0 if d_rms <= 0.18 else max(0.0, 1.0 - (d_rms - 0.18) / 0.20)
+    scene_guard = 1.0 if (same_scene_verified or d_rms <= 0.18) else max(0.0, 1.0 - (d_rms - 0.18) / 0.20)
     eff_gain = float(gain) * scene_guard
     w = float(step_weight) * scene_guard
     if not is_consec or eff_gain <= 0.0 or w <= 0.0 or not bool(gate.any()):
@@ -189,6 +190,7 @@ def attach_uni21d_spectral_anchor_wrapper(
     root_video: Any,
     prefix_steps: int,
     gain: float = DEFAULT_UNI21D_GAIN,
+    same_scene_verified: bool = False,
 ) -> Any:
     """Attach (or clear when disabled) the Uni21D + 3-band spectral DIFFUSION/OUTER wrappers."""
     cloned = model_patcher.clone() if hasattr(model_patcher, "clone") else model_patcher
@@ -295,6 +297,7 @@ def attach_uni21d_spectral_anchor_wrapper(
                     prev_state=st["prev"],
                     gain=eff_gain,
                     step_weight=st["weights"][i],
+                    same_scene_verified=bool(same_scene_verified),
                 )
                 st["prev"] = new_prev
                 if delta_x0 is not None:

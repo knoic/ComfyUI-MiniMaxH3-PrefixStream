@@ -1142,11 +1142,38 @@ class MiniMaxPrefixCacheApplierNode:
             ref_balance = max(1.0, min(2.5, float(getattr(cfg, "ref_lighting_balance", 1.0) or 1.0)))
 
             scene_root = None
+            rolling_promoted = False
             try:
                 scene_root = _talking_head_root(ctx_target, v_ctx)
+                if (
+                    sink_mode == ONE_TAKE_MODE
+                    and scene_root is not None
+                    and not _has_video_reference(out_cond)
+                    and int(plan["context_steps"]) >= 7
+                ):
+                    src_info = ctx_target.get("minimax_clip_source") or {}
+                    src_proj, src_cid = src_info.get("project"), src_info.get("clip_id")
+                    if src_proj and src_cid:
+                        chain = resolve_branch_chain(src_proj, src_cid, load_project_index)
+                        if chain:
+                            rolled_root, roll_info = select_rolling_scene_root(
+                                chain,
+                                lambda cid: load_clip_asset(src_proj, cid)[0],
+                                tail_steps=int(plan["context_steps"]),
+                            )
+                            if rolled_root is not None and roll_info.get("promoted"):
+                                scene_root = rolled_root
+                                rolling_promoted = True
+                                logger.info(
+                                    "[One-Take Rolling] Active root=%s (initial=%s, promotions=%d)",
+                                    roll_info["active_root_id"],
+                                    roll_info["initial_root_id"],
+                                    roll_info["promotions"],
+                                )
             except (KeyError, IndexError, TypeError, ValueError, OSError, RuntimeError) as exc:
                 logger.warning("[Refresh] Could not load scene root: %s", exc)
                 scene_root = None
+                rolling_promoted = False
 
             use_clean_root_stack = (
                 is_root_ref2v_enabled(sink_mode)
@@ -1260,16 +1287,35 @@ class MiniMaxPrefixCacheApplierNode:
                 and not (tail_aug or spectral_clamp or cfg.video_context_denoise)
             )
 
+            has_ext_ref_video = _has_video_reference(out_cond)
+            one_take_same_framing = True
+            one_take_framing = None
+            if (
+                sink_mode == ONE_TAKE_MODE
+                and scene_root is not None
+                and not has_ext_ref_video
+                and int(plan["context_steps"]) >= 7
+            ):
+                ot_scores = history_scores(scene_root, out_v[:, :, :int(plan["context_steps"])])
+                if ot_scores is not None:
+                    one_take_framing = float(ot_scores[2])
+                    one_take_same_framing = one_take_framing >= 0.90
+            verified_same_rolled = bool(rolling_promoted and one_take_same_framing)
+
             if sink_mode in (TALKING_HEAD_MODE, ONE_TAKE_MODE):
                 one_take = sink_mode == ONE_TAKE_MODE
                 if tail_aug or spectral_clamp or cfg.video_context_denoise:
                     logger.warning("[Refresh] Skipped: turn off tail noise, clamp and context denoise")
-                elif one_take and (_has_video_reference(out_cond) or int(plan["context_steps"]) < 7):
+                elif one_take and (has_ext_ref_video or int(plan["context_steps"]) < 7):
                     logger.info("[One-Take] Keeping native history for video references or short overlaps")
                 else:
                     if scene_root is None:
                         logger.warning("[Refresh] No usable Clip Bin scene root; keeping native history")
-                    elif not one_take or should_refresh(scene_root, out_v[:, :, :int(plan["context_steps"])]):
+                    elif (
+                        not one_take
+                        or (verified_same_rolled and int(plan["context_steps"]) >= 12)
+                        or should_refresh(scene_root, out_v[:, :, :int(plan["context_steps"])])
+                    ):
                         quiet_start = None
                         if sink_mode == TALKING_HEAD_MODE:
                             try:
@@ -1293,19 +1339,6 @@ class MiniMaxPrefixCacheApplierNode:
                             phase_drift="Off" if (one_take or will_use_uni21d) else "C",
                         )
 
-            has_ext_ref_video = _has_video_reference(out_cond)
-            one_take_same_framing = True
-            one_take_framing = None
-            if (
-                sink_mode == ONE_TAKE_MODE
-                and scene_root is not None
-                and not has_ext_ref_video
-                and int(plan["context_steps"]) >= 7
-            ):
-                ot_scores = history_scores(scene_root, out_v[:, :, :int(plan["context_steps"])])
-                if ot_scores is not None:
-                    one_take_framing = float(ot_scores[2])
-                    one_take_same_framing = one_take_framing >= 0.90
             if is_root_ref2v_enabled(sink_mode) and scene_root is not None:
                 if has_ext_ref_video:
                     logger.info("[Ref2V-Latent] External ref_video detected; skipping implicit scene-root video ref.")
@@ -1329,6 +1362,9 @@ class MiniMaxPrefixCacheApplierNode:
                                 mk_info.get("total_ref_steps", mk_info.get("ref_steps", 0)),
                                 sink_mode,
                             )
+                    elif rolling_promoted:
+                        # Rolled One-Take scenes rely on zero-overhead RefreshV2 + Uni21D + CL21D + RootPhoto.
+                        logger.info("[One-Take Rolling] Skipping Ref2V-Latent on promoted scene root.")
                     else:
                         out_cond, ref2v_info = append_root_video_ref(out_cond, scene_root, target_video=out_v)
                         if ref2v_info is not None:
@@ -1345,6 +1381,7 @@ class MiniMaxPrefixCacheApplierNode:
                             scene_root,
                             prefix_steps=int(plan["context_steps"]),
                             gain=DEFAULT_UNI21D_GAIN,
+                            same_scene_verified=verified_same_rolled,
                         )
                     else:
                         model = attach_uni21d_spectral_anchor_wrapper(model, None, 0, 0.0)
@@ -1366,6 +1403,7 @@ class MiniMaxPrefixCacheApplierNode:
                         scene_root,
                         prefix_steps=int(plan["context_steps"]),
                         enabled=True,
+                        same_scene_verified=verified_same_rolled,
                     )
                     model = attach_root_photo_anchor_wrapper(
                         model,
@@ -1373,6 +1411,7 @@ class MiniMaxPrefixCacheApplierNode:
                         prefix_steps=int(plan["context_steps"]),
                         strength=1.0,
                         ramp_steps=4,
+                        same_scene_verified=verified_same_rolled,
                     )
                 elif is_root_ref2v_enabled(sink_mode):
                     model = attach_closed_loop_21d_anchor_wrapper(model, None, 0, enabled=False)
@@ -3670,10 +3709,12 @@ if __package__:
     from .engine.video_import import ImportVideo
     from .pipeline.refresh_v2 import RefreshV2
     from .pipeline.one_take import history_scores, should_refresh
+    from .pipeline.rolling_scene_anchor import resolve_branch_chain, select_rolling_scene_root
 else:
     from engine.video_import import ImportVideo
     from pipeline.refresh_v2 import RefreshV2
     from pipeline.one_take import history_scores, should_refresh
+    from pipeline.rolling_scene_anchor import resolve_branch_chain, select_rolling_scene_root
 
 NODE_CLASS_MAPPINGS = {
     "MiniMaxRefreshV2": RefreshV2,

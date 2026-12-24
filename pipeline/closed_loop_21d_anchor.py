@@ -98,6 +98,7 @@ def apply_closed_loop_21d_anchor(
     cov_max_ratio: float = DEFAULT_CL21D_COV_MAX_RATIO,
     spec_strength: float = DEFAULT_CL21D_SPEC_STRENGTH,
     ramp_steps: int = DEFAULT_CL21D_RAMP_STEPS,
+    same_scene_verified: bool = False,
 ) -> Tuple[torch.Tensor, Dict[str, Any]]:
     """Apply closed-loop orthogonal 21D mean, minor-cov, and 3-band spectral anchoring.
 
@@ -159,7 +160,7 @@ def apply_closed_loop_21d_anchor(
         mu_v = _phase_means_21(v_body, p_steps % 5, p21)
         d = mu_v - mu_r  # [1, 5, 24]
         d_rms = float(d.square().mean().sqrt().item())
-        m_guard = 1.0 if d_rms <= 0.18 else max(0.0, 1.0 - (d_rms - 0.18) / 0.20)
+        m_guard = 1.0 if (same_scene_verified or d_rms <= 0.18) else max(0.0, 1.0 - (d_rms - 0.18) / 0.20)
         clamp_val = max(0.0, float(mean_clamp))
         d_eff = d.clamp(-clamp_val, clamp_val) if clamp_val > 0.0 else d
         idx = torch.arange(body_t, device=dev)
@@ -268,6 +269,7 @@ def attach_closed_loop_21d_anchor_wrapper(
     cov_max_ratio: float = DEFAULT_CL21D_COV_MAX_RATIO,
     spec_strength: float = DEFAULT_CL21D_SPEC_STRENGTH,
     ramp_steps: int = DEFAULT_CL21D_RAMP_STEPS,
+    same_scene_verified: bool = False,
 ) -> Any:
     """Attach (or clear when disabled) the closed-loop 21D OUTER_SAMPLE wrapper."""
     cloned = model_patcher.clone() if hasattr(model_patcher, "clone") else model_patcher
@@ -294,6 +296,7 @@ def attach_closed_loop_21d_anchor_wrapper(
     p_cov_r = float(cov_max_ratio)
     p_spec_s = float(spec_strength)
     p_ramp = max(1, int(ramp_steps))
+    p_verified = bool(same_scene_verified)
 
     def _outer_wrapper(executor, *args, **kwargs):
         out = executor(*args, **kwargs)
@@ -317,6 +320,7 @@ def attach_closed_loop_21d_anchor_wrapper(
                 cov_max_ratio=p_cov_r,
                 spec_strength=p_spec_s,
                 ramp_steps=p_ramp,
+                same_scene_verified=p_verified,
             )
             if stats.get("applied"):
                 logger.info(
