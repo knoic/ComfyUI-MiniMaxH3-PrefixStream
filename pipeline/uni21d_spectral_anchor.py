@@ -132,8 +132,10 @@ def compute_uni21d_step_correction(
         gate = torch.zeros_like(d[..., 0], dtype=torch.bool)
 
     new_prev = (d.detach(), coarse.detach())
-    eff_gain = float(gain)
-    w = float(step_weight)
+    d_rms = float(d.square().mean().sqrt().item())
+    scene_guard = 1.0 if d_rms <= 0.18 else max(0.0, 1.0 - (d_rms - 0.18) / 0.20)
+    eff_gain = float(gain) * scene_guard
+    w = float(step_weight) * scene_guard
     if not is_consec or eff_gain <= 0.0 or w <= 0.0 or not bool(gate.any()):
         return None, new_prev, skip_stats
 

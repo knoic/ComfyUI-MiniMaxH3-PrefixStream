@@ -161,7 +161,8 @@ class TestRef2VLatentInject(unittest.TestCase):
              mock.patch.object(nodes, "RefreshV2", dummy_refresh), \
              mock.patch.object(nodes, "attach_anchor_sink_wrapper", side_effect=lambda m, **kw: m), \
              mock.patch.object(nodes, "attach_fixed_shot_keystone_wrapper", side_effect=lambda m, **kw: m), \
-             mock.patch.object(nodes, "should_refresh", return_value=False):
+             mock.patch.object(nodes, "should_refresh", return_value=False), \
+             mock.patch.object(nodes, "history_scores", return_value=(0.05, 0.90, 0.95, 0.95)):
             for mode in ANCHOR_SINK_MODES:
                 cfg = KVCacheConfig(rolling_frames=39, anchor_sink_mode=mode)
                 _, out_cond, _, _ = nodes.MiniMaxPrefixCacheApplierNode().apply_cache(
@@ -182,6 +183,15 @@ class TestRef2VLatentInject(unittest.TestCase):
                     self.assertEqual(out_refs[1]["kind"], "video")
                     self.assertTrue(out_refs[1][ROOT_REF2V_TAG])
                     self.assertEqual(out_refs[1]["latent_t"], 7)
+
+            # Moved camera / changed framing skips implicit Ref2V-Latent in One-Take mode
+            with mock.patch.object(nodes, "history_scores", return_value=(0.45, 0.95, 0.40, 0.90)):
+                cfg = KVCacheConfig(rolling_frames=39, anchor_sink_mode="One-Take (智能刷新)")
+                _, out_cond, _, _ = nodes.MiniMaxPrefixCacheApplierNode().apply_cache(
+                    _DummyModel(), cond, cfg, source, target
+                )
+                self.assertEqual(len(out_cond[0][1]["minimax_refs"]), 1)
+                self.assertTrue(all(not r.get(ROOT_REF2V_TAG) for r in out_cond[0][1]["minimax_refs"]))
 
             # External user ref_video skips implicit tail append cleanly across active modes
             ext_ref = {"kind": "video", "latent": torch.randn(1, 24, 5, 4, 4), "latent_h": 4, "latent_w": 4}

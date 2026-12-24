@@ -1294,9 +1294,27 @@ class MiniMaxPrefixCacheApplierNode:
                         )
 
             has_ext_ref_video = _has_video_reference(out_cond)
+            one_take_same_framing = True
+            one_take_framing = None
+            if (
+                sink_mode == ONE_TAKE_MODE
+                and scene_root is not None
+                and not has_ext_ref_video
+                and int(plan["context_steps"]) >= 7
+            ):
+                ot_scores = history_scores(scene_root, out_v[:, :, :int(plan["context_steps"])])
+                if ot_scores is not None:
+                    one_take_framing = float(ot_scores[2])
+                    one_take_same_framing = one_take_framing >= 0.90
             if is_root_ref2v_enabled(sink_mode) and scene_root is not None:
                 if has_ext_ref_video:
                     logger.info("[Ref2V-Latent] External ref_video detected; skipping implicit scene-root video ref.")
+                    model = attach_uni21d_spectral_anchor_wrapper(model, None, 0, 0.0)
+                elif sink_mode == ONE_TAKE_MODE and not one_take_same_framing:
+                    logger.info(
+                        "[One-Take] Framing changed (framing=%.3f < 0.90); skipping Ref2V-Latent and Uni21D to prevent pullback.",
+                        one_take_framing,
+                    )
                     model = attach_uni21d_spectral_anchor_wrapper(model, None, 0, 0.0)
                 else:
                     if sink_mode == TALKING_HEAD_MODE:
@@ -1334,7 +1352,14 @@ class MiniMaxPrefixCacheApplierNode:
                 model = attach_uni21d_spectral_anchor_wrapper(model, None, 0, 0.0)
 
             # Zero-cost OUTER_SAMPLE anchors run across all modes (including Off) whenever a clean scene root exists.
-            if scene_root is not None and not has_ext_ref_video and spectral_clamp <= 0.0:
+            # In One-Take, bypass Shot-1 OUTER_SAMPLE anchors once framing leaves the scene (< 0.65)
+            # while keeping full coverage on static/head-turn shots (e.g. 3-min Talking Head min framing = 0.662).
+            one_take_scene_match = not (
+                sink_mode == ONE_TAKE_MODE
+                and one_take_framing is not None
+                and one_take_framing < 0.65
+            )
+            if scene_root is not None and not has_ext_ref_video and spectral_clamp <= 0.0 and one_take_scene_match:
                 if not is_fixed_shot_keystone_mode(sink_mode):
                     model = attach_closed_loop_21d_anchor_wrapper(
                         model,
@@ -1361,6 +1386,11 @@ class MiniMaxPrefixCacheApplierNode:
                     model = attach_closed_loop_21d_anchor_wrapper(model, None, 0, enabled=False)
                     model = attach_root_photo_anchor_wrapper(model, None, 0, 0.0)
             else:
+                if sink_mode == ONE_TAKE_MODE and not one_take_scene_match:
+                    logger.info(
+                        "[One-Take] Scene changed (framing=%.3f < 0.65); skipping ClosedLoop21D and RootPhoto.",
+                        one_take_framing,
+                    )
                 model = attach_closed_loop_21d_anchor_wrapper(model, None, 0, enabled=False)
                 model = attach_root_photo_anchor_wrapper(model, None, 0, 0.0)
             sess.last_rolling_steps = int(plan["context_steps"])
@@ -3639,11 +3669,11 @@ class MiniMaxContextAVVAEDecodeNode:
 if __package__:
     from .engine.video_import import ImportVideo
     from .pipeline.refresh_v2 import RefreshV2
-    from .pipeline.one_take import should_refresh
+    from .pipeline.one_take import history_scores, should_refresh
 else:
     from engine.video_import import ImportVideo
     from pipeline.refresh_v2 import RefreshV2
-    from pipeline.one_take import should_refresh
+    from pipeline.one_take import history_scores, should_refresh
 
 NODE_CLASS_MAPPINGS = {
     "MiniMaxRefreshV2": RefreshV2,

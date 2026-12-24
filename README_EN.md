@@ -7,7 +7,7 @@
 Extend video and audio clip by clip with Native Masked AV. Continuous AV latent decoding and zero-overhead closed-loop root anchoring substantially reduce texture drift, progressive darkening, and seam jumps, paired with a 2D Canvas storyboard for branching, retakes, loops, and mask editing.
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.8.1-blue.svg)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/tag/v2.8.1)
+[![Version](https://img.shields.io/badge/version-2.8.2-blue.svg)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/tag/v2.8.2)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-green.svg)]()
 [![Model](https://img.shields.io/badge/model-MiniMax--H3-orange.svg)]()
 
@@ -374,6 +374,12 @@ node tests/test_continuation_ui.mjs
 <a id="changelog"></a>
 
 ## Changelog
+
+### v2.8.2 · One-Take framing gates, pullback fix & cross-scene color guard
+
+- **Framing and scene-change gating for `One-Take`** ([`nodes.py`](nodes.py)): reuses `history_scores()` to skip `Ref2V-Latent` and `Uni21D` when `framing < 0.90` (preventing moving-camera pullback toward Shot 1 while saving extra video-token overhead), and also bypasses `ClosedLoop21D` and `RootPhoto` when `framing < 0.65` (preserving zero-cost protection on minor turns in `0.65–0.90`).
+- **Fixed cross-scene magenta cast and amplified `16×16 / 32×32` VAE block seams** ([`pipeline/root_photo_anchor.py`](pipeline/root_photo_anchor.py)): added the 21D scene-change taper (`0.18 → 0.38`), required all 3 RGB channels to agree in shift sign, and tapered on `chroma_gap` (`0.06 → 0.12`). Verified zero regression across all 35 continuations of the 3-minute Talking Head benchmark.
+- **Added 21D scene-change taper to in-loop `Uni21D`** ([`pipeline/uni21d_spectral_anchor.py`](pipeline/uni21d_spectral_anchor.py)): tapers `mean_d_rms` from `0.18 → 0.38` so new scenes are not pulled back toward Shot 1's 21D statistics.
 
 ### v2.8.1 · Video sequences and scene-cut links
 

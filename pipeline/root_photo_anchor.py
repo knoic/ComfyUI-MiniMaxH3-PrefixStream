@@ -91,6 +91,30 @@ def apply_pure_3d_rgb_photo_anchor(
     delta_rgb = torch.zeros_like(v_rgb)
     applied_any = False
 
+    # 21D scene-change guard matching closed_loop_21d_anchor so cross-scene transitions
+    # with similar average luminance (e.g. corridor -> bamboo forest) never inherit root color casts.
+    u_rgb, _ = torch.linalg.qr(f_mat)
+    p21 = torch.eye(24, device=device, dtype=torch.float32) - u_rgb @ u_rgb.T
+
+    def _phase_means_21(x: torch.Tensor, offset: int) -> torch.Tensor:
+        vals = x.float().mean((-2, -1)).transpose(1, 2)
+        n = int(vals.shape[1]) // 5
+        if n < 1:
+            return torch.zeros((1, 5, 24), device=x.device, dtype=torch.float32)
+        cycles = vals[:, : 5 * n].reshape(vals.shape[0], n, 5, 24).roll(offset, 2)
+        center = cycles.median(1, keepdim=True).values
+        dist = (cycles - center).square().mean(-1, keepdim=True).sqrt()
+        w_m = (0.15 / dist.clamp_min(1e-6)).clamp_max(1.0) if n > 2 else torch.ones_like(dist)
+        return ((cycles * w_m).sum(1) / w_m.sum(1)) @ p21
+
+    scene_guard = 1.0
+    if int(r_clean.shape[2]) >= 5 and body_t >= 5:
+        d21 = _phase_means_21(v_body, p_steps % 5) - _phase_means_21(r_clean, 0)
+        d21_rms = float(d21.square().mean().sqrt().item())
+        scene_guard = 1.0 if d21_rms <= 0.18 else max(0.0, 1.0 - (d21_rms - 0.18) / 0.20)
+        if scene_guard <= 1e-4:
+            return video_latent, skip_stats
+
     for is_p0 in (True, False):
         r_idx = [t for t in range(int(r_rgb.shape[2])) if ((t % 5 == 0) == is_p0)]
         b_idx = [t for t in range(body_t) if (((p_steps + t) % 5 == 0) == is_p0)]
@@ -103,7 +127,7 @@ def apply_pure_3d_rgb_photo_anchor(
         q10_v, q50_v, q90_v = qv[0], qv[1], qv[2]
 
         luma_gap = float((q50_v - q50_r).abs().mean().item())
-        eff_str = eff_base_str
+        eff_str = eff_base_str * scene_guard
         if luma_gap > 0.35:
             eff_str *= max(0.0, 1.0 - (luma_gap - 0.35) / 0.25)
         if eff_str <= 1e-4:
@@ -111,11 +135,18 @@ def apply_pure_3d_rgb_photo_anchor(
 
         d_mid = q50_r - q50_v
         d_hi = q90_r - q90_v
+        # Require all 3 RGB channels to move in the same luminance direction and taper on
+        # chromatic divergence so cross-color scenes never get single-channel casts (e.g. R+B↑, G=0).
         same_pos = (d_mid > 0.0) & (d_hi > 0.0)
         same_neg = (d_mid < 0.0) & (d_hi < 0.0)
-        same_sign = same_pos | same_neg
-        if not bool(same_sign.any()):
+        if not (bool(same_pos.all()) or bool(same_neg.all())):
             continue
+        chroma_gap = float((d_mid - d_mid.mean()).abs().max().item())
+        if chroma_gap > 0.06:
+            eff_str *= max(0.0, 1.0 - (chroma_gap - 0.06) / 0.06)
+        if eff_str <= 1e-4:
+            continue
+        same_sign = same_pos | same_neg
 
         raw_shift = torch.where(
             same_pos,

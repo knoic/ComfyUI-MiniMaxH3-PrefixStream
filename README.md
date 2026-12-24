@@ -7,7 +7,7 @@
 基于 Native Masked AV 实现音画同步逐段续写；通过 AV Latent 连续解码与零额外耗时闭环根锚定显著抑制长链纹理漂移、渐进变暗和接缝跳变，并提供 2D Canvas 故事板完成分叉、重拍、闭环与遮罩重绘。
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.8.1-blue.svg)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/tag/v2.8.1)
+[![Version](https://img.shields.io/badge/version-2.8.2-blue.svg)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/tag/v2.8.2)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-green.svg)]()
 [![Model](https://img.shields.io/badge/model-MiniMax--H3-orange.svg)]()
 
@@ -379,6 +379,12 @@ node tests/test_continuation_ui.mjs
 <a id="changelog"></a>
 
 ## 更新日志
+
+### v2.8.2 · One-Take 换景门控、防拉回与跨场景防偏色
+
+- **`One-Take (智能刷新)` 补齐构图/换景门控**（[`nodes.py`](nodes.py)）：复用 `history_scores()`，当 `framing < 0.90` 时自动跳过 `Ref2V-Latent` 与 `Uni21D`（消除长镜头推进被拉回起点的现象，并降低多余视频 Token 算力开销）；当 `framing < 0.65` 时进一步跳过 `ClosedLoop21D` 与 `RootPhoto`（避免跨场景拉色与干扰，`0.65–0.90` 的轻微转头/摇镜仍保留零开销防劣化保护）。
+- **修复跨场景紫红偏色与 `16×16 / 32×32` 解码块放大**（[`pipeline/root_photo_anchor.py`](pipeline/root_photo_anchor.py)）：补齐 21D 换景衰减（`0.18 → 0.38`）、RGB 三通道同向偏移约束及 `chroma_gap` 衰减（`0.06 → 0.12`），杜绝平均亮度相近但主色相反的场景（如红走廊切入绿竹林）出现单通道拉偏；同步验证口播模式（35/35 段）零退化。
+- **采样内 `Uni21D` 补齐 21D 换景衰减**（[`pipeline/uni21d_spectral_anchor.py`](pipeline/uni21d_spectral_anchor.py)）：`mean_d_rms` 在 `0.18 → 0.38` 间线性衰减至 0，避免跨场景被拉回首段 21D 均值与频谱。
 
 ### v2.8.1 · 连续导入与切镜串联
 

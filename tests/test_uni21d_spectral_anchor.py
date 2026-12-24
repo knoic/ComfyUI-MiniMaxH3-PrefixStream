@@ -109,6 +109,14 @@ class TestUni21DSpectralAnchor(unittest.TestCase):
         self.assertIsNone(delta_jump)
         self.assertFalse(stats_jump["applied"])
 
+        # Large 21D mean drift vs root (scene change) bypasses even across consecutive consistent steps
+        x_far = root[:, :, 12:].clone()
+        x_far[:, 16] += 2.2
+        _, prev_far, _ = compute_uni21d_step_correction(x_far, baseline, 12, None)
+        delta_far, _, stats_far = compute_uni21d_step_correction(x_far, baseline, 12, prev_far)
+        self.assertIsNone(delta_far)
+        self.assertFalse(stats_far["applied"])
+
     def test_wrapper_prefix_restore_stale_clear_and_non_euler_bypass(self):
         root = self._make_root(seed=30, t=47, h=8, w=8)
         patcher = _DummyPatcher()

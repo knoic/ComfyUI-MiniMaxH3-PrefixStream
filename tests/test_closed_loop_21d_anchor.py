@@ -220,6 +220,20 @@ class TestClosedLoop21DAnchor(unittest.TestCase):
             )
             self.assertIsNotNone(_outer_key(m_ot))
 
+            # One-Take with moved scene (framing < 0.65) -> bypassed, stale wrappers cleared
+            with mock.patch.object(nodes, "history_scores", return_value=(0.50, 0.95, -0.20, 0.85)):
+                m_moved, _, _, _ = applier.apply_cache(
+                    m_ot, cond, KVCacheConfig(anchor_sink_mode=ONE_TAKE_MODE, rolling_frames=39), src, tgt
+                )
+                self.assertIsNone(_outer_key(m_moved))
+
+            # One-Take with minor turn/sway (0.65 <= framing < 0.90) -> keeps zero-cost OUTER_SAMPLE anchors
+            with mock.patch.object(nodes, "history_scores", return_value=(0.20, 0.90, 0.72, 0.90)):
+                m_turn, _, _, _ = applier.apply_cache(
+                    _FakeModelPatcher(), cond, KVCacheConfig(anchor_sink_mode=ONE_TAKE_MODE, rolling_frames=39), src, tgt
+                )
+                self.assertIsNotNone(_outer_key(m_turn))
+
             # Off mode with scene_root -> zero-cost OUTER_SAMPLE guard stays attached
             m_off_ap, _, _, _ = applier.apply_cache(
                 _FakeModelPatcher(), cond, KVCacheConfig(anchor_sink_mode="Off (Default)", rolling_frames=39), src, tgt

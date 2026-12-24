@@ -113,6 +113,32 @@ class TestRootPhotoAnchor(unittest.TestCase):
         self.assertEqual(stats["mean_drgb"], 0.0)
         self.assertTrue(torch.equal(out, v))
 
+    def test_cross_color_and_21d_scene_change_guards_prevent_magenta_cast(self):
+        root = self._make_root(t=25)
+        p_mat = _H3_RGB_RIDGE_PINV
+        # Same average luminance but opposing R/B (+drop) vs G (+rise) -> would otherwise boost R+B and skip G
+        delta_rgb = torch.zeros((1, 3, 25, 8, 8), dtype=torch.float32)
+        delta_rgb[:, 0] = -0.10
+        delta_rgb[:, 1] = +0.20
+        delta_rgb[:, 2] = -0.10
+        v_chroma = root + torch.einsum("bcthw,cd->bdthw", delta_rgb, p_mat)
+        out_c, stats_c = apply_pure_3d_rgb_photo_anchor(v_chroma, root, prefix_steps=7, strength=1.0)
+        self.assertFalse(stats_c["applied"])
+        self.assertTrue(torch.equal(out_c, v_chroma))
+
+        # Large 21D orthogonal scene shift with near-zero RGB luma gap -> must cleanly bypass
+        f_mat = _H3_LATENT_RGB_FACTORS.float()
+        u_rgb, _ = torch.linalg.qr(f_mat)
+        p21 = torch.eye(24) - u_rgb @ u_rgb.T
+        v_21 = root.clone()
+        d21 = torch.zeros(24)
+        d21[16] = 1.0
+        d21 = d21 @ p21
+        v_21[:, :, 7:] += d21.view(1, 24, 1, 1, 1) * 2.5
+        out_21, stats_21 = apply_pure_3d_rgb_photo_anchor(v_21, root, prefix_steps=7, strength=1.0)
+        self.assertFalse(stats_21["applied"])
+        self.assertTrue(torch.equal(out_21, v_21))
+
     def test_wrapper_lifecycle_and_applier_gating(self):
         root = self._make_root(t=47)
         dark_target = root.clone()
