@@ -37,7 +37,22 @@ MiniMax H3 多段续写容易出现渐进变暗、脸颊中频斑驳、潜空间
 | **`v2.8.0`** | **`+ ClosedLoop21D + 3D-RGB (1.0, ramp=4)`** | **17.21%** | **10.24** | 4.94 | **140.22** | **0.0407** | **+0.0061** | **1.058 (1.286)** |
 
 指标说明：`21D 超限` 为非 RGB 潜空间纹理异常占比，`双颊 8–32 px` 衡量像素域皮肤斑驳，`眼周高频` 用于确认细节未被平滑抹掉，`mean_L2` / `ch16` 反映相对首段的潜空间均值漂移，`接缝光流` 为运动补偿后的交接帧跳变比（越接近 1 越平顺）。
-测试范围：`v2.8.0` 采样后锚定额外耗时 `+0.0s`、零额外显存/Token/NFE 且前缀误差 `prefix_max_err = 0.0`；当前数据基于单场景口播素材，大幅换光、多人交互或不同 LoRA/采样器组合仍需按实际场景复核。
+
+#### `v2.9.0` 音画联合防劣化实测（同首段 / 同提示词 / 同种子）
+
+在 `v2.8.0` 基础上引入采样内 `InLoop CORAL-v4 / SW-OT / ST-HF-CORAL-21D`、单边超额虚化保护、FastStream `MidBlock-AttnSink`（口播专用）以及原生 on-manifold 根音色 `Ref2A` + Studio 宽带下扩停顿降噪后，50 秒 10 段口播与 3 分钟劣化尾段（`S33 → S36`）对照如下：
+
+| 50 秒 10 段口播（Shots 2–10） | `21D 超限` ↓ | `corrD` ↓ | `evMin` →1 | `tdR` ↓ | `ch16` →0 | 亮度 `Y` | `f/bg` ↑ | 人声 `HNR` ↑ | 底噪 `nf10` ↓ | 削波 `c99` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `v2.8.0` | 17.21% | 0.1041 | 1.058 | 1.070 | +0.0061 | 140.22 | 1.548 | 6.36 dB | 0.00183 | 0 |
+| **`v2.9.0`** | **15.91%** | **0.0731** | **1.037** | **1.032** | **+0.0003** | **139.91** | **1.648** | **7.04 dB** | **0.00096** | **0** |
+
+| 3 分钟劣化尾段因果 A/B（`S33 → S36`） | `S35–S36` 人声 `HNR` ↑ | `SF1-5k` 沙哑度 ↓ | `Buz3-8k` 3–8kHz 杂声 ↓ | `S36 f/bg` ↑ | MFCC `simCtrl`（防词回声） |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| `v2.9.0` 视觉栈（不挂 `Ref2A`） | 7.23 dB | 0.0456 | 0.0144 | 2.981 | 基准 |
+| **`v2.9.0` + 原生 `Ref2A`（默认）** | **7.74 dB**（`S36: 8.46`） | **0.0388**（`-14.8%`） | **0.0069**（`-52.4%`） | 2.644 | **0.86–0.96**（未见词回声） |
+
+测试范围：`v2.9.0` 采样后锚定额外耗时 `+0.0s`、`MidBlock-AttnSink` 融合 CUDA LSE 单步约 `2ms`、`Ref2A` 占 `160 tokens`（约 `0.54%` 序列长度），前缀误差 `prefix_max_err = 0.0`；在 Pullback 安全性样本（`S5`）中实测 `stdR = 0.996`、`lap_center = 141.9`，未见偏色或竹林软化。当前数据基于上述固定基准素材，大幅换光、多人交互或不同 LoRA/采样器组合仍需按实际场景复核。
 
 <details>
 <summary>展开更多对照：强漂移单段消融、大幅拉远保护、大动作接缝</summary>
@@ -120,25 +135,25 @@ https://github.com/user-attachments/assets/6366a7d1-8607-4f9c-bf29-95c7ac4cd92b
 
 ## 防劣化机制与续写预设
 
-### 四层防劣化管线
+### 四层防劣化管线（v2.9.0）
 
 | 层级 | 模块 | 作用机制 | 开销 |
 | :--- | :--- | :--- | :---: |
-| **1. 解码与音画基座** | `Clip Bin Lineage Decode` / `Context AV VAE Decode` | AV Latent 空间拼接后执行单次连续视频 VAE 解码 + BigVGAN 分块 Halo 音频解码（`256 core + 32 halo` + 全局峰值归一化，闭环导出自动首尾 Halo）；全局整数 Audio Tick 网格与亚 tick RoPE 相位补偿（`-1/3 / 0 / +1/3`） | 抑制冷启动接缝与累积音画漂移 |
-| **2. 采样内稳定** | [`pipeline/refresh_v2.py`](pipeline/refresh_v2.py) · [`pipeline/uni21d_spectral_anchor.py`](pipeline/uni21d_spectral_anchor.py) | 保留末两步视频历史与父段音频，覆写前 `10` 个时间步为首段画面（`select_quiet_window` 降音唇冲突）；`Uni21D` 采样内约束 21D 频谱变化（`v2.8.2` 新增 21D 换景衰减 `0.18 → 0.38`） | `0` 额外 Token / NFE |
-| **3. 采样后正交闭环** | [`pipeline/closed_loop_21d_anchor.py`](pipeline/closed_loop_21d_anchor.py) · [`pipeline/root_photo_anchor.py`](pipeline/root_photo_anchor.py) · [`pipeline/rolling_scene_anchor.py`](pipeline/rolling_scene_anchor.py) | `OUTER_SAMPLE` 正交分解（`P21 = I - U_rgb @ U_rgb.T`，3D-RGB 泄漏 `< 1e-5`）：21D 均值收缩 + 单边小特征值协方差上限（保留前 `6` 维）+ 三频段频谱锚定；3D 线性 RGB 约束曝光（`1.0, ramp=4`，`v2.8.2` 补齐 21D 换景衰减与 RGB 三通道同向/色差保护）；`v2.8.3` 在 `One-Take` 下支持动态场景锚点滚转与 `same_scene_verified`，前缀比特级不变 | `+0.0s`（0 额外显存/Token/NFE） |
-| **4. 非时间轴外观参考** | [`pipeline/ref2v_latent_inject.py`](pipeline/ref2v_latent_inject.py) | `Ref2V-Latent` / `Ref2V-MultiKey` 复用首段 phase-0 潜变量追加至 `minimax_refs` 末尾，补充外观/多角度参考（不改提示词、不做 VAE 往返） | +7 / +8 / +12 ref 步（外部 `ref_video` 或 `One-Take` 换景/滚转时跳过） |
+| **1. 解码与音频基座** | `Clip Bin Lineage Decode` / `Context AV VAE Decode` · [`pipeline/audio_stabilizer.py`](pipeline/audio_stabilizer.py) | AV Latent 空间拼接后执行单次连续视频 VAE 解码 + BigVGAN 分块 Halo 音频解码（`256 core + 32 halo` + `2ms` 升余弦 Halo 微交叉淡化 + 平滑 Studio 宽带下扩停顿降噪与软膝限幅）；全局整数 Audio Tick 网格与亚 tick RoPE 相位补偿（`-1/3 / 0 / +1/3`） | 抑制冷启动接缝、chunk 边沿跳变与累积音画漂移 |
+| **2. 采样内稳定与注意力锚定** | [`pipeline/refresh_v2.py`](pipeline/refresh_v2.py) · [`pipeline/uni21d_spectral_anchor.py`](pipeline/uni21d_spectral_anchor.py) · [`pipeline/midblock_attn_sink.py`](pipeline/midblock_attn_sink.py) · [`pipeline/anchor_sink.py`](pipeline/anchor_sink.py) | 保留末两步视频历史与父段音频，覆写前 `10` 步为首段画面（`select_quiet_window` 降音唇冲突）；采样内联合执行 `Uni21D`、`InLoop CORAL-v4`（Sigma 退火 `0.68 → 0.32`）、`SW-OT`、单边超额虚化保护与 `ST-HF-CORAL-21D` / 零均值 `RGB3D` 高频沸腾抑制；`blocks 18–30` `MidBlock-AttnSink`（口播专用）与 `blocks 31–47` FastStream `Anchor Sink`（`head_forcing`）稳固外观与光影 | `0` 额外 Token / NFE（融合 LSE 约 `2ms`/步） |
+| **3. 采样后正交闭环与门控** | [`pipeline/closed_loop_21d_anchor.py`](pipeline/closed_loop_21d_anchor.py) · [`pipeline/root_photo_anchor.py`](pipeline/root_photo_anchor.py) · [`pipeline/rolling_scene_anchor.py`](pipeline/rolling_scene_anchor.py) · [`pipeline/one_take.py`](pipeline/one_take.py) | `OUTER_SAMPLE` 正交分解（`P21 = I - U_rgb @ U_rgb.T`，3D-RGB 泄漏 `< 1e-5`）：21D 均值收缩 + 协方差上限 + 时空高频沸腾抑制；3D 线性 RGB 曝光锁（`1.0, ramp=4`，含 21D 换景衰减与色差保护）；`One-Take` 支持动态场景滚转、第 2 镜 `root_interior_framing_score` 与 `drift > 0.35 & framing < 0.85` 场景漂移门控，前缀比特级不变 | `+0.0s`（0 额外显存/Token/NFE） |
+| **4. 非时间轴音画参考** | [`pipeline/ref2v_latent_inject.py`](pipeline/ref2v_latent_inject.py) · [`pipeline/root_ref2a.py`](pipeline/root_ref2a.py) | `Ref2V-Latent` / `Ref2V-MultiKey` 复用首段 phase-0 视频潜变量追加至 `minimax_refs`；口播模式下 `Ref2A` 追加首镜 2.0s 活跃语音原生 `kind="audio"` 参考（不改提示词、不做 32D off-manifold 改写） | 视频 +7/+8/+12 步，音频 +160 tokens（约 `0.54%`，外部参考或 `One-Take` 换景时跳过） |
 
-> 角色分工（基于下表样本）：亮度保持与 21D 均值/方差收敛主要由层 2、层 3（`RefreshV2 + Uni21D + ClosedLoop21D + RootPhoto`）承担；层 4（`Ref2V`）偏向外观参考，在本次竹林样本中单独开启时仍出现明显变暗与 21D 偏移。
+> 角色分工（基于下表样本）：亮度保持与 21D 均值/方差收敛主要由层 2、层 3 承担；层 4（`Ref2V` / `Ref2A`）提供非时间轴外观与原声根参考，在不改变生成流形的前提下抑制长链人声底噪与 3–8kHz 金属杂声。
 
-### 续写预设矩阵（v2.8.3）
+### 续写预设矩阵（v2.9.0）
 
 | 预设 | 适用场景 | 启用策略 | 额外开销 |
 | :--- | :--- | :--- | :---: |
-| **One-Take（一镜到底，默认）** | 运镜、多场景长镜、带参考图续写 | `framing >= 0.90` 启用门控 `RefreshV2` + `Ref2V-Latent` + `Uni21D`；`< 0.90` 跳过 `Ref2V`/`Uni21D`；`< 0.65` 同步跳过 `ClosedLoop21D`/`RootPhoto`；离开旧景连续 2 段停稳且清晰度达标后滚转新 `scene_root`（挂载 `RefreshV2 + Uni21D + ClosedLoop21D + RootPhoto`，不挂 `Ref2V`） | 滚转后与关闭锚点相近（样本中 `S7/S8` 差约 `0.5s`） |
-| **Talking Head（口播模式）** | 单人近景讲话（建议重叠 39 帧） | 静默窗 `RefreshV2` + `PhaseDrift C` + `Ref2V-MultiKey` + `Uni21D` + `ClosedLoop21D` + `3D-RGB (1.0, ramp=4)`（保留默认 `MultiKey`） | 低（+8 ref 步，闭环 `+0.0s`） |
+| **One-Take（一镜到底，默认）** | 运镜、多场景长镜、带参考图续写 | `framing >= 0.90`（第 2 镜联合核验 `root_interior_framing_score`）启用门控 `RefreshV2` + `Ref2V-Latent` + `Uni21D`；`< 0.90` 跳过 `Ref2V`/`Uni21D`；`framing < 0.65` 或 `drift > 0.35 & framing < 0.85` 同步跳过 `ClosedLoop21D`/`RootPhoto`；不启用 `MidBlock-AttnSink`；离开旧景连续 2 段停稳且清晰度达标后滚转新 `scene_root` | 滚转后与关闭锚点相近（样本中 `S7/S8` 差约 `0.5s`） |
+| **Talking Head（口播模式）** | 单人近景讲话（建议重叠 39 帧） | 静默窗 `RefreshV2` + `Ref2V-MultiKey` + 原生 `Ref2A` + `MidBlock-AttnSink` + `Uni21D` + `InLoop/Outer ClosedLoop21D (ST-HF)` + `3D-RGB (1.0, ramp=4)` | 低（+8 视频步 +160 音频 token，闭环 `+0.0s`） |
 | **No-Ref 60s+（Deep Sink）** | 无 `ref_img` / `ref_video` 纯文生视频长链 | 恒定 `51f` 相对 RoPE + `Ref2V-Latent` + `ClosedLoop21D` + `3D-RGB (1.0, ramp=4)`（`tail_noise_aug=0` 时启用 `Uni21D`） | 低（闭环 `+0.0s`） |
-| **Off（Light Guard 轻量模式）** | 完全保留父段历史、零额外显存/Token | 仅 `ClosedLoop21D` + `3D-RGB (1.0, ramp=4)`（无 `RefreshV2` / `Ref2V` / `Uni21D`） | `+0.0s` / 0 额外显存/Token |
+| **Off（Light Guard 轻量模式）** | 保留父段历史、零额外显存/Token | 仅 `ClosedLoop21D` + `3D-RGB (1.0, ramp=4)`（无 `RefreshV2` / `Ref2V` / `Ref2A` / `Uni21D` / `MidBlock`） | `+0.0s` / 0 额外显存/Token |
 
 > 旧版 `Origin 1f (Global RoPE)` 已从面板隐藏（后端枚举保留以兼容旧工作流）。
 
@@ -400,16 +415,16 @@ node tests/test_continuation_ui.mjs
 
 ### v2.9.0 · 采样内/后多维防劣化、FastStream 注意力锚定、原生 `Ref2A` 根音色与 One-Take 双重门控
 
-- **采样内 + 采样后防劣化栈升级**（[`pipeline/closed_loop_21d_anchor.py`](pipeline/closed_loop_21d_anchor.py)、[`pipeline/v4_lab.py`](pipeline/v4_lab.py)、[`pipeline/v5_lab.py`](pipeline/v5_lab.py)、[`pipeline/v6_sthf_lab.py`](pipeline/v6_sthf_lab.py)）：采样内新增 `InLoop CORAL-v4`（Sigma 退火 `0.68 → 0.32`）、`SW-OT`、单边超额虚化保护（`apply_excess_bokeh_damp_21d`，消除干净镜与 Pullback 竹林软化）、时空高频沸腾抑制（`ST-HF-CORAL-21D` + 零均值 `RGB3D` 高频沸腾抑制）及区域高频 `CORAL` 修复长链焦外/前景反相。
-- **FastStream 兼容注意力锚定**（[`pipeline/midblock_attn_sink.py`](pipeline/midblock_attn_sink.py)、[`pipeline/anchor_sink.py`](pipeline/anchor_sink.py)）：在 `blocks 18–30` 新增融合 CUDA LSE `MidBlock-AttnSink`（仅限口播模式，单步 `~2ms` 零额外耗时），`blocks 31–47` `Anchor Sink` 补齐 `H3-FastStream` `optimized_attention_override` 路由与分头角色加权（`head_forcing`）。
+- **采样内 + 采样后防劣化栈升级**（[`pipeline/closed_loop_21d_anchor.py`](pipeline/closed_loop_21d_anchor.py)、[`pipeline/v4_lab.py`](pipeline/v4_lab.py)、[`pipeline/v5_lab.py`](pipeline/v5_lab.py)、[`pipeline/v6_sthf_lab.py`](pipeline/v6_sthf_lab.py)）：采样内新增 `InLoop CORAL-v4`（Sigma 退火 `0.68 → 0.32`）、`SW-OT`、单边超额虚化保护（`apply_excess_bokeh_damp_21d`，避免干净镜与 Pullback 竹林软化）、时空高频沸腾抑制（`ST-HF-CORAL-21D` + 零均值 `RGB3D` 高频沸腾抑制）及区域高频 `CORAL` 修复长链焦外/前景反相。
+- **FastStream 兼容注意力锚定**（[`pipeline/midblock_attn_sink.py`](pipeline/midblock_attn_sink.py)、[`pipeline/anchor_sink.py`](pipeline/anchor_sink.py)）：在 `blocks 18–30` 新增融合 CUDA LSE `MidBlock-AttnSink`（仅限口播模式，单步约 `2ms`），`blocks 31–47` `Anchor Sink` 补齐 `H3-FastStream` `optimized_attention_override` 路由与分头角色加权（`head_forcing`）。
 - **原生 On-Manifold 音频防劣化**（[`pipeline/root_ref2a.py`](pipeline/root_ref2a.py)、[`pipeline/audio_stabilizer.py`](pipeline/audio_stabilizer.py)、[`pipeline/latent_stitcher.py`](pipeline/latent_stitcher.py)）：
-  - 口播模式通过 H3 原生 `minimax_refs`（`kind="audio"`，提取首镜 2.0s 活跃语音，仅占 `160 tokens / 0.54%` 序列长度）注入干净根音色，彻底规避 32D BigVGAN 潜空间强改导致的沙哑与金属声；
+  - 口播模式通过 H3 原生 `minimax_refs`（`kind="audio"`，提取首镜 2.0s 活跃语音，仅占 `160 tokens / 0.54%` 序列长度）注入干净根音色，规避 32D BigVGAN 潜空间改写带来的沙哑与金属声；
   - 升级停顿降噪为平滑 Studio 宽带下扩（最大 `-5.7 dB`）+ 温和 `>8.5kHz` 柔化，并在 `decode_audio_chunked` 已有 Halo 重叠区加入 `2ms`（64 样本）升余弦微交叉淡化。
-- **One-Take 双重几何门控修复**（[`pipeline/one_take.py`](pipeline/one_take.py)、[`nodes.py`](nodes.py)）：新增第 2 镜 `root_interior_framing_score` 消除 `framing == 1.0` 恒成立误触室内 `Ref2V[5:12]`，并补齐 `drift > 0.35 & framing < 0.85` 场景漂移门控，防止跨场景构图巧合误触 `ClosedLoop21D/RootPhoto`。
+- **One-Take 双重几何门控修复**（[`pipeline/one_take.py`](pipeline/one_take.py)、[`nodes.py`](nodes.py)）：新增第 2 镜 `root_interior_framing_score` 解决 `framing == 1.0` 恒成立误触室内 `Ref2V[5:12]` 的问题，并补齐 `drift > 0.35 & framing < 0.85` 场景漂移门控，减少跨场景构图巧合误触 `ClosedLoop21D/RootPhoto`。
 - **实测数据**（同种子/同提示词对比）：
-  - **50 秒 10 镜黄蓉口播**（对比 `v2.8.0`）：`tdR` `1.070 → 1.032`、`f/bg` `1.548 → 1.648`、人声 `HNR` `6.36 → 7.04 dB`、底噪 `nf10` `0.00183 → 0.00096`（`-47.5%`）、零削波（`c99=0`）、9 处接缝零爆音；
-  - **3 分钟劣化尾段（`S33 → S36`）因果 A/B**（`Ref2A` 对比无 `Ref2A`）：`S35–S36` 3–8kHz 金属杂声 `Buz3-8k` `-52.4%`（`0.0144 → 0.0069`）、沙哑度 `SF1-5k` `-14.8%`、`HNR +0.51 dB`（`S36` 达 `8.46 dB`），MFCC 滑窗互相关 `0.86–0.96` 实证零词回声；
-  - **Pullback 安全性（`S5`）**：`stdR=0.996`、`lap_center=141.9`、零偏色零软化。
+  - **50 秒 10 镜黄蓉口播**（对比 `v2.8.0`）：`21D 超限` `17.21% → 15.91%`、`corrD` `0.1041 → 0.0731`、`tdR` `1.070 → 1.032`、`f/bg` `1.548 → 1.648`、人声 `HNR` `6.36 → 7.04 dB`、底噪 `nf10` `0.00183 → 0.00096`（`-47.5%`）、削波 `c99 = 0`、9 处接缝未见爆音；
+  - **3 分钟劣化尾段（`S33 → S36`）因果 A/B**（`Ref2A` 对比无 `Ref2A`）：`S35–S36` 3–8kHz 金属杂声 `Buz3-8k` `-52.4%`（`0.0144 → 0.0069`）、沙哑度 `SF1-5k` `-14.8%`、`HNR +0.51 dB`（`S36` 达 `8.46 dB`），MFCC 滑窗互相关 `0.86–0.96`，未见首镜词回声；
+  - **Pullback 安全性（`S5`）**：`stdR=0.996`、`lap_center=141.9`，未见偏色或软化。
 
 ### v2.8.3 · One-Take 动态场景锚点滚转（Rolling Scene Anchor）
 

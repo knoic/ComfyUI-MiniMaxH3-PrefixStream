@@ -37,7 +37,22 @@ Multi-clip MiniMax H3 continuations tend to darken progressively, develop mid-ba
 | **`v2.8.0`** | **`+ ClosedLoop21D + 3D-RGB (1.0, ramp=4)`** | **17.21%** | **10.24** | 4.94 | **140.22** | **0.0407** | **+0.0061** | **1.058 (1.286)** |
 
 Metric guide: `21D Exc` tracks non-RGB latent texture anomalies, `Cheek 8–32 px` measures pixel-domain skin mottling, `Eye HF` verifies fine detail is retained rather than blurred away, `mean_L2` / `ch16` capture latent mean drift relative to Shot 1, and `Seam Flow` is the motion-compensated frame-difference ratio across boundaries (closer to `1` is smoother).
-Scope: the `v2.8.0` post-sample anchor adds `+0.0s`, zero extra VRAM/tokens/NFE, and keeps `prefix_max_err = 0.0`. Results are measured on single-scene talking-head footage; dramatic relighting, multi-subject scenes, or other LoRA/sampler setups should be verified separately.
+
+#### `v2.9.0` Joint A/V Anti-Degradation Benchmarks (Same Shot 1 / Prompts / Seeds)
+
+Building on `v2.8.0` with in-loop `InLoop CORAL-v4 / SW-OT / ST-HF-CORAL-21D`, one-sided excess-only bokeh damping, FastStream `MidBlock-AttnSink` (`Talking Head` only), and native on-manifold `Ref2A` + studio broadband downward expansion:
+
+| 50s 10-Shot Talking Head (Shots 2–10) | `21D Exc` ↓ | `corrD` ↓ | `evMin` →1 | `tdR` ↓ | `ch16` →0 | Luma `Y` | `f/bg` ↑ | Vocal `HNR` ↑ | Floor `nf10` ↓ | Clip `c99` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `v2.8.0` | 17.21% | 0.1041 | 1.058 | 1.070 | +0.0061 | 140.22 | 1.548 | 6.36 dB | 0.00183 | 0 |
+| **`v2.9.0`** | **15.91%** | **0.0731** | **1.037** | **1.032** | **+0.0003** | **139.91** | **1.648** | **7.04 dB** | **0.00096** | **0** |
+
+| 3-Minute Tail Causal A/B (`S33 → S36`) | `S35–S36` Vocal `HNR` ↑ | `SF1-5k` Flatness ↓ | `Buz3-8k` 3–8kHz Ratio ↓ | `S36 f/bg` ↑ | MFCC `simCtrl` (Echo Check) |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| `v2.9.0` visual stack (no `Ref2A`) | 7.23 dB | 0.0456 | 0.0144 | 2.981 | Baseline |
+| **`v2.9.0` + Native `Ref2A` (Default)** | **7.74 dB** (`S36: 8.46`) | **0.0388** (`-14.8%`) | **0.0069** (`-52.4%`) | 2.644 | **0.86–0.96** (no word echo observed) |
+
+Scope: `v2.9.0` post-sample anchoring adds `+0.0s`, fused CUDA-LSE `MidBlock-AttnSink` takes `~2ms`/call, `Ref2A` adds `160 tokens` (~`0.54%` sequence length), and `prefix_max_err = 0.0`. On the Pullback safety check (`S5`), `stdR = 0.996` and `lap_center = 141.9` with no observed color shift or foliage softening. Results are measured on these fixed benchmarks; dramatic relighting, multi-subject scenes, or other LoRA/sampler setups should be verified separately.
 
 <details>
 <summary>More benchmarks: single-clip drift ablation, pullback framing guard, large-motion seams</summary>
@@ -120,25 +135,25 @@ https://github.com/user-attachments/assets/6366a7d1-8607-4f9c-bf29-95c7ac4cd92b
 
 ## Anti-Degradation Pipeline & Presets
 
-### Four-Layer Pipeline
+### Four-Layer Pipeline (v2.9.0)
 
 | Layer | Module | Mechanism | Overhead |
 | :--- | :--- | :--- | :---: |
-| **1. Decode & A/V Sync** | `Clip Bin Lineage Decode` / `Context AV VAE Decode` | Lossless stitching in AV latent space, followed by a single continuous Video VAE pass + chunked BigVGAN Halo audio decoding (`256 core + 32 halo` + global peak normalization; wrap-around Halo on closed loops), plus a global integer Audio Tick grid & sub-tick RoPE phase compensation (`-1/3 / 0 / +1/3`) | Reduces cold-start seams & cumulative A/V drift |
-| **2. In-Loop Stability** | [`pipeline/refresh_v2.py`](pipeline/refresh_v2.py) · [`pipeline/uni21d_spectral_anchor.py`](pipeline/uni21d_spectral_anchor.py) | Keeps the last 2 video steps and parent audio while overwriting the first `10` video latent steps with root history (`select_quiet_window` reduces lip/audio clashes); `Uni21D` constrains 21D spectral changes inside sampling (`v2.8.2` adds 21D scene-change taper `0.18 → 0.38`) | `0` extra tokens / NFE |
-| **3. Post-Sample Orthogonal Loop** | [`pipeline/closed_loop_21d_anchor.py`](pipeline/closed_loop_21d_anchor.py) · [`pipeline/root_photo_anchor.py`](pipeline/root_photo_anchor.py) · [`pipeline/rolling_scene_anchor.py`](pipeline/rolling_scene_anchor.py) | Orthogonal `OUTER_SAMPLE` decomposition (`P21 = I - U_rgb @ U_rgb.T`, 3D-RGB leakage `< 1e-5`): 21D mean contraction + one-sided minor-eigenvector covariance cap (keeps top `6`) + 3-band spectral anchor; 3D linear RGB exposure lock (`1.0, ramp=4`; `v2.8.2` adds 21D scene-change taper plus all-channel RGB sign & `chroma_gap` guards); `v2.8.3` adds Rolling Scene Anchor & `same_scene_verified` for `One-Take`, bit-exact prefix | `+0.0s` (0 extra VRAM/tokens/NFE) |
-| **4. Non-Timeline Appearance** | [`pipeline/ref2v_latent_inject.py`](pipeline/ref2v_latent_inject.py) | `Ref2V-Latent` / `Ref2V-MultiKey` appends phase-0 scene-root video latents to the tail of `minimax_refs` for extra appearance/multi-angle reference (no prompt edits or VAE round-trips) | +7 / +8 / +12 ref steps (skipped with external `ref_video` or on `One-Take` move/roll) |
+| **1. Decode & Audio Base** | `Clip Bin Lineage Decode` / `Context AV VAE Decode` · [`pipeline/audio_stabilizer.py`](pipeline/audio_stabilizer.py) | Stitching in AV latent space followed by a single continuous Video VAE pass + chunked BigVGAN Halo audio decoding (`256 core + 32 halo` + `2ms` raised-cosine Halo micro-crossfade + smooth studio broadband downward pause expander and soft-knee limiter), plus a global integer Audio Tick grid & sub-tick RoPE phase compensation (`-1/3 / 0 / +1/3`) | Reduces cold-start seams, chunk-edge steps & cumulative A/V drift |
+| **2. In-Loop Stability & Attention Anchoring** | [`pipeline/refresh_v2.py`](pipeline/refresh_v2.py) · [`pipeline/uni21d_spectral_anchor.py`](pipeline/uni21d_spectral_anchor.py) · [`pipeline/midblock_attn_sink.py`](pipeline/midblock_attn_sink.py) · [`pipeline/anchor_sink.py`](pipeline/anchor_sink.py) | Keeps the last 2 video steps and parent audio while overwriting the first `10` video latent steps with root history (`select_quiet_window` reduces lip/audio clashes); combines `Uni21D`, sigma-annealed `InLoop CORAL-v4` (`0.68 → 0.32`), `SW-OT`, excess-only bokeh damping, and `ST-HF-CORAL-21D` / zero-mean `RGB3D` HF boil damping; `blocks 18–30` `MidBlock-AttnSink` (`Talking Head` only) and `blocks 31–47` FastStream `Anchor Sink` (`head_forcing`) stabilize appearance and lighting | `0` extra tokens / NFE (~`2ms`/call fused LSE) |
+| **3. Post-Sample Orthogonal Loop & Guards** | [`pipeline/closed_loop_21d_anchor.py`](pipeline/closed_loop_21d_anchor.py) · [`pipeline/root_photo_anchor.py`](pipeline/root_photo_anchor.py) · [`pipeline/rolling_scene_anchor.py`](pipeline/rolling_scene_anchor.py) · [`pipeline/one_take.py`](pipeline/one_take.py) | Orthogonal `OUTER_SAMPLE` decomposition (`P21 = I - U_rgb @ U_rgb.T`, 3D-RGB leakage `< 1e-5`): 21D mean contraction + covariance cap + spatio-temporal HF boil damping; 3D linear RGB exposure lock (`1.0, ramp=4`, with 21D scene-change taper and `chroma_gap` guards); `One-Take` adds Rolling Scene Anchor, Shot-2 `root_interior_framing_score`, and a `drift > 0.35 & framing < 0.85` scene-drift guard, keeping prefixes bit-exact | `+0.0s` (no extra VRAM/tokens/NFE) |
+| **4. Non-Timeline A/V Reference** | [`pipeline/ref2v_latent_inject.py`](pipeline/ref2v_latent_inject.py) · [`pipeline/root_ref2a.py`](pipeline/root_ref2a.py) | `Ref2V-Latent` / `Ref2V-MultiKey` appends phase-0 scene-root video latents to `minimax_refs`; in `Talking Head`, `Ref2A` appends a 2.0s active-speech Shot-1 slice as a native `kind="audio"` ref (no prompt edits or off-manifold 32D audio latent warping) | +7/+8/+12 video steps, +160 audio tokens (~`0.54%`; skipped on external refs or `One-Take` move/roll) |
 
-> Role split (on the samples below): luminance stability and 21D mean/variance control are primarily handled by Layers 2–3 (`RefreshV2 + Uni21D + ClosedLoop21D + RootPhoto`). Layer 4 (`Ref2V`) acts mainly as an appearance reference; alone in the bamboo test below, it still darkened and drifted in 21D space.
+> Role split (on the samples below): luminance stability and 21D mean/variance control are primarily handled by Layers 2–3. Layer 4 (`Ref2V` / `Ref2A`) supplies non-timeline appearance and native root-voice reference, lowering long-chain pause noise and 3–8kHz metallic buzz without mutating 32D audio latents off-manifold.
 
-### Continuation Presets (v2.8.3)
+### Continuation Presets (v2.9.0)
 
 | Preset | Best For | Active Strategy | Extra Cost |
 | :--- | :--- | :--- | :---: |
-| **One-Take (Default)** | Moving camera, multi-scene long takes, ref-guided clips | `framing >= 0.90`: gated `RefreshV2` + `Ref2V-Latent` + `Uni21D`; `< 0.90`: skips `Ref2V`/`Uni21D`; `< 0.65`: also skips `ClosedLoop21D`/`RootPhoto`; after 2 settled clips in a new scene with sufficient sharpness, rolls `scene_root` automatically (`RefreshV2 + Uni21D + ClosedLoop21D + RootPhoto`, no `Ref2V`) | Comparable to unanchored on rolled scenes (~`0.5s` diff on `S7/S8`) |
-| **Talking Head** | Single-speaker close-ups (39f overlap recommended) | Quiet-window `RefreshV2` + `PhaseDrift C` + `Ref2V-MultiKey` + `Uni21D` + `ClosedLoop21D` + `3D-RGB (1.0, ramp=4)` (keeps default `MultiKey`) | Low (+8 ref steps, loop `+0.0s`) |
+| **One-Take (Default)** | Moving camera, multi-scene long takes, ref-guided clips | `framing >= 0.90` (with Shot-2 `root_interior_framing_score`): gated `RefreshV2` + `Ref2V-Latent` + `Uni21D`; `< 0.90`: skips `Ref2V`/`Uni21D`; `framing < 0.65` or `drift > 0.35 & framing < 0.85`: also skips `ClosedLoop21D`/`RootPhoto`; `MidBlock-AttnSink` disabled; after 2 settled clips in a new scene with sufficient sharpness, rolls `scene_root` automatically | Comparable to unanchored on rolled scenes (~`0.5s` diff on `S7/S8`) |
+| **Talking Head** | Single-speaker close-ups (39f overlap recommended) | Quiet-window `RefreshV2` + `Ref2V-MultiKey` + native `Ref2A` + `MidBlock-AttnSink` + `Uni21D` + `InLoop/Outer ClosedLoop21D (ST-HF)` + `3D-RGB (1.0, ramp=4)` | Low (+8 video steps, +160 audio tokens, loop `+0.0s`) |
 | **No-Ref 60s+ (Deep Sink)** | Pure T2V long chains without `ref_img` / `ref_video` | Constant `51f` relative RoPE + `Ref2V-Latent` + `ClosedLoop21D` + `3D-RGB (1.0, ramp=4)` (`Uni21D` when `tail_noise_aug=0`) | Low (loop `+0.0s`) |
-| **Off (Light Guard)** | Pure parent timeline, zero extra VRAM/tokens | `ClosedLoop21D` + `3D-RGB (1.0, ramp=4)` only (no `RefreshV2` / `Ref2V` / `Uni21D`) | `+0.0s` / 0 extra VRAM/tokens |
+| **Off (Light Guard)** | Pure parent timeline, minimal overhead | `ClosedLoop21D` + `3D-RGB (1.0, ramp=4)` only (no `RefreshV2` / `Ref2V` / `Ref2A` / `Uni21D` / `MidBlock`) | `+0.0s` / no extra VRAM/tokens |
 
 > Legacy `Origin 1f (Global RoPE)` is hidden from the Config Studio UI (the backend enum stays supported for older workflows).
 
@@ -398,13 +413,13 @@ node tests/test_continuation_ui.mjs
 - **In-loop + post-sample anti-degradation upgrade** ([`pipeline/closed_loop_21d_anchor.py`](pipeline/closed_loop_21d_anchor.py), [`pipeline/v4_lab.py`](pipeline/v4_lab.py), [`pipeline/v5_lab.py`](pipeline/v5_lab.py), [`pipeline/v6_sthf_lab.py`](pipeline/v6_sthf_lab.py)): adds sigma-annealed `InLoop CORAL-v4` (`0.68 → 0.32`), `SW-OT`, one-sided excess-only bokeh damping (`apply_excess_bokeh_damp_21d`, preventing softening on clean and pullback shots), spatio-temporal HF boil damping (`ST-HF-CORAL-21D` + zero-mean `RGB3D` ST-HF damping), and region HF CORAL to counter long-chain bokeh/detail inversion.
 - **FastStream-compatible attention anchoring** ([`pipeline/midblock_attn_sink.py`](pipeline/midblock_attn_sink.py), [`pipeline/anchor_sink.py`](pipeline/anchor_sink.py)): adds fused CUDA-LSE `MidBlock-AttnSink` on `blocks 18–30` (strictly scoped to `Talking Head` mode, `~2ms`/call), and adds `H3-FastStream` `optimized_attention_override` routing plus head-role forcing (`head_forcing`) on `blocks 31–47`.
 - **Native on-manifold audio anti-degradation** ([`pipeline/root_ref2a.py`](pipeline/root_ref2a.py), [`pipeline/audio_stabilizer.py`](pipeline/audio_stabilizer.py), [`pipeline/latent_stitcher.py`](pipeline/latent_stitcher.py)):
-  - Injects a 2.0s active-speech slice from Shot 1 into H3's native `minimax_refs` (`kind="audio"`, `160 tokens / 0.54%` sequence length) in `Talking Head` mode, keeping 32D BigVGAN latents strictly on-manifold with zero hoarseness or metallic buzz;
+  - Injects a 2.0s active-speech slice from Shot 1 into H3's native `minimax_refs` (`kind="audio"`, `160 tokens / 0.54%` sequence length) in `Talking Head` mode, avoiding the hoarseness and metallic buzz caused by off-manifold 32D audio latent warping;
   - Replaces aggressive HF pause gating with a smooth studio broadband downward expander (max `-5.7 dB`) plus mild `>8.5kHz` softening, and adds a `2ms` (64-sample) raised-cosine micro-crossfade inside the existing `decode_audio_chunked` halo overlap.
 - **Dual geometric guards for `One-Take`** ([`pipeline/one_take.py`](pipeline/one_take.py), [`nodes.py`](nodes.py)): adds `root_interior_framing_score` to eliminate the Shot-2 `framing == 1.0` tautology that falsely triggered indoor `Ref2V[5:12]`, plus a `drift > 0.35 & framing < 0.85` guard preventing accidental corridor layout similarity from triggering Shot-1 `ClosedLoop21D/RootPhoto`.
 - **Measured results** (same seeds & prompts):
-  - **50s 10-shot Talking Head** (vs `v2.8.0`): `tdR` `1.070 → 1.032`, `f/bg` `1.548 → 1.648`, vocal `HNR` `6.36 → 7.04 dB`, pause floor `nf10` `0.00183 → 0.00096` (`-47.5%`), zero clipping (`c99=0`), click-free seams;
-  - **3-minute tail (`S33 → S36`) causal A/B** (`Ref2A` vs no `Ref2A`): `S35–S36` 3–8kHz buzz `Buz3-8k` `-52.4%` (`0.0144 → 0.0069`), hoarseness `SF1-5k` `-14.8%`, `HNR +0.51 dB` (`8.46 dB` at `S36`), with zero lexical echo (`MFCC simCtrl = 0.86–0.96`);
-  - **Pullback safety (`S5`)**: `stdR=0.996`, `lap_center=141.9`, zero color shift or softening.
+  - **50s 10-shot Talking Head** (vs `v2.8.0`): `21D Exc` `17.21% → 15.91%`, `corrD` `0.1041 → 0.0731`, `tdR` `1.070 → 1.032`, `f/bg` `1.548 → 1.648`, vocal `HNR` `6.36 → 7.04 dB`, pause floor `nf10` `0.00183 → 0.00096` (`-47.5%`), clipping `c99 = 0`, no seam clicks observed;
+  - **3-minute tail (`S33 → S36`) causal A/B** (`Ref2A` vs no `Ref2A`): `S35–S36` 3–8kHz buzz `Buz3-8k` `-52.4%` (`0.0144 → 0.0069`), flatness `SF1-5k` `-14.8%`, `HNR +0.51 dB` (`8.46 dB` at `S36`), with no lexical echo observed (`MFCC simCtrl = 0.86–0.96`);
+  - **Pullback safety (`S5`)**: `stdR = 0.996`, `lap_center = 141.9`, no color shift or foliage softening observed.
 
 ### v2.8.3 · Rolling Scene Anchor for multi-scene One-Take
 
