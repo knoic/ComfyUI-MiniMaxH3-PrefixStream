@@ -15,6 +15,10 @@
 
 [效果演示](#demo) · [快速开始](#installation) · [续写预设](#presets) · [故事板与编辑](#storyboard) · [文档与更新](#docs) · [致谢](#acknowledgements)
 
+![PrefixStream 工作流总览：生成首个镜头、逐段续写、分叉并导出](assets/readme/overview-zh.gif)
+
+*动图展示真实插件界面，帆船动画与生成导出过程为演示模拟。[查看实际导出视频](#demo)*
+
 </div>
 
 ---
@@ -38,15 +42,13 @@ https://github.com/user-attachments/assets/c8e98a86-edb9-492b-bb87-0dc872cac9cd
 在 3 分钟尾段（`S33 → S36`）因果 A/B 中，`v2.9.0` 默认原生 `Ref2A` 将 3–8kHz 杂声降低 `52.4%`、人声 `HNR` 提升至 `7.74 dB`（`S36` 达 `8.46 dB`），未见词回声。完整五方对比、消融与跨场景滚转数据见 [防劣化架构与实测总览](docs/ANTI_DEGRADATION_V29_CN.md)。
 
 <details>
-<summary>展开更多演示：3 分钟 36 段关键帧时间轴、界面操作动图与故事板树谱</summary>
+<summary>展开更多演示：3 分钟 36 段关键帧时间轴与故事板树谱</summary>
 
 #### 3 分钟 36 段有声口播（v2.8.0 原版）
 
 ![黄蓉 3 分钟 36 段关键帧时间轴（Shot 01–36）](assets/ref2v/talk3min-v28-timeline.jpg)
 
 同一首段连续续写 **36 段（3 分钟 / 4,320 帧）**。[下载 3 分钟原片（MP4，90.5 MiB）](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/download/v2.8.0/HuangRong_3min.mp4) · [查看 36 段报告与提示词](docs/TALK3MIN_V28_CN.md)
-
-![生成首个镜头、逐段续写、分叉并导出](assets/readme/overview-zh.gif)
 
 ![MiniMax H3 2D Canvas 故事板树谱](assets/readme/storyboard-tree-zh.jpg)
 

@@ -15,6 +15,10 @@ Extend synchronized video and audio clip by clip with Native Masked AV. Continuo
 
 [Demo](#demo) · [Quick Start](#installation) · [Presets](#presets) · [Storyboard & Editing](#storyboard) · [Docs & Updates](#docs) · [Acknowledgements](#acknowledgements)
 
+![PrefixStream workflow overview: generate clips, branch mid-shot and export a selected route](assets/readme/overview-en.gif)
+
+*The GIF shows the real plugin UI; the sailboat clips and generation/export progress are simulated. [Watch a real export](#demo)*
+
 </div>
 
 ---
@@ -38,15 +42,13 @@ https://github.com/user-attachments/assets/c8e98a86-edb9-492b-bb87-0dc872cac9cd
 In a 3-minute tail causal A/B (`S33 → S36`), `v2.9.0` native `Ref2A` reduces 3–8kHz buzz by `52.4%` and raises vocal `HNR` to `7.74 dB` (`8.46 dB` at `S36`) with no word echo observed. See [Anti-Degradation Architecture & Benchmarks](docs/ANTI_DEGRADATION_V29_EN.md) for full tables, ablations, and rolling-scene results.
 
 <details>
-<summary>More demos: 3-minute 36-shot timeline, workflow UI preview, and storyboard tree</summary>
+<summary>More demos: 3-minute 36-shot timeline and storyboard tree</summary>
 
 #### 3-Minute 36-Shot Talking Head (v2.8.0 Original)
 
 ![Huang Rong 3-minute 36-shot keyframe timeline (Shots 01–36)](assets/ref2v/talk3min-v28-timeline.jpg)
 
 **36 consecutive shots (3 minutes / 4,320 frames)** from the same opening clip. [Download 3-min MP4 (90.5 MiB)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/download/v2.8.0/HuangRong_3min.mp4) · [Full 36-shot report & prompts](docs/TALK3MIN_V28_EN.md)
-
-![Generate clips, branch mid-shot and export a selected route](assets/readme/overview-en.gif)
 
 ![MiniMax H3 2D Canvas Storyboard Tree](assets/readme/storyboard-tree-en.jpg)
 
