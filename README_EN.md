@@ -23,11 +23,11 @@ Extend synchronized video and audio clip by clip with Native Masked AV. Continuo
 
 ## Demo
 
-![Huang Rong 3-minute 36-shot keyframe timeline (Shots 01–36)](assets/ref2v/talk3min-v28-timeline.jpg)
+### 50-Second 10-Shot Talking Head (v2.9.0)
 
-**36 consecutive shots (3 minutes / 4,320 frames)** from the same opening clip with synchronized audio and `prefix_max_err = 0.0`. [Download 3-min MP4 (90.5 MiB)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/download/v2.8.0/HuangRong_3min.mp4) · [Full 36-shot report & prompts](docs/TALK3MIN_V28_EN.md)
+https://github.com/user-attachments/assets/c8e98a86-edb9-492b-bb87-0dc872cac9cd
 
-**50-second 10-shot Talking Head progression** (same Shot 1, prompts, and seeds; Shots 2–10 averages):
+**10 consecutive shots (50 seconds / 1,200 frames)** from the same opening clip — head shake at 31s, hand raise at 36s, palm on cheek across the 41s join, turn back at 46s — with `prefix_max_err = 0.0`. Controlled comparison using the same Shot 1, prompts, and seeds (Shots 2–10 averages):
 
 | Version | `21D Exc` ↓ | Luma `Y` (Shot 1: 140.72) | Channel Drift `ch16` →0 | Vocal `HNR` ↑ | Pause Floor `nf10` ↓ | Clip `c99` |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -38,13 +38,13 @@ Extend synchronized video and audio clip by clip with Native Masked AV. Continuo
 In a 3-minute tail causal A/B (`S33 → S36`), `v2.9.0` native `Ref2A` reduces 3–8kHz buzz by `52.4%` and raises vocal `HNR` to `7.74 dB` (`8.46 dB` at `S36`) with no word echo observed. See [Anti-Degradation Architecture & Benchmarks](docs/ANTI_DEGRADATION_V29_EN.md) for full tables, ablations, and rolling-scene results.
 
 <details>
-<summary>More demos: 50-second video, workflow UI preview, and storyboard tree</summary>
+<summary>More demos: 3-minute 36-shot timeline, workflow UI preview, and storyboard tree</summary>
 
-#### 50-second talking head (v2.7.0 original)
+#### 3-Minute 36-Shot Talking Head (v2.8.0 Original)
 
-https://github.com/user-attachments/assets/52a7095d-1d66-4232-9cb3-2bd0e4bc36d7
+![Huang Rong 3-minute 36-shot keyframe timeline (Shots 01–36)](assets/ref2v/talk3min-v28-timeline.jpg)
 
-[Download 50s MP4 (24.8 MB)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/download/v2.7.0/HuangRong_50s.mp4) · Head shake at 31s, hand raise at 36s, palm on cheek across 41s join, turn back at 46s
+**36 consecutive shots (3 minutes / 4,320 frames)** from the same opening clip. [Download 3-min MP4 (90.5 MiB)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/download/v2.8.0/HuangRong_3min.mp4) · [Full 36-shot report & prompts](docs/TALK3MIN_V28_EN.md)
 
 ![Generate clips, branch mid-shot and export a selected route](assets/readme/overview-en.gif)
 

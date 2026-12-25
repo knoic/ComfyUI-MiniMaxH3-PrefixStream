@@ -23,11 +23,11 @@
 
 ## 效果演示
 
-![黄蓉 3 分钟 36 段关键帧时间轴（Shot 01–36）](assets/ref2v/talk3min-v28-timeline.jpg)
+### 50 秒 10 段有声口播（v2.9.0）
 
-同一首段连续续写 **36 段（3 分钟 / 4,320 帧）**，音画同步且前缀保持一致（`prefix_max_err = 0.0`）。[下载 3 分钟原片（MP4，90.5 MiB）](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/download/v2.8.0/HuangRong_3min.mp4) · [查看 36 段报告与提示词](docs/TALK3MIN_V28_CN.md)
+https://github.com/user-attachments/assets/c8e98a86-edb9-492b-bb87-0dc872cac9cd
 
-**50 秒 10 段口播实测演进**（同首段 / 同提示词 / 同种子，Shots 2–10 均值）：
+同一首段连续续写 **10 段（50 秒 / 1,200 帧）**，31s 摇头 / 36s 抬手 / 41s 跨段托腮 / 46s 转身回望，全程 `prefix_max_err = 0.0`。同首段 / 同提示词 / 同种子演进对照（Shots 2–10 均值）：
 
 | 版本 | 21D 纹理异常 ↓ | 亮度 `Y`（首段 140.72） | 通道偏移 `ch16` →0 | 人声清晰度 `HNR` ↑ | 停顿底噪 `nf10` ↓ | 削波 `c99` |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -38,13 +38,13 @@
 在 3 分钟尾段（`S33 → S36`）因果 A/B 中，`v2.9.0` 默认原生 `Ref2A` 将 3–8kHz 杂声降低 `52.4%`、人声 `HNR` 提升至 `7.74 dB`（`S36` 达 `8.46 dB`），未见词回声。完整五方对比、消融与跨场景滚转数据见 [防劣化架构与实测总览](docs/ANTI_DEGRADATION_V29_CN.md)。
 
 <details>
-<summary>展开更多演示：50 秒口播视频、界面操作动图与故事板树谱</summary>
+<summary>展开更多演示：3 分钟 36 段关键帧时间轴、界面操作动图与故事板树谱</summary>
 
-#### 50 秒有声口播（v2.7.0 原片）
+#### 3 分钟 36 段有声口播（v2.8.0 原版）
 
-https://github.com/user-attachments/assets/52a7095d-1d66-4232-9cb3-2bd0e4bc36d7
+![黄蓉 3 分钟 36 段关键帧时间轴（Shot 01–36）](assets/ref2v/talk3min-v28-timeline.jpg)
 
-[下载 50 秒原片（MP4，24.8 MB）](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/download/v2.7.0/HuangRong_50s.mp4) · 31s 摇头 / 36s 抬手 / 41s 跨段托腮 / 46s 转身回望
+同一首段连续续写 **36 段（3 分钟 / 4,320 帧）**。[下载 3 分钟原片（MP4，90.5 MiB）](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/download/v2.8.0/HuangRong_3min.mp4) · [查看 36 段报告与提示词](docs/TALK3MIN_V28_CN.md)
 
 ![生成首个镜头、逐段续写、分叉并导出](assets/readme/overview-zh.gif)
 
