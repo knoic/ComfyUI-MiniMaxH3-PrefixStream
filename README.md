@@ -7,7 +7,7 @@
 基于 Native Masked AV 实现音画同步逐段续写；通过 AV Latent 连续解码与零额外耗时闭环根锚定显著抑制长链纹理漂移、渐进变暗和接缝跳变，并提供 2D Canvas 故事板完成分叉、重拍、闭环与遮罩重绘。
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.8.3-blue.svg)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/tag/v2.8.3)
+[![Version](https://img.shields.io/badge/version-2.9.0-blue.svg)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/tag/v2.9.0)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-green.svg)]()
 [![Model](https://img.shields.io/badge/model-MiniMax--H3-orange.svg)]()
 
@@ -397,6 +397,19 @@ node tests/test_continuation_ui.mjs
 <a id="changelog"></a>
 
 ## 更新日志
+
+### v2.9.0 · 采样内/后多维防劣化、FastStream 注意力锚定、原生 `Ref2A` 根音色与 One-Take 双重门控
+
+- **采样内 + 采样后防劣化栈升级**（[`pipeline/closed_loop_21d_anchor.py`](pipeline/closed_loop_21d_anchor.py)、[`pipeline/v4_lab.py`](pipeline/v4_lab.py)、[`pipeline/v5_lab.py`](pipeline/v5_lab.py)、[`pipeline/v6_sthf_lab.py`](pipeline/v6_sthf_lab.py)）：采样内新增 `InLoop CORAL-v4`（Sigma 退火 `0.68 → 0.32`）、`SW-OT`、单边超额虚化保护（`apply_excess_bokeh_damp_21d`，消除干净镜与 Pullback 竹林软化）、时空高频沸腾抑制（`ST-HF-CORAL-21D` + 零均值 `RGB3D` 高频沸腾抑制）及区域高频 `CORAL` 修复长链焦外/前景反相。
+- **FastStream 兼容注意力锚定**（[`pipeline/midblock_attn_sink.py`](pipeline/midblock_attn_sink.py)、[`pipeline/anchor_sink.py`](pipeline/anchor_sink.py)）：在 `blocks 18–30` 新增融合 CUDA LSE `MidBlock-AttnSink`（仅限口播模式，单步 `~2ms` 零额外耗时），`blocks 31–47` `Anchor Sink` 补齐 `H3-FastStream` `optimized_attention_override` 路由与分头角色加权（`head_forcing`）。
+- **原生 On-Manifold 音频防劣化**（[`pipeline/root_ref2a.py`](pipeline/root_ref2a.py)、[`pipeline/audio_stabilizer.py`](pipeline/audio_stabilizer.py)、[`pipeline/latent_stitcher.py`](pipeline/latent_stitcher.py)）：
+  - 口播模式通过 H3 原生 `minimax_refs`（`kind="audio"`，提取首镜 2.0s 活跃语音，仅占 `160 tokens / 0.54%` 序列长度）注入干净根音色，彻底规避 32D BigVGAN 潜空间强改导致的沙哑与金属声；
+  - 升级停顿降噪为平滑 Studio 宽带下扩（最大 `-5.7 dB`）+ 温和 `>8.5kHz` 柔化，并在 `decode_audio_chunked` 已有 Halo 重叠区加入 `2ms`（64 样本）升余弦微交叉淡化。
+- **One-Take 双重几何门控修复**（[`pipeline/one_take.py`](pipeline/one_take.py)、[`nodes.py`](nodes.py)）：新增第 2 镜 `root_interior_framing_score` 消除 `framing == 1.0` 恒成立误触室内 `Ref2V[5:12]`，并补齐 `drift > 0.35 & framing < 0.85` 场景漂移门控，防止跨场景构图巧合误触 `ClosedLoop21D/RootPhoto`。
+- **实测数据**（同种子/同提示词对比）：
+  - **50 秒 10 镜黄蓉口播**（对比 `v2.8.0`）：`tdR` `1.070 → 1.032`、`f/bg` `1.548 → 1.648`、人声 `HNR` `6.36 → 7.04 dB`、底噪 `nf10` `0.00183 → 0.00096`（`-47.5%`）、零削波（`c99=0`）、9 处接缝零爆音；
+  - **3 分钟劣化尾段（`S33 → S36`）因果 A/B**（`Ref2A` 对比无 `Ref2A`）：`S35–S36` 3–8kHz 金属杂声 `Buz3-8k` `-52.4%`（`0.0144 → 0.0069`）、沙哑度 `SF1-5k` `-14.8%`、`HNR +0.51 dB`（`S36` 达 `8.46 dB`），MFCC 滑窗互相关 `0.86–0.96` 实证零词回声；
+  - **Pullback 安全性（`S5`）**：`stdR=0.996`、`lap_center=141.9`、零偏色零软化。
 
 ### v2.8.3 · One-Take 动态场景锚点滚转（Rolling Scene Anchor）
 

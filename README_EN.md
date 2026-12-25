@@ -7,7 +7,7 @@
 Extend video and audio clip by clip with Native Masked AV. Continuous AV latent decoding and zero-overhead closed-loop root anchoring substantially reduce texture drift, progressive darkening, and seam jumps, paired with a 2D Canvas storyboard for branching, retakes, loops, and mask editing.
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.8.3-blue.svg)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/tag/v2.8.3)
+[![Version](https://img.shields.io/badge/version-2.9.0-blue.svg)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/tag/v2.9.0)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-green.svg)]()
 [![Model](https://img.shields.io/badge/model-MiniMax--H3-orange.svg)]()
 
@@ -392,6 +392,19 @@ node tests/test_continuation_ui.mjs
 <a id="changelog"></a>
 
 ## Changelog
+
+### v2.9.0 · In-Loop/Post-Sample Anti-Degradation, FastStream Attention Sinks, Native `Ref2A` & One-Take Guards
+
+- **In-loop + post-sample anti-degradation upgrade** ([`pipeline/closed_loop_21d_anchor.py`](pipeline/closed_loop_21d_anchor.py), [`pipeline/v4_lab.py`](pipeline/v4_lab.py), [`pipeline/v5_lab.py`](pipeline/v5_lab.py), [`pipeline/v6_sthf_lab.py`](pipeline/v6_sthf_lab.py)): adds sigma-annealed `InLoop CORAL-v4` (`0.68 → 0.32`), `SW-OT`, one-sided excess-only bokeh damping (`apply_excess_bokeh_damp_21d`, preventing softening on clean and pullback shots), spatio-temporal HF boil damping (`ST-HF-CORAL-21D` + zero-mean `RGB3D` ST-HF damping), and region HF CORAL to counter long-chain bokeh/detail inversion.
+- **FastStream-compatible attention anchoring** ([`pipeline/midblock_attn_sink.py`](pipeline/midblock_attn_sink.py), [`pipeline/anchor_sink.py`](pipeline/anchor_sink.py)): adds fused CUDA-LSE `MidBlock-AttnSink` on `blocks 18–30` (strictly scoped to `Talking Head` mode, `~2ms`/call), and adds `H3-FastStream` `optimized_attention_override` routing plus head-role forcing (`head_forcing`) on `blocks 31–47`.
+- **Native on-manifold audio anti-degradation** ([`pipeline/root_ref2a.py`](pipeline/root_ref2a.py), [`pipeline/audio_stabilizer.py`](pipeline/audio_stabilizer.py), [`pipeline/latent_stitcher.py`](pipeline/latent_stitcher.py)):
+  - Injects a 2.0s active-speech slice from Shot 1 into H3's native `minimax_refs` (`kind="audio"`, `160 tokens / 0.54%` sequence length) in `Talking Head` mode, keeping 32D BigVGAN latents strictly on-manifold with zero hoarseness or metallic buzz;
+  - Replaces aggressive HF pause gating with a smooth studio broadband downward expander (max `-5.7 dB`) plus mild `>8.5kHz` softening, and adds a `2ms` (64-sample) raised-cosine micro-crossfade inside the existing `decode_audio_chunked` halo overlap.
+- **Dual geometric guards for `One-Take`** ([`pipeline/one_take.py`](pipeline/one_take.py), [`nodes.py`](nodes.py)): adds `root_interior_framing_score` to eliminate the Shot-2 `framing == 1.0` tautology that falsely triggered indoor `Ref2V[5:12]`, plus a `drift > 0.35 & framing < 0.85` guard preventing accidental corridor layout similarity from triggering Shot-1 `ClosedLoop21D/RootPhoto`.
+- **Measured results** (same seeds & prompts):
+  - **50s 10-shot Talking Head** (vs `v2.8.0`): `tdR` `1.070 → 1.032`, `f/bg` `1.548 → 1.648`, vocal `HNR` `6.36 → 7.04 dB`, pause floor `nf10` `0.00183 → 0.00096` (`-47.5%`), zero clipping (`c99=0`), click-free seams;
+  - **3-minute tail (`S33 → S36`) causal A/B** (`Ref2A` vs no `Ref2A`): `S35–S36` 3–8kHz buzz `Buz3-8k` `-52.4%` (`0.0144 → 0.0069`), hoarseness `SF1-5k` `-14.8%`, `HNR +0.51 dB` (`8.46 dB` at `S36`), with zero lexical echo (`MFCC simCtrl = 0.86–0.96`);
+  - **Pullback safety (`S5`)**: `stdR=0.996`, `lap_center=141.9`, zero color shift or softening.
 
 ### v2.8.3 · Rolling Scene Anchor for multi-scene One-Take
 

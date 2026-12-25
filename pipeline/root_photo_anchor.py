@@ -29,6 +29,7 @@ logger = logging.getLogger("minimax_prefix_stream")
 ROOT_PHOTO_ANCHOR_WRAPPER_KEY = "minimax_h3_root_photo_anchor"
 DEFAULT_ROOT_PHOTO_STRENGTH = 0.75
 DEFAULT_ROOT_PHOTO_RAMP_STEPS = 10
+DEFAULT_SPATIAL_FIELD_STRENGTH = 0.75
 
 
 def _extract_video_tensor(obj: Any) -> Optional[torch.Tensor]:
@@ -50,6 +51,7 @@ def apply_pure_3d_rgb_photo_anchor(
     strength: float = DEFAULT_ROOT_PHOTO_STRENGTH,
     ramp_steps: int = DEFAULT_ROOT_PHOTO_RAMP_STEPS,
     same_scene_verified: bool = False,
+    spatial_field_strength: float = DEFAULT_SPATIAL_FIELD_STRENGTH,
 ) -> Tuple[torch.Tensor, Dict[str, Any]]:
     """Apply same-sign highlight-guarded pure 3D-RGB photometric anchoring.
 
@@ -162,6 +164,41 @@ def apply_pure_3d_rgb_photo_anchor(
         q50_v_view = q50_v.view(1, 3, 1, 1, 1)
         delta_rgb[:, :, b_idx] = (scale - 1.0) * (v_rgb[:, :, b_idx] - q50_v_view) + shift
         applied_any = True
+
+    if not applied_any:
+        # Still check zero-mean spatial field anchor only on closely matched same-scene frames
+        sfs_only = float(spatial_field_strength or 0.0)
+        if sfs_only <= 0.0 or scene_guard <= 1e-4 or int(v_rgb.shape[3]) < 6 or int(v_rgb.shape[4]) < 4:
+            return video_latent, skip_stats
+
+    # Guarded zero-mean coarse 3x2 spatial 3D-RGB field anchor (fixes opposing
+    # regional exposure drift like Y_bg -6.0 vs Y_face +5.3 without halos or casts).
+    sfs = float(spatial_field_strength or 0.0)
+    if sfs > 0.0 and scene_guard > 1e-4 and int(v_rgb.shape[3]) >= 6 and int(v_rgb.shape[4]) >= 4:
+        import torch.nn.functional as F
+        if not same_scene_verified and int(r_clean.shape[2]) >= 5 and body_t >= 5:
+            d21_f = _phase_means_21(v_body, p_steps % 5) - _phase_means_21(r_clean, 0)
+            d21_rms_f = float(d21_f.square().mean().sqrt().item())
+            sf_scene = 1.0 if d21_rms_f <= 0.14 else max(0.0, 1.0 - (d21_rms_f - 0.14) / 0.07)
+        else:
+            sf_scene = scene_guard
+        if sf_scene > 1e-4:
+            r_map = r_rgb.mean(dim=2)
+            v_map = (v_rgb + delta_rgb).mean(dim=2)
+            r_g = F.adaptive_avg_pool2d(r_map, (3, 2))
+            v_g = F.adaptive_avg_pool2d(v_map, (3, 2))
+            rr = (r_g - r_g.mean()).flatten()
+            vv = (v_g - v_g.mean()).flatten()
+            corr = float(F.cosine_similarity(rr.unsqueeze(0), vv.unsqueeze(0)).item())
+            if corr >= 0.85:
+                c_guard = min(1.0, (corr - 0.85) / 0.10)
+                diff_g = (r_g - v_g).clamp(-0.08, 0.08)
+                diff_g = diff_g - diff_g.mean(dim=(-2, -1), keepdim=True)
+                field = F.interpolate(
+                    diff_g, size=(int(v_rgb.shape[3]), int(v_rgb.shape[4])), mode="bicubic", align_corners=False
+                ) * (eff_base_str * sfs * sf_scene * c_guard)
+                delta_rgb = delta_rgb + field.unsqueeze(2).expand_as(v_rgb)
+                applied_any = True
 
     if not applied_any:
         return video_latent, skip_stats

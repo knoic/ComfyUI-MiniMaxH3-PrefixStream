@@ -87,6 +87,7 @@ try:
         has_external_video_reference,
         is_root_ref2v_enabled,
     )
+    from .pipeline.root_ref2a import append_root_audio_ref
     from .pipeline.audio_sync import attach_audio_rope_phase_wrapper
     from .pipeline.root_photo_anchor import (
         DEFAULT_ROOT_PHOTO_STRENGTH,
@@ -98,6 +99,15 @@ try:
     )
     from .pipeline.closed_loop_21d_anchor import (
         attach_closed_loop_21d_anchor_wrapper,
+        attach_inloop_cl21d_wrapper,
+    )
+    from .pipeline.audio_latent_anchor import (
+        attach_audio_latent_anchor_wrapper,
+        attach_inloop_audio_anchor_wrapper,
+    )
+    from .pipeline.midblock_attn_sink import (
+        DEFAULT_MIDBLOCK_AUDIO_TAIL_SCALE,
+        attach_midblock_attn_sink_wrapper,
     )
     from .pipeline.refresh_v2 import select_quiet_window
     from .pipeline.latent_stitcher import (
@@ -201,6 +211,7 @@ except (ImportError, ValueError):
         has_external_video_reference,
         is_root_ref2v_enabled,
     )
+    from pipeline.root_ref2a import append_root_audio_ref
     from pipeline.audio_sync import attach_audio_rope_phase_wrapper
     from pipeline.root_photo_anchor import (
         DEFAULT_ROOT_PHOTO_STRENGTH,
@@ -212,6 +223,15 @@ except (ImportError, ValueError):
     )
     from pipeline.closed_loop_21d_anchor import (
         attach_closed_loop_21d_anchor_wrapper,
+        attach_inloop_cl21d_wrapper,
+    )
+    from pipeline.audio_latent_anchor import (
+        attach_audio_latent_anchor_wrapper,
+        attach_inloop_audio_anchor_wrapper,
+    )
+    from pipeline.midblock_attn_sink import (
+        DEFAULT_MIDBLOCK_AUDIO_TAIL_SCALE,
+        attach_midblock_attn_sink_wrapper,
     )
     from pipeline.refresh_v2 import select_quiet_window
     from pipeline.latent_stitcher import (
@@ -1006,6 +1026,10 @@ class MiniMaxPrefixCacheApplierNode:
                 model = attach_audio_rope_phase_wrapper(model, 0.0)
                 model = attach_uni21d_spectral_anchor_wrapper(model, None, 0, 0.0)
                 model = attach_closed_loop_21d_anchor_wrapper(model, None, 0, enabled=False)
+                model = attach_inloop_cl21d_wrapper(model, None, 0, enabled=False)
+                model = attach_audio_latent_anchor_wrapper(model, None, 0, enabled=False)
+                model = attach_inloop_audio_anchor_wrapper(model, None, 0, enabled=False)
+                model = attach_midblock_attn_sink_wrapper(model, 0, enabled=False)
                 model = attach_root_photo_anchor_wrapper(model, None, 0, 0.0)
                 sess.last_rolling_steps = 0
                 sess.last_rolling_frames = 0
@@ -1290,17 +1314,26 @@ class MiniMaxPrefixCacheApplierNode:
             has_ext_ref_video = _has_video_reference(out_cond)
             one_take_same_framing = True
             one_take_framing = None
+            one_take_drift = None
             if (
                 sink_mode == ONE_TAKE_MODE
                 and scene_root is not None
                 and not has_ext_ref_video
                 and int(plan["context_steps"]) >= 7
             ):
-                ot_scores = history_scores(scene_root, out_v[:, :, :int(plan["context_steps"])])
+                ot_hist = out_v[:, :, :int(plan["context_steps"])]
+                ot_scores = history_scores(scene_root, ot_hist)
                 if ot_scores is not None:
+                    one_take_drift = float(ot_scores[0])
                     one_take_framing = float(ot_scores[2])
-                    one_take_same_framing = one_take_framing >= 0.90
+                    ref_framing = one_take_framing
+                    if one_take_drift < 1e-4:
+                        interior_f = root_interior_framing_score(scene_root, ot_hist)
+                        if interior_f is not None:
+                            ref_framing = min(ref_framing, interior_f)
+                    one_take_same_framing = ref_framing >= 0.90
             verified_same_rolled = bool(rolling_promoted and one_take_same_framing)
+            th_root_audio = None
 
             if sink_mode in (TALKING_HEAD_MODE, ONE_TAKE_MODE):
                 one_take = sink_mode == ONE_TAKE_MODE
@@ -1319,9 +1352,9 @@ class MiniMaxPrefixCacheApplierNode:
                         quiet_start = None
                         if sink_mode == TALKING_HEAD_MODE:
                             try:
-                                root_audio = _talking_head_root_audio(ctx_target, a_ctx_from_latent)
+                                th_root_audio = _talking_head_root_audio(ctx_target, a_ctx_from_latent)
                                 span_q = min(int(plan["context_steps"]), int(scene_root.shape[2])) - 2
-                                quiet_start = select_quiet_window(scene_root, root_audio, span=span_q)
+                                quiet_start = select_quiet_window(scene_root, th_root_audio, span=span_q)
                                 if quiet_start is not None:
                                     logger.info("[Refresh] Selected quieter phase-0 root window start=%d (span=%d)", quiet_start, span_q)
                             except (KeyError, IndexError, TypeError, ValueError, OSError, RuntimeError) as exc:
@@ -1362,6 +1395,21 @@ class MiniMaxPrefixCacheApplierNode:
                                 mk_info.get("total_ref_steps", mk_info.get("ref_steps", 0)),
                                 sink_mode,
                             )
+                        if th_root_audio is None:
+                            try:
+                                th_root_audio = _talking_head_root_audio(ctx_target, a_ctx_from_latent)
+                            except Exception:
+                                th_root_audio = None
+                        if th_root_audio is not None:
+                            out_cond, r2a_info = append_root_audio_ref(out_cond, th_root_audio)
+                            if r2a_info is not None:
+                                logger.info(
+                                    "[Ref2A-Latent] Appended native scene-root audio ref [%d:%d] (%d ticks) for mode=%s",
+                                    r2a_info["start_tick"],
+                                    r2a_info["end_tick"],
+                                    r2a_info["ref_ticks"],
+                                    sink_mode,
+                                )
                     elif rolling_promoted:
                         # Rolled One-Take scenes rely on zero-overhead RefreshV2 + Uni21D + CL21D + RootPhoto.
                         logger.info("[One-Take Rolling] Skipping Ref2V-Latent on promoted scene root.")
@@ -1390,15 +1438,30 @@ class MiniMaxPrefixCacheApplierNode:
 
             # Zero-cost OUTER_SAMPLE anchors run across all modes (including Off) whenever a clean scene root exists.
             # In One-Take, bypass Shot-1 OUTER_SAMPLE anchors once framing leaves the scene (< 0.65)
-            # while keeping full coverage on static/head-turn shots (e.g. 3-min Talking Head min framing = 0.662).
+            # OR when 21D scene-channel drift is large (> 0.35 with framing < 0.85, e.g. bamboo woods
+            # accidentally sharing a dark-left/bright-center/dark-right layout with an indoor doorway),
+            # while keeping full coverage on static/head-turn shots (3-min TH drift <= 0.25, framing >= 0.66).
             one_take_scene_match = not (
                 sink_mode == ONE_TAKE_MODE
-                and one_take_framing is not None
-                and one_take_framing < 0.65
+                and (
+                    (one_take_framing is not None and one_take_framing < 0.65)
+                    or (
+                        one_take_drift is not None
+                        and one_take_drift > 0.35
+                        and (one_take_framing is None or one_take_framing < 0.85)
+                    )
+                )
             )
             if scene_root is not None and not has_ext_ref_video and spectral_clamp <= 0.0 and one_take_scene_match:
                 if not is_fixed_shot_keystone_mode(sink_mode):
                     model = attach_closed_loop_21d_anchor_wrapper(
+                        model,
+                        scene_root,
+                        prefix_steps=int(plan["context_steps"]),
+                        enabled=True,
+                        same_scene_verified=verified_same_rolled,
+                    )
+                    model = attach_inloop_cl21d_wrapper(
                         model,
                         scene_root,
                         prefix_steps=int(plan["context_steps"]),
@@ -1413,8 +1476,16 @@ class MiniMaxPrefixCacheApplierNode:
                         ramp_steps=4,
                         same_scene_verified=verified_same_rolled,
                     )
+                    # Keep 32D BigVGAN audio latent strictly on-manifold (post-hoc/InLoop 32D
+                    # audio latent edits degraded vocal HNR -1.5 dB & induced hoarseness/buzz).
+                    # Audio stability is handled natively by audio_rope_phase + clean waveform DSP.
+                    model = attach_audio_latent_anchor_wrapper(model, None, 0, enabled=False)
+                    model = attach_inloop_audio_anchor_wrapper(model, None, 0, enabled=False)
                 elif is_root_ref2v_enabled(sink_mode):
                     model = attach_closed_loop_21d_anchor_wrapper(model, None, 0, enabled=False)
+                    model = attach_inloop_cl21d_wrapper(model, None, 0, enabled=False)
+                    model = attach_audio_latent_anchor_wrapper(model, None, 0, enabled=False)
+                    model = attach_inloop_audio_anchor_wrapper(model, None, 0, enabled=False)
                     model = attach_root_photo_anchor_wrapper(
                         model,
                         scene_root,
@@ -1423,6 +1494,9 @@ class MiniMaxPrefixCacheApplierNode:
                     )
                 else:
                     model = attach_closed_loop_21d_anchor_wrapper(model, None, 0, enabled=False)
+                    model = attach_inloop_cl21d_wrapper(model, None, 0, enabled=False)
+                    model = attach_audio_latent_anchor_wrapper(model, None, 0, enabled=False)
+                    model = attach_inloop_audio_anchor_wrapper(model, None, 0, enabled=False)
                     model = attach_root_photo_anchor_wrapper(model, None, 0, 0.0)
             else:
                 if sink_mode == ONE_TAKE_MODE and not one_take_scene_match:
@@ -1431,7 +1505,26 @@ class MiniMaxPrefixCacheApplierNode:
                         one_take_framing,
                     )
                 model = attach_closed_loop_21d_anchor_wrapper(model, None, 0, enabled=False)
+                model = attach_inloop_cl21d_wrapper(model, None, 0, enabled=False)
+                model = attach_audio_latent_anchor_wrapper(model, None, 0, enabled=False)
+                model = attach_inloop_audio_anchor_wrapper(model, None, 0, enabled=False)
+                model = attach_midblock_attn_sink_wrapper(model, 0, enabled=False)
                 model = attach_root_photo_anchor_wrapper(model, None, 0, 0.0)
+            # MidBlock-AttnSink (tail_scale=0.70 + ref_img AC boost) is strictly for locked-camera
+            # Talking Head mode. In One-Take mode (including Shot 2 where framing==1.0 trivially),
+            # keep 100% native DiT attention to the trailing prefix so moving shots never hard-cut.
+            model = attach_midblock_attn_sink_wrapper(
+                model,
+                prefix_steps=int(plan["context_steps"]),
+                audio_tail_scale=1.0,
+                enabled=(
+                    sink_mode == TALKING_HEAD_MODE
+                    and not is_fixed_shot_keystone_mode(sink_mode)
+                    and not has_ext_ref_video
+                    and ref_balance > 1.0 + 1e-4
+                    and int(plan["context_steps"]) >= 4
+                ),
+            )
             sess.last_rolling_steps = int(plan["context_steps"])
             sess.last_rolling_frames = int(plan["actual_context_frames"])
             logger.info(
@@ -3708,12 +3801,12 @@ class MiniMaxContextAVVAEDecodeNode:
 if __package__:
     from .engine.video_import import ImportVideo
     from .pipeline.refresh_v2 import RefreshV2
-    from .pipeline.one_take import history_scores, should_refresh
+    from .pipeline.one_take import history_scores, root_interior_framing_score, should_refresh
     from .pipeline.rolling_scene_anchor import resolve_branch_chain, select_rolling_scene_root
 else:
     from engine.video_import import ImportVideo
     from pipeline.refresh_v2 import RefreshV2
-    from pipeline.one_take import history_scores, should_refresh
+    from pipeline.one_take import history_scores, root_interior_framing_score, should_refresh
     from pipeline.rolling_scene_anchor import resolve_branch_chain, select_rolling_scene_root
 
 NODE_CLASS_MAPPINGS = {

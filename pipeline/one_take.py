@@ -52,3 +52,29 @@ def history_scores(root, history):
     # Compare equal temporal phases to avoid measuring the VAE packing pattern.
     movement = F.cosine_similarity(feature[1,-7:-5],feature[1,-2:],dim=1).mean()
     return tuple(float(v) for v in (rms,alignment,framing,movement))
+
+
+@torch.no_grad()
+def root_interior_framing_score(root, history):
+    """Compare Shot-1 interior Ref2V window [5:12] against the current seam tail.
+
+    Prevents a mathematical tautology on Shot 2 where ``history == root[:, :, -t:]``
+    makes ``framing == 1.000`` trivially even when Shot 1 already walked away from
+    its opening framing (e.g. One-Take walking out of a room into a courtyard).
+    """
+    if root is None or history is None or root.ndim != 5 or history.ndim != 5:
+        return None
+    if root.shape[:2] != (1, 24) or history.shape[:2] != (1, 24) or root.shape[3:] != history.shape[3:]:
+        return None
+    n = min(7, int(history.shape[2]), int(root.shape[2]) - 5)
+    if n < 5:
+        return None
+    x = torch.cat([root[:, :, 5:5 + n].detach().float().cpu(), history[:, :, -n:].detach().float().cpu()])
+    if not torch.isfinite(x).all():
+        return None
+    rgb = _H3_LATENT_RGB_FACTORS.cpu().float()
+    y = F.adaptive_avg_pool2d(x.transpose(1, 2).flatten(0, 1), (12, 12))
+    y = (y.flatten(2).transpose(1, 2) @ rgb).reshape(2, n, -1, 3)
+    y = y - y.mean(2, keepdim=True)
+    feat = y.flatten(2)
+    return float(F.cosine_similarity(feat[0], feat[1], dim=1).mean().item())

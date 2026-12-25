@@ -1836,7 +1836,7 @@ def _balanced_attention_group(
     vb: torch.Tensor,
     ki: torch.Tensor,
     ci: torch.Tensor,
-    balance: float,
+    balance: Any,
     q_range: Optional[Tuple[int, int]] = None,
     dc_retain: float = 1.0,
     frame_tokens: int = 0,
@@ -1902,8 +1902,9 @@ def _balanced_attention_group(
         oC = F.scaled_dot_product_attention(qb_sub, kC, vC, scale=scale)
 
     sh = pK + pC
-    denom = float(balance) * pK + pC
-    new_pK = torch.where(denom > 1e-12, sh * (float(balance) * pK) / denom.clamp_min(1e-12), pK)
+    bal = balance.to(device=pK.device, dtype=pK.dtype) if torch.is_tensor(balance) else float(balance)
+    denom = bal * pK + pC
+    new_pK = torch.where(denom > 1e-12, sh * (bal * pK) / denom.clamp_min(1e-12), pK)
     delta = new_pK - pK
     if temporal_ramp_lr and frame_tokens > 0 and q_len % frame_tokens == 0:
         n_frames = q_len // int(frame_tokens)
@@ -2174,6 +2175,383 @@ def _make_lighting_attn_forward(
     return forward
 
 
+def _classify_head_forcing_balances(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    ki: torch.Tensor,
+    ci_local: torch.Tensor,
+    ci_mem: torch.Tensor,
+    q_range: Tuple[int, int],
+    anchor_bal: float = 2.2,
+    memory_bal: float = 1.6,
+    local_bal: float = 1.05,
+) -> torch.Tensor:
+    """Classify attention heads into local / memory / anchor roles via fused LSE density."""
+    _, h_all, s_len, hd = q.shape
+    scale = hd ** -0.5
+    q0, q1 = max(0, int(q_range[0])), min(s_len, int(q_range[1]))
+    n_sub = min(96, max(1, q1 - q0))
+    q_sub_idx = torch.linspace(q0, max(q0, q1 - 1), steps=n_sub, device=q.device).long()
+    qs = q.index_select(2, q_sub_idx)
+    k_anc = k.index_select(2, ki)
+    k_loc = k.index_select(2, ci_local)
+    has_mem = ci_mem is not None and ci_mem.numel() > 0
+    k_mem = k.index_select(2, ci_mem) if has_mem else None
+
+    lse_all = lse_anc = lse_loc = lse_mem = None
+    if q.is_cuda:
+        try:
+            lse_all = torch.ops.aten._scaled_dot_product_efficient_attention(
+                qs, k, v, None, True, 0.0, False, scale=scale
+            )[1].float()[..., :n_sub]
+            v_anc = v.index_select(2, ki)
+            v_loc = v.index_select(2, ci_local)
+            lse_anc = torch.ops.aten._scaled_dot_product_efficient_attention(
+                qs, k_anc, v_anc, None, True, 0.0, False, scale=scale
+            )[1].float()[..., :n_sub]
+            lse_loc = torch.ops.aten._scaled_dot_product_efficient_attention(
+                qs, k_loc, v_loc, None, True, 0.0, False, scale=scale
+            )[1].float()[..., :n_sub]
+            if has_mem and k_mem is not None:
+                v_mem = v.index_select(2, ci_mem)
+                lse_mem = torch.ops.aten._scaled_dot_product_efficient_attention(
+                    qs, k_mem, v_mem, None, True, 0.0, False, scale=scale
+                )[1].float()[..., :n_sub]
+        except RuntimeError as exc:
+            if "out of memory" in str(exc).lower():
+                raise
+            lse_all = None
+
+    if lse_all is None:
+        scores = torch.matmul(qs.float(), k.float().transpose(-2, -1)) * scale
+        probs = torch.softmax(scores, dim=-1)
+        m_anc = probs.index_select(-1, ki).sum(-1).mean(-1).squeeze(0) / max(1, int(ki.numel()))
+        m_loc = probs.index_select(-1, ci_local).sum(-1).mean(-1).squeeze(0) / max(1, int(ci_local.numel()))
+        m_mem = (
+            probs.index_select(-1, ci_mem).sum(-1).mean(-1).squeeze(0) / max(1, int(ci_mem.numel()))
+            if has_mem
+            else torch.zeros_like(m_loc)
+        )
+    else:
+        m_anc = torch.exp((lse_anc - lse_all).clamp(max=0.0)).mean(-1).squeeze(0) / max(1, int(ki.numel()))
+        m_loc = torch.exp((lse_loc - lse_all).clamp(max=0.0)).mean(-1).squeeze(0) / max(1, int(ci_local.numel()))
+        m_mem = (
+            torch.exp((lse_mem - lse_all).clamp(max=0.0)).mean(-1).squeeze(0) / max(1, int(ci_mem.numel()))
+            if lse_mem is not None
+            else torch.zeros_like(m_loc)
+        )
+
+    denom = (m_anc + m_loc + m_mem).clamp_min(1e-12)
+    roles = torch.stack([m_loc / denom, m_mem / denom, m_anc / denom], dim=-1).argmax(dim=-1)
+    bal_h = torch.where(
+        roles == 2,
+        torch.full((h_all,), float(anchor_bal), device=q.device, dtype=torch.float32),
+        torch.where(
+            roles == 1,
+            torch.full((h_all,), float(memory_bal), device=q.device, dtype=torch.float32),
+            torch.full((h_all,), float(local_bal), device=q.device, dtype=torch.float32),
+        ),
+    )
+    return bal_h.view(1, h_all, 1, 1).detach()
+
+
+def _apply_seam_safe_ref_value_correction(
+    k: torch.Tensor,
+    v: torch.Tensor,
+    ki: torch.Tensor,
+    ci: torch.Tensor,
+    frame_tokens: int,
+    prefix_steps: int,
+    tau: float = 0.72,
+    beta: float = 0.35,
+    seam_guard_steps: int = 3,
+    head_chunk: int = 8,
+) -> torch.Tensor:
+    """Centered-cosine confidence-gated Value pullback on early prefix tokens (seam-tapered)."""
+    if beta <= 0.0 or prefix_steps <= seam_guard_steps or frame_tokens <= 0:
+        return v
+    active_steps = int(prefix_steps) - int(seam_guard_steps)
+    n_active = active_steps * int(frame_tokens)
+    if n_active <= 0 or n_active >= int(ci.numel()):
+        return v
+    ci_early = ci[:n_active]
+    # Linear taper down to 0 over the last 2 active steps before the seam guard zone.
+    step_idx = torch.arange(active_steps, device=v.device, dtype=torch.float32)
+    step_w = ((float(active_steps - 1) - step_idx) / 2.0).clamp(0.0, 1.0)
+    if active_steps == 1:
+        step_w = torch.ones_like(step_w)
+    tok_w = step_w.repeat_interleave(int(frame_tokens)).view(1, 1, n_active, 1)
+
+    v_out = v.clone()
+    _, h_all, _, hd = v.shape
+    for hs in range(0, h_all, head_chunk):
+        he = min(h_all, hs + head_chunk)
+        kp = k[:, hs:he, ci_early]
+        kr = k[:, hs:he, ki]
+        vr = v[:, hs:he, ki]
+        k_mean = torch.cat([kp, kr], dim=2).mean(dim=2, keepdim=True)
+        kp_n = F.normalize((kp - k_mean).float(), dim=-1).to(kp.dtype)
+        kr_nt = F.normalize((kr - k_mean).float(), dim=-1).to(kp.dtype).transpose(-2, -1)
+        vp_corr = v_out[:, hs:he, ci_early].clone()
+        for p0 in range(0, n_active, 512):
+            p1 = min(n_active, p0 + 512)
+            sc = torch.matmul(kp_n[:, :, p0:p1], kr_nt)
+            best_s, best_i = sc.max(dim=-1)
+            gate = ((best_s.float() - float(tau)) / 0.20).clamp(0.0, 1.0).unsqueeze(-1)
+            eff_g = float(beta) * gate * tok_w[:, :, p0:p1]
+            v_match = torch.gather(vr, 2, best_i.unsqueeze(-1).expand(-1, -1, -1, hd))
+            vp_sub = vp_corr[:, :, p0:p1]
+            vp_corr[:, :, p0:p1] = (vp_sub.float() + eff_g * (v_match.float() - vp_sub.float())).to(vp_sub.dtype)
+        v_out[:, hs:he, ci_early] = vp_corr
+    return v_out
+
+
+def _make_lighting_attn_override(
+    prev_override: Any,
+    prefix_steps: int,
+    balance: float,
+    mode: str = "ref_img",
+    include_ref_img: bool = False,
+    bridge_keep_steps: Optional[int] = None,
+    head_forcing: bool = False,
+    ref_valcorr_beta: float = 0.0,
+    ref_valcorr_tau: float = 0.72,
+    seam_guard_steps: int = 3,
+    call_state: Optional[Dict[str, Any]] = None,
+):
+    """FastStream/SLA-compatible optimized_attention_override for lighting blocks 31-47."""
+    active_blocks = set(LIGHTING_BLOCK_INDICES)
+    block_cache: Dict[int, torch.Tensor] = {}
+    state = call_state if call_state is not None else {"block_idx": 0}
+    is_ref_mode = (mode == "ref_img")
+    is_bridge_mode = (mode == "bridge_target")
+    active_key = (
+        "minimax_h3_bridge_lighting_active"
+        if is_bridge_mode
+        else ("minimax_h3_ref_lighting_active" if is_ref_mode else "minimax_h3_keystone_active")
+    )
+    lse_disabled = {"flag": False}
+
+    def _fallback(func, q, k, v, heads, *args, **kwargs):
+        if prev_override is not None:
+            return prev_override(func, q, k, v, heads, *args, **kwargs)
+        return func(q, k, v, heads, *args, **kwargs)
+
+    def _override(
+        func,
+        q,
+        k,
+        v,
+        heads,
+        mask=None,
+        attn_precision=None,
+        skip_reshape=False,
+        skip_output_reshape=False,
+        transformer_options=None,
+        **kw,
+    ):
+        b_idx = int(state.get("block_idx", 0))
+        state["block_idx"] = b_idx + 1
+        topts = transformer_options if isinstance(transformer_options, dict) else {}
+        if (
+            b_idx not in active_blocks
+            or lse_disabled["flag"]
+            or not skip_reshape
+            or mask is not None
+            or q.ndim != 4
+            or int(q.shape[0]) != 1
+            or not topts.get(active_key, False)
+            or (abs(float(balance) - 1.0) < 1e-6 and not head_forcing and ref_valcorr_beta <= 0.0)
+        ):
+            return _fallback(
+                func, q, k, v, heads,
+                mask=mask, attn_precision=attn_precision,
+                skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
+                transformer_options=transformer_options, **kw,
+            )
+
+        layout = topts.get("minimax_h3_layout")
+        if layout is None or not hasattr(layout, "segments") or not hasattr(layout, "signature"):
+            return _fallback(
+                func, q, k, v, heads,
+                mask=mask, attn_precision=attn_precision,
+                skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
+                transformer_options=transformer_options, **kw,
+            )
+        latent_t = int(layout.signature[1])
+        min_prefix = 1 if (is_ref_mode or is_bridge_mode) else 2
+        if latent_t <= prefix_steps or prefix_steps < min_prefix:
+            return _fallback(
+                func, q, k, v, heads,
+                mask=mask, attn_precision=attn_precision,
+                skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
+                transformer_options=transformer_options, **kw,
+            )
+        win = topts.get("context_window", None)
+        if win is not None and getattr(win, "index_list", None) and int(win.index_list[0]) > 0:
+            return _fallback(
+                func, q, k, v, heads,
+                mask=mask, attn_precision=attn_precision,
+                skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
+                transformer_options=transformer_options, **kw,
+            )
+        video_seg = next((s for s in layout.segments if s[2] == "video"), None)
+        if video_seg is None:
+            return _fallback(
+                func, q, k, v, heads,
+                mask=mask, attn_precision=attn_precision,
+                skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
+                transformer_options=transformer_options, **kw,
+            )
+        va, vb, _ = video_seg
+        frame_tokens = (vb - va) // latent_t
+        if frame_tokens <= 0 or va + prefix_steps * frame_tokens > vb:
+            return _fallback(
+                func, q, k, v, heads,
+                mask=mask, attn_precision=attn_precision,
+                skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
+                transformer_options=transformer_options, **kw,
+            )
+
+        device, dtype = q.device, q.dtype
+        _, h_all, s_len, hd = q.shape
+        dc_retain = 1.0
+        temporal_ramp_lr = False
+        if is_bridge_mode:
+            if bridge_keep_steps is None or int(bridge_keep_steps) <= prefix_steps or int(bridge_keep_steps) >= latent_t:
+                return _fallback(
+                    func, q, k, v, heads,
+                    mask=mask, attn_precision=attn_precision,
+                    skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
+                    transformer_options=transformer_options, **kw,
+                )
+            k_steps = int(bridge_keep_steps)
+            ki = torch.arange(va + k_steps * frame_tokens, va + latent_t * frame_tokens, device=device, dtype=torch.long)
+            if include_ref_img:
+                ref_idx = _collect_segment_indices(layout, ("ref_img",), device=device)
+                if ref_idx is not None and ref_idx.numel() > 0:
+                    ki = torch.cat([ki, ref_idx], dim=0)
+            ci = torch.arange(va, va + prefix_steps * frame_tokens, device=device, dtype=torch.long)
+            seam_guard = min(3, max(1, (k_steps - prefix_steps) // 6)) if (k_steps > prefix_steps + 1) else 0
+            q_range: Optional[Tuple[int, int]] = (
+                va + (prefix_steps + seam_guard) * frame_tokens,
+                va + k_steps * frame_tokens,
+            )
+            temporal_ramp_lr = True
+        elif is_ref_mode:
+            sink_conds = topts.get("minimax_h3_sink_cond_indices")
+            ki = _collect_ref_and_sink_indices(layout, sink_conds, device=device)
+            if ki is None or ki.numel() == 0:
+                return _fallback(
+                    func, q, k, v, heads,
+                    mask=mask, attn_precision=attn_precision,
+                    skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
+                    transformer_options=transformer_options, **kw,
+                )
+            if not _has_root_sink_anchor(layout, sink_conds):
+                dc_retain = 0.0
+            ci = torch.arange(va, va + prefix_steps * frame_tokens, device=device, dtype=torch.long)
+            capstone_appended = bool(topts.get("minimax_h3_capstone_appended", False))
+            gen_end_step = latent_t - 1 if (capstone_appended and latent_t > prefix_steps + 1) else latent_t
+            seam_guard = 1 if (gen_end_step > prefix_steps + 1) else 0
+            q_range = (
+                va + (prefix_steps + seam_guard) * frame_tokens,
+                va + gen_end_step * frame_tokens,
+            )
+        else:
+            ki = torch.arange(va, va + frame_tokens, device=device, dtype=torch.long)
+            if include_ref_img:
+                ref_idx = _collect_segment_indices(layout, ("ref_img",), device=device)
+                if ref_idx is not None and ref_idx.numel() > 0:
+                    ki = torch.cat([ki, ref_idx], dim=0)
+            ci = torch.arange(va + frame_tokens, va + prefix_steps * frame_tokens, device=device, dtype=torch.long)
+            q_range = None
+
+        if q_range is not None and q_range[1] <= q_range[0]:
+            return _fallback(
+                func, q, k, v, heads,
+                mask=mask, attn_precision=attn_precision,
+                skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
+                transformer_options=transformer_options, **kw,
+            )
+
+        v_work = v
+        if ref_valcorr_beta > 0.0 and is_ref_mode:
+            v_work = _apply_seam_safe_ref_value_correction(
+                k, v, ki, ci,
+                frame_tokens=frame_tokens,
+                prefix_steps=prefix_steps,
+                tau=ref_valcorr_tau,
+                beta=ref_valcorr_beta,
+                seam_guard_steps=seam_guard_steps,
+            )
+
+        bal_arg: Any = float(balance)
+        if head_forcing and is_ref_mode and prefix_steps >= 3 and q_range is not None:
+            cached = block_cache.get(b_idx)
+            if cached is None or int(cached.shape[1]) != h_all:
+                local_n = min(3, prefix_steps) * frame_tokens
+                ci_local = torch.arange(va + prefix_steps * frame_tokens - local_n, va + prefix_steps * frame_tokens, device=device, dtype=torch.long)
+                ci_mem = torch.arange(va, va + prefix_steps * frame_tokens - local_n, device=device, dtype=torch.long)
+                cached = _classify_head_forcing_balances(
+                    q, k, v_work, ki, ci_local, ci_mem, q_range,
+                    anchor_bal=max(2.0, float(balance) * 1.375),
+                    memory_bal=float(balance),
+                    local_bal=1.05,
+                )
+                block_cache[b_idx] = cached
+            bal_arg = cached
+
+        n_chunks = max(1, min(int(topts.get("minimax_head_chunks", 4) or 4), h_all))
+        sizes = [h_all // n_chunks + (1 if i < h_all % n_chunks else 0) for i in range(n_chunks)]
+        out_hnd = torch.empty((1, h_all, s_len, hd), dtype=dtype, device=device)
+        hs = 0
+        for sz in sizes:
+            he = hs + sz
+            bg = bal_arg[:, hs:he] if torch.is_tensor(bal_arg) else bal_arg
+            o_g = _balanced_attention_group(
+                q[:, hs:he], k[:, hs:he], v_work[:, hs:he], ki, ci, bg,
+                q_range=q_range,
+                dc_retain=dc_retain,
+                frame_tokens=(frame_tokens if (is_ref_mode or is_bridge_mode) else 0),
+                temporal_ramp_lr=temporal_ramp_lr,
+            )
+            if o_g is None:
+                lse_disabled["flag"] = True
+                return _fallback(
+                    func, q, k, v, heads,
+                    mask=mask, attn_precision=attn_precision,
+                    skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
+                    transformer_options=transformer_options, **kw,
+                )
+            out_hnd[:, hs:he] = o_g.to(dtype)
+            del o_g
+            hs = he
+        if skip_output_reshape:
+            return out_hnd
+        return out_hnd.transpose(1, 2).reshape(1, s_len, h_all * hd)
+
+    _override._minimax_h3_lighting_override = True
+    _override._minimax_prev_override = prev_override
+    if prev_override is not None and hasattr(prev_override, "is_dense_step"):
+        _override.is_dense_step = prev_override.is_dense_step
+    return _override
+
+
+def _has_faststream_block_patches(model_patcher: Any) -> bool:
+    obj_patches = getattr(model_patcher, "object_patches", None)
+    if not isinstance(obj_patches, dict):
+        return False
+    return any(
+        isinstance(k, str)
+        and k.startswith("diffusion_model.blocks.")
+        and k.endswith(".forward")
+        and not k.endswith(".attn.forward")
+        for k in obj_patches.keys()
+    )
+
+
 def _attach_lighting_block_attention_patches(
     cloned: Any,
     prefix_steps: int,
@@ -2181,10 +2559,56 @@ def _attach_lighting_block_attention_patches(
     mode: str = "slot0",
     include_ref_img: bool = False,
     bridge_keep_steps: Optional[int] = None,
+    head_forcing: bool = False,
+    ref_valcorr_beta: float = 0.0,
+    ref_valcorr_tau: float = 0.72,
+    seam_guard_steps: int = 3,
 ) -> int:
-    """Attach (or unwrap cleanly) lighting-block attention rebalancing patches on blocks 31-47."""
+    """Attach (or unwrap cleanly) lighting-block attention rebalancing patches on blocks 31-47.
+
+    Automatically routes through ``optimized_attention_override`` when H3-FastStream block
+    patches are active so blocks 31-47 are never silently bypassed.
+    """
     if not (hasattr(cloned, "get_model_object") and hasattr(cloned, "add_object_patch")):
         return 0
+    if _has_faststream_block_patches(cloned) and hasattr(cloned, "model_options") and isinstance(cloned.model_options, dict):
+        cloned.model_options = dict(cloned.model_options)
+        topts = dict(cloned.model_options.get("transformer_options") or {})
+        prev_ov = topts.get("optimized_attention_override")
+        while prev_ov is not None and getattr(prev_ov, "_minimax_h3_lighting_override", False):
+            prev_ov = getattr(prev_ov, "_minimax_prev_override", None)
+        call_state: Dict[str, Any] = {"block_idx": 0}
+        topts["optimized_attention_override"] = _make_lighting_attn_override(
+            prev_ov,
+            prefix_steps=prefix_steps,
+            balance=float(balance),
+            mode=mode,
+            include_ref_img=include_ref_img,
+            bridge_keep_steps=bridge_keep_steps,
+            head_forcing=head_forcing,
+            ref_valcorr_beta=ref_valcorr_beta,
+            ref_valcorr_tau=ref_valcorr_tau,
+            seam_guard_steps=seam_guard_steps,
+            call_state=call_state,
+        )
+        cloned.model_options["transformer_options"] = topts
+        try:
+            from comfy.patcher_extension import WrappersMP
+            dm_key = WrappersMP.DIFFUSION_MODEL
+        except ImportError:
+            dm_key = "diffusion_model"
+        if hasattr(cloned, "remove_wrappers_with_key"):
+            cloned.remove_wrappers_with_key(dm_key, "minimax_h3_lighting_block_reset")
+        def _reset_wrapper(executor, *args, **kwargs):
+            call_state["block_idx"] = 0
+            return executor(*args, **kwargs)
+        if hasattr(cloned, "add_wrapper_with_key"):
+            cloned.add_wrapper_with_key(dm_key, "minimax_h3_lighting_block_reset", _reset_wrapper)
+        logger.info(
+            "[Lighting Attention (%s)] H3-FastStream detected; routed %d blocks via optimized_attention_override (head_forcing=%s, vc_beta=%.2f)",
+            mode, len(LIGHTING_BLOCK_INDICES), head_forcing, ref_valcorr_beta,
+        )
+        return len(LIGHTING_BLOCK_INDICES)
     patched_blocks = 0
     try:
         diff_model = cloned.get_model_object("diffusion_model")
@@ -2625,6 +3049,7 @@ def attach_anchor_sink_wrapper(
             prefix_steps=prefix_steps,
             balance=ref_bal,
             mode="ref_img",
+            head_forcing=True,
         )
         if patched_ref_lighting > 0 and hasattr(cloned, "model_options") and isinstance(cloned.model_options, dict):
             cloned.model_options = dict(cloned.model_options)

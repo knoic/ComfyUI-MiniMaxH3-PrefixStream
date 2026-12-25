@@ -1261,19 +1261,44 @@ def decode_audio_chunked(
             samples_per_tick = chunk_wav.shape[-1] / float(chunk_ticks)
             crop_start = int(round((s0 - lo) * samples_per_tick))
             crop_end = int(round((s1 - lo) * samples_per_tick))
-            pieces.append(chunk_wav[..., crop_start:crop_end].cpu())
+            piece = chunk_wav[..., crop_start:crop_end].cpu()
+            # Apply a 2ms (64-sample @ 32kHz) raised-cosine micro-crossfade inside the
+            # already-decoded left halo overlap so chunk boundaries are strictly C1-smooth
+            # without altering total length or phase alignment.
+            if pieces and halo > 0 and crop_start > 1:
+                xf = min(64, crop_start, int(pieces[-1].shape[-1]))
+                if xf >= 4:
+                    prev_tail = pieces[-1][..., -xf:].float()
+                    curr_pre = chunk_wav[..., crop_start - xf : crop_start].cpu().float()
+                    t_xf = torch.linspace(1.0 / (xf + 1), xf / (xf + 1), xf, dtype=torch.float32)
+                    w_xf = (0.5 - 0.5 * torch.cos(torch.pi * t_xf)).view(1, 1, xf)
+                    blended = (prev_tail * (1.0 - w_xf) + curr_pre * w_xf).to(pieces[-1].dtype)
+                    pieces[-1] = torch.cat([pieces[-1][..., :-xf], blended], dim=-1)
+            pieces.append(piece)
 
         waveform = torch.cat(pieces, dim=-1)
-
-    if global_normalize:
-        std = torch.std(waveform, dim=[1, 2], keepdim=True) * 5.0
-        waveform = waveform / std.clamp_min(1.0)
 
     if detected_sr is None:
         detected_sr = getattr(
             audio_vae,
             "audio_sample_rate_output",
             getattr(audio_vae, "audio_sample_rate", 32000),
+        )
+    if global_normalize:
+        try:
+            from .audio_stabilizer import stabilize_audio_waveform
+        except (ImportError, ValueError):
+            from pipeline.audio_stabilizer import stabilize_audio_waveform
+        waveform = stabilize_audio_waveform(
+            waveform,
+            sample_rate=int(detected_sr),
+            anti_clip=True,
+            ceiling=0.95,
+            prevent_runaway=True,
+            tame_high_freq=True,
+            highpass_rumble=True,
+            suppress_pause_hiss=True,
+            level_long_chain=True,
         )
     return {"waveform": waveform, "sample_rate": int(detected_sr)}
 
