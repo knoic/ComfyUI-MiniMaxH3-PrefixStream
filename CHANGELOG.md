@@ -4,6 +4,11 @@
 
 ---
 
+## v2.9.1 · 修复非 32 对齐分辨率续写 `patchify_video` 报错
+
+- 复用 `long_video_director._pad_keyframe_spatial`（replicate 填充奇数 H/W 至偶数），修复 [pipeline/ref2v_latent_inject.py](pipeline/ref2v_latent_inject.py) 与 [pipeline/anchor_sink.py](pipeline/anchor_sink.py) 注入未填充参考/锚点潜变量导致 `16` 对齐但非 `32` 对齐片源（如 `1360×768` → `48×85`）在续写采样时触发 `patchify_video` `reshape` 崩溃的问题；同步更新 `latent_h`/`latent_w` 与 `PackedLayout` 对齐。
+- 新增 `tests/test_ref2v_latent_inject.py::test_odd_spatial_dimensions_padded_for_patchify` 回归测试。
+
 ## v2.9.0 · 采样内/后多维防劣化、FastStream 注意力锚定、原生 `Ref2A` 根音色与 One-Take 双重门控
 
 - **采样内 + 采样后防劣化栈升级**（`pipeline/closed_loop_21d_anchor.py`、`pipeline/v4_lab.py`、`pipeline/v5_lab.py`、`pipeline/v6_sthf_lab.py`）：采样内新增 `InLoop CORAL-v4`（Sigma 退火 `0.68 → 0.32`）、`SW-OT`、单边超额虚化保护（`apply_excess_bokeh_damp_21d`，避免干净镜与 Pullback 场景软化）、时空高频沸腾抑制（`ST-HF-CORAL-21D` + 零均值 `RGB3D` 高频沸腾抑制）及区域高频 `CORAL` 修复长链焦外/前景反相。

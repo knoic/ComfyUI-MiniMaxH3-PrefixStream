@@ -328,7 +328,7 @@ def inject_sink_anchor_keyframes(
     sink_kfs = [
         {
             "resolved_frame_index": int(a["frame_index"]),
-            "latent": a["latent"].clone(),
+            "latent": _pad_keyframe_spatial(a["latent"].clone()),
             "_minimax_sink_anchor": True,
         }
         for a in active_anchors

@@ -11,6 +11,11 @@ from typing import Any, Dict, List, Optional, Tuple
 import torch
 import torch.nn.functional as F
 
+try:
+    from .long_video_director import _pad_keyframe_spatial
+except (ImportError, ValueError):
+    from pipeline.long_video_director import _pad_keyframe_spatial
+
 log = logging.getLogger("minimax_prefix_stream")
 
 ROOT_REF2V_TAG = "_minimax_root_ref2v"
@@ -140,7 +145,7 @@ def append_root_video_ref(
         if s0 < 0 or s0 % 5 != 0 or count < 5 or s0 + count > int(r.shape[2]):
             return conditioning, None
 
-    z = r[:, :, s0 : s0 + count].detach().float().cpu().contiguous().clone()
+    z = _pad_keyframe_spatial(r[:, :, s0 : s0 + count].detach().float().cpu()).contiguous().clone()
     if not bool(torch.isfinite(z).all()):
         return conditioning, None
 
@@ -226,8 +231,8 @@ def append_root_multikey_ref(
         step = len(pool) / 3.0
         keys = [pool[int(round(i * step))] for i in range(3)]
 
-    h_dim, w_dim = int(r.shape[3]), int(r.shape[4])
-    z5 = r[:, :, c0 : c0 + 5].detach().float().cpu().contiguous().clone()
+    z5 = _pad_keyframe_spatial(r[:, :, c0 : c0 + 5].detach().float().cpu()).contiguous().clone()
+    h_dim, w_dim = int(z5.shape[3]), int(z5.shape[4])
     blocks: List[Dict[str, Any]] = [
         {
             "kind": "video",
@@ -241,7 +246,7 @@ def append_root_multikey_ref(
         }
     ]
     for tk in keys:
-        z1 = r[:, :, tk : tk + 1].detach().float().cpu().contiguous().clone()
+        z1 = _pad_keyframe_spatial(r[:, :, tk : tk + 1].detach().float().cpu()).contiguous().clone()
         blocks.append(
             {
                 "kind": "image",

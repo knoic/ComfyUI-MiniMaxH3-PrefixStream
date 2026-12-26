@@ -203,6 +203,29 @@ class TestRef2VLatentInject(unittest.TestCase):
             self.assertEqual(len(out_cond[0][1]["minimax_refs"]), 2)
             self.assertTrue(all(not r.get(ROOT_REF2V_TAG) for r in out_cond[0][1]["minimax_refs"]))
 
+    def test_odd_spatial_dimensions_padded_for_patchify(self):
+        cond = [[torch.zeros(1), {"minimax_refs": []}]]
+        root_v = torch.randn(1, 24, 37, 48, 85)
+        target_v = torch.randn(1, 24, 52, 48, 85)
+
+        out_mk, info_mk = append_root_multikey_ref(cond, root_v, target_video=target_v)
+        self.assertIsNotNone(info_mk)
+        for rb in out_mk[0][1]["minimax_refs"]:
+            z = rb["latent"]
+            self.assertEqual(tuple(z.shape[-2:]), (48, 86))
+            self.assertEqual((rb["latent_h"], rb["latent_w"]), (48, 86))
+            self.assertEqual(z.numel() % 4, 0)
+            b, c, t_full, h_full, w_full = z.shape
+            z.reshape(b, c, t_full, 1, h_full // 2, 2, w_full // 2, 2)
+
+        out_v, info_v = append_root_video_ref(cond, root_v, target_video=target_v)
+        self.assertIsNotNone(info_v)
+        rb = out_v[0][1]["minimax_refs"][0]
+        self.assertEqual(tuple(rb["latent"].shape[-2:]), (48, 86))
+        self.assertEqual((rb["latent_h"], rb["latent_w"]), (48, 86))
+        b, c, t_full, h_full, w_full = rb["latent"].shape
+        rb["latent"].reshape(b, c, t_full, 1, h_full // 2, 2, w_full // 2, 2)
+
 
 if __name__ == "__main__":
     unittest.main()
