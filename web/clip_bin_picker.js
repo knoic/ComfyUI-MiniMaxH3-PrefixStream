@@ -5455,8 +5455,8 @@ function setupClipBinPickerWidget(node) {
         canvasHud.style.display = mode === "tree" ? "inline-flex" : "none";
         focusPathBtn.style.display = mode === "tree" ? "flex" : "none";
 
-        if (mode === "tree" && node.size[0] < 960) {
-            node.setSize([Math.max(node.size[0], 1060), Math.max(node.size[1], 620)]);
+        if (mode === "tree" && (node.size[0] < 960 || node.size[1] < 960)) {
+            node.setSize([Math.max(node.size[0], 1120), Math.max(node.size[1], 1060)]);
         }
         loadClips();
     }
@@ -6439,8 +6439,8 @@ function setupClipBinPickerWidget(node) {
 
     // Ensure spacious desktop-studio proportions
     if (isTreePickerNode) {
-        if (node.size[0] < 960 || node.size[1] < 560) {
-            node.setSize?.([Math.max(node.size[0], 1060), Math.max(node.size[1], 620)]);
+        if (node.size[0] < 960 || node.size[1] < 960) {
+            node.setSize?.([Math.max(node.size[0], 1120), Math.max(node.size[1], 1060)]);
         }
     } else if (node.size[1] > 600 && node.size[0] <= 560) {
         node.setSize?.([node.size[0] < 500 ? 540 : node.size[0], 380]);

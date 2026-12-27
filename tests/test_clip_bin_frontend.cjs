@@ -1329,6 +1329,8 @@ class Element {
     }
     assert.ok(/\.minimax-project-pills\s*\{[^}]*flex-wrap:\s*wrap/s.test(pickerCssSrc), 'project pills wrap inside the popover');
     assert.ok(elements.some(e => e.className === 'minimax-project-add-btn'), 'add-project button uses the styled class');
+    assert.ok(pickerCssSrc.includes('.minimax-rail-pass-grid .minimax-filter-chip'), 'pass filter chips have base button styling');
+    assert.ok(pickerCssSrc.includes('.minimax-rail-pass-grid .minimax-filter-chip.active'), 'pass filter chips have active button styling');
 
     // Test 14: Head-to-Tail (Tail Context) ghost port hit-test, sidebar arming, loop badge, and clear
     const origFetchTail = context.api.fetchApi;

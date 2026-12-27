@@ -31,10 +31,10 @@
     height: 100%;
     background: #181a20;
     border-right: 1px solid #2b2f3a;
-    padding: 16px 14px;
+    padding: 12px 12px;
     display: flex;
     flex-direction: column;
-    gap: 16px;
+    gap: 10px;
     overflow-y: auto;
     overflow-x: hidden;
     flex-shrink: 0;
@@ -58,7 +58,7 @@
 
 .minimax-proj-trigger {
     width: 100%;
-    height: 54px;
+    height: 48px;
     padding: 0 14px;
     display: flex;
     align-items: center;
@@ -241,7 +241,7 @@
 .minimax-rail-section {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 6px;
 }
 
 .minimax-rail-label {
@@ -255,7 +255,7 @@
 .minimax-rail-mode-list {
     display: flex;
     flex-direction: column;
-    gap: 5px;
+    gap: 3px;
     padding: 4px;
     background: #12141a;
     border: 1px solid #2b2f3a;
@@ -264,7 +264,7 @@
 
 .minimax-rail-mode-btn {
     width: 100%;
-    height: 38px;
+    height: 32px;
     padding: 0 12px;
     display: flex;
     align-items: center;
@@ -273,7 +273,7 @@
     background: transparent;
     border: 1px solid transparent;
     color: #cbd5e1;
-    font-size: 14px;
+    font-size: 13px;
     font-weight: 600;
     cursor: pointer;
     transition: background 0.14s ease, color 0.14s ease;
@@ -320,7 +320,7 @@
 
 .minimax-rail-search {
     width: 100%;
-    height: 36px;
+    height: 32px;
     padding: 0 12px;
     border-radius: 8px;
     background: #12141a;
@@ -344,19 +344,21 @@
     gap: 5px;
 }
 
-.minimax-rail-rating-grid .minimax-filter-chip {
-    height: 32px;
+.minimax-rail-rating-grid .minimax-filter-chip,
+.minimax-rail-pass-grid .minimax-filter-chip {
+    height: 30px;
     border-radius: 7px;
     background: #22252e;
     border: 1px solid #353b4a;
     color: #e2e8f0;
-    font-size: 13px;
+    font-size: 12px;
     font-weight: 600;
     cursor: pointer;
     transition: background 0.14s ease, border-color 0.14s ease;
 }
 
-.minimax-rail-rating-grid .minimax-filter-chip:hover {
+.minimax-rail-rating-grid .minimax-filter-chip:hover,
+.minimax-rail-pass-grid .minimax-filter-chip:hover {
     background: #2c313d;
     color: #ffffff;
 }
@@ -367,11 +369,29 @@
     color: #ffffff;
 }
 
+.minimax-rail-pass-grid .minimax-filter-chip.active {
+    background: #2563eb;
+    border-color: #60a5fa;
+    color: #ffffff;
+}
+
+.minimax-rail-pass-grid .minimax-filter-chip.active[data-pass-filter="pass1"] {
+    background: #475569;
+    border-color: #94a3b8;
+    color: #ffffff;
+}
+
+.minimax-rail-pass-grid .minimax-filter-chip.active[data-pass-filter="pass2"] {
+    background: #1d4ed8;
+    border-color: #60a5fa;
+    color: #ffffff;
+}
+
 /* Flat Crisp Sliding Toggle Switch */
 .minimax-rail-toggle-btn {
     position: relative;
     width: 100%;
-    height: 38px;
+    height: 34px;
     padding: 0 12px;
     border-radius: 8px;
     background: #22252e;
@@ -435,10 +455,10 @@
     background: #12141a;
     border: 1px solid #2e3340;
     border-radius: 10px;
-    padding: 12px;
+    padding: 10px;
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 8px;
 }
 
 .minimax-clip-bin-selection-info {
