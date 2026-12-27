@@ -2700,9 +2700,9 @@ function setupClipBinPickerWidget(node) {
     locks.style.setProperty?.("--mask-rail", MASK_RAIL_W + "px");
     const TREE_STAR_STEP = 15;
     const TREE_COL_GAP = 54;
-    const TREE_ROW_GAP = 36;
+    const TREE_ROW_GAP = 24;
     const TREE_PAD_X = 28;
-    const TREE_PAD_Y = 36;
+    const TREE_PAD_Y = 24;
     const NAME_EDITOR_HEIGHT = 30;
 
     let camX = 0;
@@ -3323,8 +3323,17 @@ function setupClipBinPickerWidget(node) {
             if (cRect && worldX >= cRect.x && worldX <= cRect.x + cRect.w && worldY >= cRect.y && worldY <= cRect.y + cRect.h) {
                 return { kind: "collapse", entry };
             }
-            if (clip.has_pass2 && worldX >= entry.x + 9 && worldX <= entry.x + TREE_CARD_W - 9 && worldY >= entry.y - 23 && worldY < entry.y) {
-                return { kind: "pass_stack", entry };
+            if (clip.has_pass2) {
+                const flipCx = entry.x + TREE_CARD_W - 6;
+                const flipCy = entry.y + TREE_CARD_H - 6;
+                if (Math.hypot(worldX - flipCx, worldY - flipCy) <= 13) {
+                    return { kind: "pass_stack", entry };
+                }
+                const inTopRim = worldX >= entry.x - 12 && worldX <= entry.x + TREE_CARD_W - 6 && worldY >= entry.y - 12 && worldY < entry.y;
+                const inLeftRim = worldX >= entry.x - 12 && worldX < entry.x && worldY >= entry.y - 12 && worldY <= entry.y + TREE_CARD_H - 6;
+                if (inTopRim || inLeftRim) {
+                    return { kind: "pass_stack", entry };
+                }
             }
             if (worldX >= entry.x && worldX <= entry.x + TREE_CARD_W && worldY >= entry.y && worldY <= entry.y + TREE_CARD_H) {
                 if (clip.has_pass2 && worldX >= entry.x + TREE_CARD_W - 68 && worldX <= entry.x + TREE_CARD_W - 6 && worldY >= entry.y + 6 && worldY <= entry.y + 28) {
@@ -3865,47 +3874,59 @@ function setupClipBinPickerWidget(node) {
             }
 
             const flipped = isFlippedPass1(clip);
+            const isDerivedStack = Boolean(clip.has_pass2 && clip.two_pass_mode === "truncated_x0");
+            const isStackHot = Boolean(clip.has_pass2 && isHovered && hoveredAction?.kind === "pass_stack");
+            const stackPeek = isStackHot ? 11 : (isHovered ? 9 : 7);
             if (clip.has_pass2) {
-                const isDerivedStack = clip.two_pass_mode === "truncated_x0";
-                const isStackHot = isHovered && hoveredAction?.kind === "pass_stack";
-                const tabH = isStackHot ? 22 : (isHovered ? 20 : 19);
-                const tabX = x + 9;
-                const tabY = y - tabH;
-                const tabW = TREE_CARD_W - 18;
+                const bx = x - stackPeek;
+                const by = y - stackPeek;
                 ctx.save();
-                roundRectPath(ctx, tabX, tabY, tabW, tabH + 8, 9);
-                if (flipped) {
-                    ctx.fillStyle = isStackHot ? "#213f82" : (isHovered ? "#1b336b" : "#182b57");
-                    ctx.fill();
-                    ctx.strokeStyle = isStackHot ? "#93c5fd" : (isHovered ? "#60a5fa" : "rgba(96, 165, 250, 0.72)");
-                } else if (isDerivedStack) {
-                    ctx.fillStyle = isStackHot ? "#473517" : (isHovered ? "#362813" : "#292112");
-                    ctx.fill();
-                    ctx.setLineDash([4, 3]);
-                    ctx.strokeStyle = isStackHot ? "#fde68a" : (isHovered ? "#fcd34d" : "rgba(251, 191, 36, 0.72)");
-                } else {
-                    ctx.fillStyle = isStackHot ? "#2c3a54" : (isHovered ? "#232f44" : "#1b2434");
-                    ctx.fill();
-                    ctx.strokeStyle = isStackHot ? "#93c5fd" : (isHovered ? "#94a3b8" : "rgba(148, 163, 184, 0.62)");
+                roundRectPath(ctx, bx, by, TREE_CARD_W, TREE_CARD_H, R);
+                ctx.fillStyle = flipped ? "#132347" : (isDerivedStack ? "#241d11" : "#151c29");
+                ctx.fill();
+                ctx.save();
+                roundRectPath(ctx, bx, by, TREE_CARD_W, TREE_CARD_H, R);
+                ctx.clip();
+                const backUrl = flipped
+                    ? (clip.tail_frame_url || clip.thumbnail_url || "")
+                    : (clip.pass1_tail_frame_url || clip.pass1_first_frame_url || clip.tail_frame_url || clip.thumbnail_url || "");
+                const backImg = backUrl ? getCachedPoster(backUrl) : null;
+                if (backImg) {
+                    const hasRealP1 = Boolean(clip.pass1_tail_frame_url || clip.pass1_first_frame_url);
+                    ctx.globalAlpha = flipped ? 0.72 : (hasRealP1 ? 0.62 : 0.28);
+                    drawImageCover(ctx, backImg, bx, by, TREE_CARD_W, TREE_POSTER_H);
+                    ctx.globalAlpha = 1;
                 }
-                ctx.lineWidth = isStackHot ? 1.5 : 1.15;
+                ctx.restore();
+                roundRectPath(ctx, bx, by, TREE_CARD_W, TREE_CARD_H, R);
+                if (flipped) {
+                    ctx.strokeStyle = isStackHot ? "#93c5fd" : "rgba(96, 165, 250, 0.80)";
+                } else if (isDerivedStack) {
+                    ctx.setLineDash([4, 3]);
+                    ctx.strokeStyle = isStackHot ? "#fde68a" : "rgba(251, 191, 36, 0.75)";
+                } else {
+                    ctx.strokeStyle = isStackHot ? "#cbd5e1" : "rgba(148, 163, 184, 0.62)";
+                }
+                ctx.lineWidth = isStackHot ? 1.6 : 1.15;
                 ctx.stroke();
                 ctx.setLineDash([]);
-                ctx.font = "700 10px 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif";
-                ctx.fillStyle = flipped ? "#dbeafe" : (isDerivedStack ? "#fde68a" : "#e2e8f0");
-                ctx.textAlign = "center";
-                ctx.textBaseline = "middle";
-                ctx.fillText(passStackBackLabel(clip, flipped), tabX + tabW / 2, tabY + tabH / 2, tabW - 12);
                 ctx.restore();
             }
 
-            // Flat Card Base (zero muddy drop shadows)
+            // Flat Card Base (iOS separation shadow when stacked)
+            if (clip.has_pass2) {
+                ctx.shadowColor = "rgba(0, 0, 0, 0.52)";
+                ctx.shadowBlur = 14;
+                ctx.shadowOffsetX = -3;
+                ctx.shadowOffsetY = -3;
+            }
             roundRectPath(ctx, x, y, TREE_CARD_W, TREE_CARD_H, R);
             ctx.fillStyle = "#1b1e26";
             ctx.fill();
-            if (isRaised) {
+            if (isRaised || clip.has_pass2) {
                 ctx.shadowColor = "transparent";
                 ctx.shadowBlur = 0;
+                ctx.shadowOffsetX = 0;
                 ctx.shadowOffsetY = 0;
             }
 
@@ -4142,7 +4163,7 @@ function setupClipBinPickerWidget(node) {
             ctx.font = "500 11px 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif";
             ctx.textAlign = "right";
             const status = isInExportRange && stepNum ? `#${stepNum}` : (isActive ? t("canvasActiveBadge") : "");
-            let durationRight = x + TREE_CARD_W - 12;
+            let durationRight = x + TREE_CARD_W - (clip.has_pass2 ? 28 : 12);
             if (status) {
                 ctx.fillStyle = isActive ? "#a7c9ff" : "#849bb9";
                 ctx.fillText(status, durationRight, metaY);
@@ -4210,6 +4231,55 @@ function setupClipBinPickerWidget(node) {
                 ctx.lineWidth = 1.6;
                 ctx.stroke();
                 ctx.restore();
+            }
+
+            if (clip.has_pass2) {
+                const fx = x + TREE_CARD_W - 6;
+                const fy = y + TREE_CARD_H - 6;
+                const fr = isStackHot ? 11.5 : 10.5;
+                ctx.save();
+                ctx.shadowColor = "rgba(0, 0, 0, 0.45)";
+                ctx.shadowBlur = 8;
+                ctx.shadowOffsetY = 2;
+                ctx.beginPath();
+                ctx.arc(fx, fy, fr, 0, Math.PI * 2);
+                ctx.fillStyle = isStackHot ? "#2563eb" : (flipped ? "#1d4ed8" : "rgba(20, 26, 39, 0.94)");
+                ctx.fill();
+                ctx.shadowColor = "transparent";
+                ctx.shadowBlur = 0;
+                ctx.shadowOffsetY = 0;
+                ctx.strokeStyle = isStackHot
+                    ? "#bfdbfe"
+                    : (flipped ? "#93c5fd" : (isDerivedStack ? "rgba(251, 191, 36, 0.85)" : "rgba(148, 163, 184, 0.75)"));
+                ctx.lineWidth = isStackHot ? 1.6 : 1.25;
+                ctx.stroke();
+                ctx.font = "700 11px system-ui, sans-serif";
+                ctx.fillStyle = (isStackHot || flipped) ? "#ffffff" : (isDerivedStack ? "#fde68a" : "#e2e8f0");
+                ctx.textAlign = "center";
+                ctx.textBaseline = "middle";
+                ctx.fillText("⇄", fx, fy + 0.5);
+                ctx.restore();
+
+                if (isStackHot) {
+                    const pillTxt = passStackBackLabel(clip, flipped);
+                    ctx.save();
+                    ctx.font = "700 10px 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif";
+                    const pillW = Math.min(TREE_CARD_W, Math.ceil(ctx.measureText(pillTxt).width) + 14);
+                    const pillH = 18;
+                    const pillX = x - stackPeek + 4;
+                    const pillY = y - stackPeek - 20;
+                    roundRectPath(ctx, pillX, pillY, pillW, pillH, 6);
+                    ctx.fillStyle = flipped ? "#1e3a8a" : (isDerivedStack ? "#3b2c12" : "#1e293b");
+                    ctx.fill();
+                    ctx.strokeStyle = flipped ? "#93c5fd" : (isDerivedStack ? "#fde68a" : "#94a3b8");
+                    ctx.lineWidth = 1.1;
+                    ctx.stroke();
+                    ctx.fillStyle = flipped ? "#eff6ff" : (isDerivedStack ? "#fef3c7" : "#f1f5f9");
+                    ctx.textAlign = "center";
+                    ctx.textBaseline = "middle";
+                    ctx.fillText(pillTxt, pillX + pillW / 2, pillY + pillH / 2 + 0.5, pillW - 10);
+                    ctx.restore();
+                }
             }
 
             if (isActive && pulseActive && pulseTargetId === clip.clip_id) {
@@ -8159,20 +8229,50 @@ function setupClipBinPickerWidget(node) {
             const flipped = isFlippedPass1(clip);
             card.className = `minimax-clip-card ${isActive ? "active" : ""}${isUpgradeTarget ? " is-pass2-upgrade-target" : ""}${clip.has_pass2 ? " is-pass2-stack" : ""}${isDerivedStack ? " is-truncated-stack" : ""}${flipped ? " is-flipped-p1" : ""}`;
 
+            let frontSurface = card;
+            let flipBtn = null;
             if (clip.has_pass2) {
-                const backTab = document.createElement("button");
-                backTab.type = "button";
-                backTab.className = "minimax-stack-back-tab " + (flipped ? "is-back-p2" : (isDerivedStack ? "is-back-p1 is-derived" : "is-back-p1"));
-                backTab.innerText = passStackBackLabel(clip, flipped);
-                backTab.title = t(flipped ? "passStackFlipToP2Hint" : "passStackFlipToP1Hint", {
+                const backLabel = passStackBackLabel(clip, flipped);
+                const flipHint = t(flipped ? "passStackFlipToP2Hint" : "passStackFlipToP1Hint", {
                     res: formatRes(flipped ? (clip.pass2_resolution || clip.resolution) : (clip.pass1_resolution || clip.resolution)) || "?",
                 });
-                backTab.onclick = (e) => {
+                const backCard = document.createElement("button");
+                backCard.type = "button";
+                backCard.className = "minimax-ios-back-card " + (flipped ? "is-back-p2" : (isDerivedStack ? "is-back-p1 is-derived" : "is-back-p1"));
+                backCard.title = `${backLabel} — ${flipHint}`;
+                backCard.setAttribute("aria-label", backLabel);
+                const backPosterUrl = flipped
+                    ? (clip.tail_frame_url || clip.thumbnail_url || "")
+                    : (clip.pass1_tail_frame_url || clip.pass1_first_frame_url || clip.tail_frame_url || clip.thumbnail_url || "");
+                if (backPosterUrl) {
+                    const backImg = document.createElement("img");
+                    backImg.src = backPosterUrl;
+                    backImg.alt = "";
+                    backImg.loading = "lazy";
+                    backCard.appendChild(backImg);
+                }
+                backCard.onclick = (e) => {
                     e.stopPropagation();
                     togglePassFlip(clip);
                 };
-                backTab.ondblclick = (e) => e.stopPropagation();
-                card.appendChild(backTab);
+                backCard.ondblclick = (e) => e.stopPropagation();
+                card.appendChild(backCard);
+
+                frontSurface = document.createElement("div");
+                frontSurface.className = "minimax-ios-front-surface";
+                card.appendChild(frontSurface);
+
+                flipBtn = document.createElement("button");
+                flipBtn.type = "button";
+                flipBtn.className = "minimax-ios-flip-btn" + (flipped ? " is-flipped-p1" : (isDerivedStack ? " is-derived" : ""));
+                flipBtn.innerText = "⇄";
+                flipBtn.title = `${backLabel} — ${flipHint}`;
+                flipBtn.setAttribute("aria-label", backLabel);
+                flipBtn.onclick = (e) => {
+                    e.stopPropagation();
+                    togglePassFlip(clip);
+                };
+                flipBtn.ondblclick = (e) => e.stopPropagation();
             }
 
             // Thumbnail
@@ -8334,7 +8434,7 @@ function setupClipBinPickerWidget(node) {
                 cutPill,
                 stopHoverPreview,
             });
-            card.appendChild(thumbWrap);
+            frontSurface.appendChild(thumbWrap);
 
             // Delete button on card
             const delBtn = document.createElement("button");
@@ -8474,7 +8574,8 @@ function setupClipBinPickerWidget(node) {
                 body.appendChild(lineage);
             }
 
-            card.appendChild(body);
+            frontSurface.appendChild(body);
+            if (flipBtn) card.appendChild(flipBtn);
 
             // Click to select
             card.onclick = () => {

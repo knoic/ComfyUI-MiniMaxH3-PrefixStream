@@ -793,11 +793,11 @@ dialog.minimax-import {
     flex: 1;
     width: 100%;
     height: 100%;
-    padding: 28px 20px 20px;
+    padding: 20px 20px 20px;
     display: flex;
     flex-wrap: wrap;
     align-content: flex-start;
-    gap: 32px 16px;
+    gap: 20px 20px;
     overflow-y: auto;
     background-color: #090b10;
     background-image: radial-gradient(rgba(148, 163, 184, 0.13) 1px, transparent 1px);
@@ -832,75 +832,158 @@ dialog.minimax-import {
 
 .minimax-clip-card.is-pass2-stack {
     overflow: visible;
+    background: transparent;
+    border-color: transparent;
+    box-shadow: none;
 }
 
-.minimax-clip-card.is-flipped-p1 {
+.minimax-clip-card.is-pass2-stack:hover,
+.minimax-clip-card.is-pass2-stack:focus-within,
+.minimax-clip-card.is-pass2-stack.active {
+    border-color: transparent;
+    box-shadow: none;
+}
+
+.minimax-ios-front-surface {
+    position: relative;
+    z-index: 2;
+    width: 100%;
+    background: #141924;
+    border: 1.5px solid rgba(255, 255, 255, 0.11);
+    border-radius: 12px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    box-shadow: -3px -3px 12px rgba(0, 0, 0, 0.48), 0 6px 16px rgba(0, 0, 0, 0.36);
+    transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.minimax-clip-card.is-pass2-stack:hover .minimax-ios-front-surface,
+.minimax-clip-card.is-pass2-stack:focus-within .minimax-ios-front-surface {
+    border-color: rgba(160, 186, 218, 0.55);
+    box-shadow: -4px -4px 14px rgba(0, 0, 0, 0.55), 0 8px 20px rgba(0, 0, 0, 0.42);
+}
+
+.minimax-clip-card.is-pass2-stack.active .minimax-ios-front-surface {
+    border-color: #2dd4bf;
+    box-shadow: -3px -3px 12px rgba(0, 0, 0, 0.48), 0 0 0 1.5px rgba(45, 212, 191, 0.35);
+}
+
+.minimax-clip-card.is-pass2-stack.is-flipped-p1 .minimax-ios-front-surface {
     border-color: rgba(148, 163, 184, 0.72);
 }
 
-.minimax-clip-card.is-flipped-p1.is-truncated-stack {
+.minimax-clip-card.is-pass2-stack.is-flipped-p1.is-truncated-stack .minimax-ios-front-surface {
     border-color: rgba(251, 191, 36, 0.68);
 }
 
-.minimax-stack-back-tab {
+.minimax-clip-card.is-pass2-stack.is-pass2-upgrade-target .minimax-ios-front-surface {
+    border-color: #2dd4bf;
+    outline: 1.5px dashed rgba(45, 212, 191, 0.72);
+    outline-offset: 2px;
+}
+
+.minimax-clip-card.is-pass2-stack.is-pass2-upgrade-target {
+    outline: none;
+}
+
+.minimax-ios-back-card {
     position: absolute;
-    left: 9px;
-    right: 9px;
-    top: -21px;
-    height: 22px;
-    padding: 0 8px;
-    border-radius: 8px 8px 0 0;
-    font-size: 10.5px;
+    inset: 0;
+    z-index: 0;
+    padding: 0;
+    border-radius: 12px;
+    overflow: hidden;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: flex-start;
+    transform: translate(-7px, -7px) scale(0.99);
+    transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.18s ease, background 0.18s ease;
+}
+
+.minimax-ios-back-card.is-back-p1 {
+    background: #151c29;
+    border: 1.2px solid rgba(148, 163, 184, 0.62);
+}
+
+.minimax-ios-back-card.is-back-p1.is-derived {
+    background: #241d11;
+    border: 1.2px dashed rgba(251, 191, 36, 0.75);
+}
+
+.minimax-ios-back-card.is-back-p2 {
+    background: #132347;
+    border: 1.2px solid rgba(96, 165, 250, 0.80);
+}
+
+.minimax-ios-back-card img {
+    width: 100%;
+    height: 118px;
+    object-fit: cover;
+    display: block;
+    opacity: 0.45;
+    pointer-events: none;
+}
+
+.minimax-ios-back-card.is-back-p2 img {
+    opacity: 0.70;
+}
+
+.minimax-clip-card.is-pass2-stack:hover .minimax-ios-back-card {
+    transform: translate(-9px, -9px) scale(0.995);
+}
+
+.minimax-clip-card.is-pass2-stack .minimax-ios-back-card:hover {
+    transform: translate(-11px, -11px) scale(1);
+    border-color: #93c5fd;
+}
+
+.minimax-clip-card.is-pass2-stack .minimax-ios-back-card.is-back-p1.is-derived:hover {
+    border-color: #fde68a;
+}
+
+.minimax-ios-flip-btn {
+    position: absolute;
+    right: -6px;
+    bottom: -6px;
+    z-index: 5;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border-radius: 999px;
+    background: rgba(20, 26, 39, 0.92);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    border: 1.5px solid rgba(148, 163, 184, 0.72);
+    color: #e2e8f0;
+    font-size: 12px;
     font-weight: 700;
+    line-height: 1;
     display: flex;
     align-items: center;
     justify-content: center;
-    gap: 4px;
     cursor: pointer;
-    z-index: 1;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    border-bottom: none !important;
-    transition: top 0.16s ease, background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+    box-shadow: 0 3px 10px rgba(0, 0, 0, 0.45);
+    transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
 }
 
-.minimax-stack-back-tab.is-back-p1 {
-    background: #1b2434;
-    border: 1px solid rgba(148, 163, 184, 0.62);
-    color: #e2e8f0;
+.minimax-ios-flip-btn.is-derived {
+    border-color: rgba(251, 191, 36, 0.85);
+    color: #fde68a;
 }
 
-.minimax-stack-back-tab.is-back-p1:hover {
-    top: -23px;
-    background: #27354d;
+.minimax-ios-flip-btn.is-flipped-p1 {
+    background: #1d4ed8;
     border-color: #93c5fd;
     color: #ffffff;
 }
 
-.minimax-stack-back-tab.is-back-p1.is-derived {
-    background: #292112;
-    border: 1px dashed rgba(251, 191, 36, 0.72);
-    color: #fde68a;
-}
-
-.minimax-stack-back-tab.is-back-p1.is-derived:hover {
-    top: -23px;
-    background: #3d3017;
-    border-color: #fde68a;
-    color: #fef3c7;
-}
-
-.minimax-stack-back-tab.is-back-p2 {
-    background: #182b57;
-    border: 1px solid rgba(96, 165, 250, 0.75);
-    color: #dbeafe;
-}
-
-.minimax-stack-back-tab.is-back-p2:hover {
-    top: -23px;
-    background: #213f82;
-    border-color: #93c5fd;
+.minimax-ios-flip-btn:hover {
+    transform: scale(1.12);
+    background: #2563eb;
+    border-color: #bfdbfe;
     color: #ffffff;
 }
 
