@@ -258,8 +258,10 @@ def upscale_video_latent(
 ) -> torch.Tensor:
     """Upscale (or resize) a 5D H3 video latent to ``(target_h, target_w)``.
 
-    Uses a loaded ComfyUI MiniMax H3 ``LATENT_UPSCALE_MODEL`` when supplied and
-    upscaling; otherwise falls back cleanly to bilinear spatial interpolation.
+    Uses a loaded MiniMax H3 ``LATENT_UPSCALE_MODEL`` (either our unified 2D/3D
+    ``H3LatentUpscalerHandle`` or ComfyUI's built-in 3D ``CoreModelPatcher``)
+    when supplied and upscaling; otherwise falls back cleanly to bilinear
+    spatial interpolation.
     """
     if video_5d is None or not torch.is_tensor(video_5d) or video_5d.ndim != 5:
         raise ValueError("upscale_video_latent expects a 5D tensor [B, C, T, H, W]")
@@ -270,6 +272,11 @@ def upscale_video_latent(
 
     if upscale_model is not None and th >= h and tw >= w:
         size = (t, th, tw)
+        if getattr(upscale_model, "is_h3_latent_upscaler_handle", False) and callable(
+            getattr(upscale_model, "upscale", None)
+        ):
+            return upscale_model.upscale(video_5d, size)
+
         model_obj = getattr(upscale_model, "model", None)
         if callable(model_obj):
             try:

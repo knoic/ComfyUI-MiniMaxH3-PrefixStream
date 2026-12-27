@@ -1464,6 +1464,139 @@ class TestTwoPass(unittest.TestCase):
             self.assertFalse(api_all[cid3]["has_pass2"])
             self.assertIsNone(api_all[upg_cid]["two_pass_mode"])
 
+    def test_h3_2d_upscaler_loader_sharpness_chunking_and_prepare(self):
+        from safetensors.torch import save_file as st_save
+        from pipeline.two_pass import set_model_two_pass_ctx
+        from pipeline.h3_latent_upscaler import (
+            VideoLatentResizer2D,
+            detect_h3_upscaler_kind,
+            load_h3_latent_upscaler,
+        )
+
+        # Verify 3D checkpoint key detection
+        fake_3d_sd = {
+            "in_blocks.0.emb_layers.1.weight": torch.zeros(64, 64),
+            "conv_in.weight": torch.zeros(32, 24, 3, 3, 3),
+        }
+        self.assertEqual(detect_h3_upscaler_kind(fake_3d_sd), "3d")
+
+        # Build compact synthetic 2d_conv_v1 checkpoint with tier_dim=32 & learned_up k=2
+        torch.manual_seed(123)
+        net = VideoLatentResizer2D(
+            in_channels=24,
+            channels=32,
+            in_blocks=2,
+            out_blocks=2,
+            temporal_every=2,
+            use_dual_scale=True,
+            use_coord=False,
+            use_se=False,
+            use_large_kernel=True,
+            large_kernel_size=7,
+            large_kernel_every=3,
+            use_post_refine=False,
+            dual_embed_freq=16,
+            embed_dim=64,
+            tier_dim=32,
+            learned_upsample_ks=[2],
+            use_multiscale_temporal=False,
+            temporal_kernel=5,
+        )
+        # Non-zero tier columns and block output projections so sharpness modulates output
+        with torch.no_grad():
+            net.resizer.embed.linear[0].weight[:, 64:].normal_(0.0, 0.2)
+            for blk in list(net.resizer.in_blocks) + list(net.resizer.out_blocks):
+                if hasattr(blk, "out_layers"):
+                    blk.out_layers[-1].weight.normal_(0.0, 0.05)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ckpt_path = os.path.join(tmp, "minimax_h3_latent_upscaler_2d_conv_v1_test.safetensors")
+            st_save({k: v.detach().cpu().contiguous() for k, v in net.state_dict().items()}, ckpt_path)
+
+            handle = load_h3_latent_upscaler(
+                ckpt_path,
+                sharpness=2,
+                precision="fp32",
+                temporal_chunking="single pass",
+                chunk_frames=4,
+                force_unload=False,
+            )
+            self.assertEqual(handle.arch, "2d")
+            self.assertTrue(handle.supports_sharpness)
+            self.assertEqual(handle.default_sharpness, 2)
+
+            v_in, a_in = _make_av_video_audio(t=10, h=8, w=12, audio_t=56, seed=7)
+
+            # 2.0x exercises PixelShuffle(k=2); 1.5x exercises bilinear mid-upsample fallback
+            out_2x_s1 = handle.upscale(v_in, (10, 16, 24), sharpness=1)
+            out_2x_s6 = handle.upscale(v_in, (10, 16, 24), sharpness=6)
+            out_15x_s2 = handle.upscale(v_in, (10, 12, 18), sharpness=2)
+            self.assertEqual(tuple(out_2x_s1.shape), (1, 24, 10, 16, 24))
+            self.assertEqual(tuple(out_15x_s2.shape), (1, 24, 10, 12, 18))
+            self.assertTrue(torch.isfinite(out_2x_s1).all())
+            self.assertTrue(torch.isfinite(out_2x_s6).all())
+            self.assertTrue(torch.isfinite(out_15x_s2).all())
+            diff_s1_s6 = float((out_2x_s1 - out_2x_s6).abs().max().item())
+            self.assertGreater(diff_s1_s6, 1e-4, f"Expected sharpness 1 vs 6 difference, got {diff_s1_s6}")
+
+            # Temporal chunking matches single pass numerically
+            handle_chunked = load_h3_latent_upscaler(
+                ckpt_path,
+                sharpness=2,
+                precision="fp32",
+                temporal_chunking="chunked",
+                chunk_frames=4,
+                force_unload=False,
+            )
+            out_single = handle.upscale(v_in, (10, 16, 24), sharpness=2)
+            out_chunked = handle_chunked.upscale(v_in, (10, 16, 24), sharpness=2)
+            self.assertLess(float((out_single - out_chunked).abs().max().item()), 1e-4)
+
+            # Missing key fails hard instead of silently keeping random weights
+            bad_sd = {k: v.detach().cpu().contiguous() for k, v in net.state_dict().items()}
+            bad_sd.pop("resizer.conv_out.weight")
+            bad_path = os.path.join(tmp, "bad_2d.safetensors")
+            st_save(bad_sd, bad_path)
+            with self.assertRaises(RuntimeError):
+                load_h3_latent_upscaler(bad_path, precision="fp32")
+
+            # Loader node schema + execution (mocking folder_paths resolution to ckpt_path)
+            loader = nodes.MiniMaxH3LatentUpscaleLoaderNode()
+            self.assertEqual(loader.RETURN_TYPES, ("LATENT_UPSCALE_MODEL",))
+            self.assertIn("sharpness", loader.INPUT_TYPES()["optional"])
+            loaded_handle, = loader.load(model_name=ckpt_path, sharpness=3, precision="fp32", force_unload=False)
+            self.assertEqual(loaded_handle.default_sharpness, 3)
+
+            # SecondPassPrepare no longer exposes a duplicate sharpness input; it defers to the loader handle
+            prep = nodes.MiniMaxSecondPassPrepareNode()
+            self.assertNotIn("sharpness", prep.INPUT_TYPES()["optional"])
+            loader_s1, = loader.load(model_name=ckpt_path, sharpness=1, precision="fp32", force_unload=False)
+            loader_s6, = loader.load(model_name=ckpt_path, sharpness=6, precision="fp32", force_unload=False)
+            self.assertEqual(loader_s1.default_sharpness, 1)
+            self.assertEqual(loader_s6.default_sharpness, 6)
+            kf_lat = torch.randn(1, 24, 1, 8, 12)
+            cond = [[torch.zeros(1, 2, 4), {"minimax_keyframes": [{"resolved_frame_index": 0, "latent": kf_lat}]}]]
+            m_p1 = set_model_two_pass_ctx(_FakeModelPatcher("m1"), {"is_initial": True, "runtime": {"ended_clean": True}})
+            _, c_s1, l_s1, _ = prep.prepare(
+                m_p1, cond, nodes.pack_av_latent(v_in, a_in),
+                upscale_model=loader_s1, upscale_factor=2.0,
+            )
+            _, c_s6, l_s6, _ = prep.prepare(
+                m_p1, cond, nodes.pack_av_latent(v_in, a_in),
+                upscale_model=loader_s6, upscale_factor=2.0,
+            )
+            v_s1, _ = nodes._unpack_latent(l_s1)
+            v_s6, _ = nodes._unpack_latent(l_s6)
+            self.assertGreater(float((v_s1 - v_s6).abs().max().item()), 1e-4)
+            self.assertGreater(
+                float((c_s1[0][1]["minimax_keyframes"][0]["latent"] - c_s6[0][1]["minimax_keyframes"][0]["latent"]).abs().max().item()),
+                1e-4,
+            )
+            # Runner proxy matches handle.upscale directly
+            proxy_out = loaded_handle.model(v_in, (10, 16, 24))
+            expected_s3 = handle.upscale(v_in, (10, 16, 24), sharpness=3)
+            self.assertTrue(torch.allclose(proxy_out, expected_s3, atol=1e-5))
+
 
 if __name__ == "__main__":
     unittest.main()

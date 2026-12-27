@@ -191,6 +191,42 @@
       }
     }
   },
+  "MiniMaxH3LatentUpscaleLoader": {
+    "display_name": "MiniMax H3 Latent Upscale Loader (2D/3D)",
+    "description": "Unified loader for LBH 2D (2d_conv_v1 with 1-6 sharpness tiers) and 3D (3d_conv_v1) MiniMax H3 latent upscaler checkpoints, outputting a standard LATENT_UPSCALE_MODEL handle for Second Pass Prepare.",
+    "inputs": {
+      "model_name": {
+        "name": "Model Name",
+        "tooltip": "Select minimax_h3_latent_upscaler_2d_conv_v1_* or *_3d_conv_v1_* from models/latent_upscale_models."
+      },
+      "sharpness": {
+        "name": "Sharpness",
+        "tooltip": "Default sharpness tier for 2D tier-conditioned weights (1 = softest / lowest MSE, 6 = sharpest). Ignored by 3D or legacy weights."
+      },
+      "precision": {
+        "name": "Precision",
+        "tooltip": "Compute dtype for the upscaler; 'auto' follows ComfyUI's VAE dtype selection."
+      },
+      "temporal_chunking": {
+        "name": "Temporal Chunking",
+        "tooltip": "Use overlapped temporal chunks to reduce VRAM on long clips ('chunked'), or forward the whole clip at once ('single pass', 2D only)."
+      },
+      "chunk_frames": {
+        "name": "Chunk Frames",
+        "tooltip": "Core frames per chunk when temporal_chunking is 'chunked' (2D only)."
+      },
+      "force_unload": {
+        "name": "Force Unload",
+        "tooltip": "Offload the 2D upscaler back to CPU after inference to free VRAM for Pass 2 sampling."
+      }
+    },
+    "outputs": {
+      "0": {
+        "name": "Upscale Model",
+        "tooltip": "Unified 2D/3D LATENT_UPSCALE_MODEL handle for Second Pass Prepare."
+      }
+    }
+  },
   "MiniMaxSecondPassPrepare": {
     "display_name": "MiniMax H3 Second Pass (Upscale & Refine)",
     "description": "Bridges Pass 1 and Pass 2: upscales or keeps resolution, restores bit-exact High-Res parent prefixes/bridge anchors, caches Pass-1 low-res video latent for Shot N+1, and auto-locks finished Pass-1 audio.",
@@ -209,7 +245,7 @@
       },
       "upscale_model": {
         "name": "Upscale Model",
-        "tooltip": "Optional Load Latent Upscale Model (e.g. minimax_h3_latent_upscaler_3d_conv_v1_bf16). Falls back to bilinear resize when omitted."
+        "tooltip": "Optional: connect MiniMax H3 Latent Upscale Loader (2D/3D) (supports 2d_conv_v1 sharpness tiers and 3d_conv_v1) or native Load Latent Upscale Model (3D). Falls back to bilinear resize when omitted."
       },
       "pass2_model": {
         "name": "Pass 2 Model",

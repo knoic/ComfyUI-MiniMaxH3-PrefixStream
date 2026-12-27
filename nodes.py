@@ -90,6 +90,10 @@ try:
         resize_video_latent,
         set_model_two_pass_ctx,
     )
+    from .pipeline.h3_latent_upscaler import (
+        list_latent_upscale_models,
+        load_h3_latent_upscaler,
+    )
     from .pipeline.continuation_orchestrator import (
         attach_native_av_continuation_wrappers as _orch_attach_native_av_continuation_wrappers,
         clear_all_continuation_wrappers as _clear_all_continuation_wrappers,
@@ -238,6 +242,10 @@ except (ImportError, ValueError):
         get_model_two_pass_ctx,
         resize_video_latent,
         set_model_two_pass_ctx,
+    )
+    from pipeline.h3_latent_upscaler import (
+        list_latent_upscale_models,
+        load_h3_latent_upscaler,
     )
     from pipeline.continuation_orchestrator import (
         attach_native_av_continuation_wrappers as _orch_attach_native_av_continuation_wrappers,
@@ -1811,6 +1819,66 @@ def _resolve_archive_lineage(
     )
 
 
+class MiniMaxH3LatentUpscaleLoaderNode:
+    """Unified loader for MiniMax H3 2D (with sharpness tiers 1-6) and 3D latent upscalers."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "model_name": (list_latent_upscale_models(), {
+                    "tooltip": "Select minimax_h3_latent_upscaler_2d_conv_v1_* or *_3d_conv_v1_* from models/latent_upscale_models.",
+                }),
+            },
+            "optional": {
+                "sharpness": ("INT", {
+                    "default": 1, "min": 1, "max": 6, "step": 1,
+                    "tooltip": "2D tier-conditioned sharpness (1 = softest / lowest MSE, 6 = sharpest). Ignored by 3D or legacy weights.",
+                }),
+                "precision": (["auto", "fp16", "bf16", "fp32"], {
+                    "default": "auto",
+                    "tooltip": "Compute dtype for the upscaler. 'auto' follows ComfyUI's VAE dtype selection.",
+                }),
+                "temporal_chunking": (["chunked", "single pass"], {
+                    "default": "chunked",
+                    "tooltip": "Chunked inference with full temporal receptive-field overlap to reduce VRAM on long clips (2D upscaler).",
+                }),
+                "chunk_frames": ("INT", {
+                    "default": 32, "min": 4, "max": 256, "step": 4,
+                    "tooltip": "Core frames per chunk when temporal_chunking is 'chunked' (2D upscaler).",
+                }),
+                "force_unload": ("BOOLEAN", {
+                    "default": True,
+                    "tooltip": "Offload 2D upscaler back to CPU after inference to free VRAM for Pass 2 sampling.",
+                }),
+            },
+        }
+
+    RETURN_TYPES = ("LATENT_UPSCALE_MODEL",)
+    RETURN_NAMES = ("upscale_model",)
+    FUNCTION = "load"
+    CATEGORY = "MiniMaxH3/PrefixStream"
+
+    def load(
+        self,
+        model_name: str,
+        sharpness: int = 1,
+        precision: str = "auto",
+        temporal_chunking: str = "chunked",
+        chunk_frames: int = 32,
+        force_unload: bool = True,
+    ) -> Tuple[Any]:
+        handle = load_h3_latent_upscaler(
+            model_name_or_path=model_name,
+            sharpness=int(sharpness),
+            precision=str(precision or "auto"),
+            temporal_chunking=str(temporal_chunking or "chunked"),
+            chunk_frames=int(chunk_frames),
+            force_unload=bool(force_unload),
+        )
+        return (handle,)
+
+
 class MiniMaxSecondPassPrepareNode:
     """Prepares a Pass-1 MiniMax H3 AV latent, conditioning, and model for High-Res / Refine Pass 2.
 
@@ -1832,7 +1900,7 @@ class MiniMaxSecondPassPrepareNode:
             "optional": {
                 "first_pass_latent": ("LATENT", {"tooltip": "连接一采采样器输出的 LATENT（补跑2采模式由系统自动跳过一采并从媒体库读取）。"}),
                 "clip_context": ("MINIMAX_CLIP_CONTEXT", {"tooltip": "推荐：连接媒体库的上下文总线。自动落库一采草稿、支持原地补跑2采，并把上下文透传给解码与归档器。"}),
-                "upscale_model": ("LATENT_UPSCALE_MODEL", {"tooltip": "可选：连接 Load Latent Upscale Model（例如 minimax_h3_latent_upscaler_3d_conv_v1_bf16）。未连接且需要放大时自动使用双线性缩放。"}),
+                "upscale_model": ("LATENT_UPSCALE_MODEL", {"tooltip": "可选：连接 MiniMax H3 Latent Upscale Loader (2D/3D)（支持 2d_conv_v1 锐度档位与 3d_conv_v1）或原生 Load Latent Upscale Model（3D）。未连接且需要放大时自动使用双线性缩放。"}),
                 "pass2_model": ("MODEL", {"tooltip": "可选：二采换用不同模型/LoRA 时连接；留空则复用 model。"}),
                 "upscale_factor": ("FLOAT", {
                     "default": 1.5, "min": 1.0, "max": 4.0, "step": 0.05,
@@ -4637,6 +4705,7 @@ NODE_CLASS_MAPPINGS = {
     "MiniMaxDiskVideoStream": MiniMaxDiskVideoStreamNode,
     "MiniMaxPrefixCacheConfig": MiniMaxPrefixCacheConfigNode,
     "MiniMaxPrefixCacheApplier": MiniMaxPrefixCacheApplierNode,
+    "MiniMaxH3LatentUpscaleLoader": MiniMaxH3LatentUpscaleLoaderNode,
     "MiniMaxSecondPassPrepare": MiniMaxSecondPassPrepareNode,
     "MiniMaxTrimPrefix": MiniMaxTrimPrefixLatentNode,
     "MiniMaxTrimPrefixLatent": MiniMaxTrimPrefixLatentNode,
@@ -4663,6 +4732,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "MiniMaxDiskVideoStream": "MiniMax H3 Disk Video Stream",
     "MiniMaxPrefixCacheConfig": "MiniMax H3 Continuation Config",
     "MiniMaxPrefixCacheApplier": "MiniMax H3 Continuation Applier",
+    "MiniMaxH3LatentUpscaleLoader": "MiniMax H3 Latent Upscale Loader (2D/3D)",
     "MiniMaxSecondPassPrepare": "MiniMax H3 Second Pass (Upscale & Refine)",
     "MiniMaxTrimPrefix": "MiniMax H3 Trim Prefix (AV Master, Zero Flicker)",
     "MiniMaxTrimPrefixLatent": "MiniMax H3 Trim Prefix Latent (AV Master)",

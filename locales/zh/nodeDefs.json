@@ -191,6 +191,42 @@
       }
     }
   },
+  "MiniMaxH3LatentUpscaleLoader": {
+    "display_name": "MiniMax H3 Latent 放大模型加载器 (2D/3D)",
+    "description": "统一加载 LBH 2D（2d_conv_v1，支持 1-6 档锐度调节）与 3D（3d_conv_v1）H3 Latent 放大权重，并输出标准 LATENT_UPSCALE_MODEL 接口供二采准备节点直接接入。",
+    "inputs": {
+      "model_name": {
+        "name": "模型名称",
+        "tooltip": "从 models/latent_upscale_models 中选择 minimax_h3_latent_upscaler_2d_conv_v1_* 或 *_3d_conv_v1_* 权重。"
+      },
+      "sharpness": {
+        "name": "默认锐度",
+        "tooltip": "2D 带档位权重默认锐度（1 = 最柔和/MSE 最低，6 = 最锐）。3D 或旧权重自动忽略。"
+      },
+      "precision": {
+        "name": "推理精度",
+        "tooltip": "放大模型计算精度；auto 跟随 ComfyUI 的 VAE 精度选择。"
+      },
+      "temporal_chunking": {
+        "name": "时间分块",
+        "tooltip": "chunked 按完整时间感受野重叠分块推理以压低长视频显存；single pass 整段一次前向（仅 2D）。"
+      },
+      "chunk_frames": {
+        "name": "分块帧数",
+        "tooltip": "chunked 模式下每块核心帧数（仅 2D）。"
+      },
+      "force_unload": {
+        "name": "用完卸载显存",
+        "tooltip": "推理完成后将 2D 放大模型卸载回 CPU，为二采释放显存。"
+      }
+    },
+    "outputs": {
+      "0": {
+        "name": "放大模型",
+        "tooltip": "兼容 2D/3D 的 LATENT_UPSCALE_MODEL 句柄，可接入二采准备节点。"
+      }
+    }
+  },
   "MiniMaxSecondPassPrepare": {
     "display_name": "MiniMax H3 二采准备（放大与精修）",
     "description": "衔接一采与二采：支持潜空间超分或同分辨率二采，自动回填父段高清前缀/桥接锚点、缓存一采低分潜变量供下段复用，并按一采状态自动锁定音频。",
@@ -209,7 +245,7 @@
       },
       "upscale_model": {
         "name": "放大模型",
-        "tooltip": "可选：连接 Load Latent Upscale Model（如 minimax_h3_latent_upscaler_3d_conv_v1_bf16）。留空且需放大时自动使用双线性缩放。"
+        "tooltip": "可选：连接 MiniMax H3 Latent 放大模型加载器 (2D/3D)（支持 2d_conv_v1 锐度档位与 3d_conv_v1）或原生 Load Latent Upscale Model（3D）。留空且需放大时自动使用双线性缩放。"
       },
       "pass2_model": {
         "name": "二采专用模型",

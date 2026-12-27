@@ -136,6 +136,18 @@ export const NODE_COMBO_OPTION_LABELS = {
     MiniMaxClipBinPicker: CLIP_BIN_COMBO_LABELS,
     PrefixStreamClipBinPicker: CLIP_BIN_COMBO_LABELS,
     MiniMaxClipBinTreePicker: CLIP_BIN_COMBO_LABELS,
+    MiniMaxH3LatentUpscaleLoader: {
+        precision: {
+            auto: { zh: "自动 (auto)", en: "auto" },
+            fp16: { zh: "FP16", en: "fp16" },
+            bf16: { zh: "BF16", en: "bf16" },
+            fp32: { zh: "FP32", en: "fp32" },
+        },
+        temporal_chunking: {
+            chunked: { zh: "分块 (chunked)", en: "chunked" },
+            "single pass": { zh: "整段单次 (single pass)", en: "single pass" },
+        },
+    },
     MiniMaxSecondPassPrepare: {
         audio_mode: {
             "Auto (Recommended)": {

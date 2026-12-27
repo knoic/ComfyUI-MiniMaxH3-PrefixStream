@@ -6,6 +6,8 @@ try:
     from .nodes import (
         MiniMaxPrefixCacheConfigNode,
         MiniMaxPrefixCacheApplierNode,
+        MiniMaxH3LatentUpscaleLoaderNode,
+        MiniMaxSecondPassPrepareNode,
         MiniMaxTrimPrefixLatentNode,
         MiniMaxLongVideoStitcherNode,
         MiniMaxClipBinLineageDecodeNode,
@@ -28,6 +30,8 @@ except (ImportError, ValueError):
     from nodes import (
         MiniMaxPrefixCacheConfigNode,
         MiniMaxPrefixCacheApplierNode,
+        MiniMaxH3LatentUpscaleLoaderNode,
+        MiniMaxSecondPassPrepareNode,
         MiniMaxTrimPrefixLatentNode,
         MiniMaxLongVideoStitcherNode,
         MiniMaxClipBinLineageDecodeNode,
@@ -61,6 +65,8 @@ WEB_DIRECTORY = "./web"
 __all__ = [
     "MiniMaxPrefixCacheConfigNode",
     "MiniMaxPrefixCacheApplierNode",
+    "MiniMaxH3LatentUpscaleLoaderNode",
+    "MiniMaxSecondPassPrepareNode",
     "MiniMaxTrimPrefixLatentNode",
     "MiniMaxLongVideoStitcherNode",
     "MiniMaxClipBinLineageDecodeNode",
