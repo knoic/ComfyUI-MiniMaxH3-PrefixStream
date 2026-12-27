@@ -21,6 +21,12 @@ class Element {
             add: name => added.add(name),
             remove: name => added.delete(name),
             contains: name => added.has(name) || this.className?.split(/\s+/).includes(name),
+            toggle: (name, force) => {
+                const has = added.has(name) || Boolean(this.className?.split(/\s+/).includes(name));
+                const next = force === undefined ? !has : Boolean(force);
+                if (next) added.add(name); else added.delete(name);
+                return next;
+            },
         };
         elements.push(this);
     }
@@ -1331,6 +1337,9 @@ class Element {
     assert.ok(elements.some(e => e.className === 'minimax-project-add-btn'), 'add-project button uses the styled class');
     assert.ok(pickerCssSrc.includes('.minimax-rail-pass-grid .minimax-filter-chip'), 'pass filter chips have base button styling');
     assert.ok(pickerCssSrc.includes('.minimax-rail-pass-grid .minimax-filter-chip.active'), 'pass filter chips have active button styling');
+    assert.ok(pickerCssSrc.includes('.minimax-p1-decode-btn.is-loading'), 'stage Pass-1 decode button has loading style');
+    assert.ok(pickerCssSrc.includes('.minimax-pass-micro-btn.is-loading'), 'micro Pass-1 decode button has loading style');
+    assert.ok(pickerCssSrc.includes('@keyframes minimax-p1-spin'), 'Pass-1 decode spinner keyframes exist');
 
     // Test 14: Head-to-Tail (Tail Context) ghost port hit-test, sidebar arming, loop badge, and clear
     const origFetchTail = context.api.fetchApi;
@@ -1555,6 +1564,103 @@ class Element {
     staleNode.onRemoved();
     await drainTimers();
     context.api.fetchApi = origFetchStale;
+
+    // Test 17: Pass-1 preview decode debounce + in-flight loading state across both buttons
+    let p1DecodeCalls = 0;
+    let resolveP1Decode = null;
+    const p1Clip = {
+        clip_id: 'clip_p1_debounce',
+        shot_tag: 'Shot D',
+        prompt: 'debounce test',
+        parent_clip_id: '',
+        created_at: '2026-12-27 12:00:00',
+        frames: 73,
+        duration_seconds: 3.04,
+        fps: 24,
+        rating: 5,
+        has_video: true,
+        video_url: '/view?filename=hd.mp4',
+        has_pass2: true,
+        has_pass1_latent: true,
+        has_pass1_video: false,
+        pass1_video_url: '',
+        pass1_resolution: [512, 512],
+        pass2_resolution: [768, 768],
+    };
+    const origFetchDebounce = context.api.fetchApi;
+    context.api.fetchApi = async (url) => {
+        if (url === '/minimax/clip_bin/render_pass1_preview') {
+            p1DecodeCalls += 1;
+            return new Promise((resolve) => { resolveP1Decode = resolve; });
+        }
+        if (url.startsWith('/minimax/clip_bin/list')) {
+            return { ok: true, json: async () => ({ project: 'DebProj', clips: [p1Clip] }) };
+        }
+        return origFetchDebounce(url);
+    };
+    const debWidgets = [
+        { name: 'project_name', value: 'DebProj' },
+        { name: 'mode', value: 'Auto (首段全新 / 后续自动接力)' },
+        { name: 'filter_rating', value: 'All (1-5 ⭐)' },
+        { name: 'clip_selection', value: 'clip_p1_debounce' },
+        { name: 'view_mode', value: 'Deck (卡片流)' },
+    ];
+    const debNode = {
+        type: 'MiniMaxClipBinTreePicker',
+        comfyClass: 'MiniMaxClipBinTreePicker',
+        widgets: debWidgets,
+        size: [1120, 1060],
+        properties: { clip_bin_view: 'deck' },
+        addDOMWidget() {},
+        setSize() {},
+        setDirtyCanvas() {},
+    };
+    const beforeDebEls = elements.length;
+    context.setupClipBinPickerWidget(debNode);
+    await drainTimers();
+    const debEls = elements.slice(beforeDebEls);
+    const debCard = debEls.find(e => e.className?.includes('minimax-clip-card') && !e.className.includes('auto-card') && !e.className.includes('initial-card'));
+    assert.ok(debCard, 'debounce test clip card renders in deck');
+    const beforeModalEls = elements.length;
+    const playOverlayBtn = debEls.find(e => e.className?.includes('minimax-clip-play-overlay'))
+        || debEls.find(e => e.className?.includes('minimax-clip-details-btn'))
+        || debCard;
+    playOverlayBtn.onclick?.({ stopPropagation() {} });
+    await drainTimers();
+    const modalElsDeb = elements.slice(beforeModalEls);
+    const stageDecodeBtn = modalElsDeb.find(e => e.className?.includes('minimax-p1-decode-btn'));
+    const passCardDeb = modalElsDeb.find(e => e.className === 'minimax-modal-pass-card');
+    const findMicroBtn = () => elements.filter(e => e.className?.includes('minimax-pass-micro-btn')).at(-1);
+    assert.ok(stageDecodeBtn && passCardDeb && findMicroBtn(), 'both Pass-1 decode buttons render in modal');
+    const firstMicro = findMicroBtn();
+    stageDecodeBtn.onclick();
+    stageDecodeBtn.onclick();
+    firstMicro.onclick();
+    assert.equal(p1DecodeCalls, 1, 'rapid clicks across both decode buttons send only one request');
+    assert.equal(stageDecodeBtn.disabled, true, 'stage decode button is immediately disabled while decoding');
+    assert.ok(stageDecodeBtn.className.includes('is-loading'), 'stage decode button enters is-loading style');
+    assert.equal(findMicroBtn().disabled, true, 'micro decode button immediately reflects disabled state');
+    assert.ok(findMicroBtn().className.includes('is-loading'), 'micro decode button enters is-loading style');
+    resolveP1Decode({
+        ok: true,
+        json: async () => ({
+            success: true,
+            pass1_video_url: '/view?filename=p1.mp4',
+            pass1_video_bytes: 123456,
+            clip: { ...p1Clip, has_pass1_video: true, pass1_video_url: '/view?filename=p1.mp4' },
+        }),
+    });
+    await drainTimers();
+    assert.equal(stageDecodeBtn.disabled, false, 'stage decode button clears disabled after decode finishes');
+    assert.ok(!stageDecodeBtn.className.includes('is-loading'), 'stage decode button clears is-loading after finish');
+    const resolvedMicro = findMicroBtn();
+    assert.equal(resolvedMicro.disabled, false, 'micro button re-enables as View button after decode finishes');
+    assert.ok(!resolvedMicro.className.includes('is-loading'), 'micro button clears is-loading after finish');
+    const closeDeb = modalElsDeb.find(e => e.className === 'minimax-modal-close-btn');
+    closeDeb?.onclick?.();
+    debNode.onRemoved();
+    await drainTimers();
+    context.api.fetchApi = origFetchDebounce;
 
     console.log('PASS: inline rename, metadata escaping, node subscription cleanup, export-only isolation, saver context sync, and zh/en locale switching');
 })().catch(error => { console.error(error); process.exitCode = 1; });

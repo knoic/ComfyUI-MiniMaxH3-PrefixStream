@@ -19,6 +19,9 @@ function escapeHTML(value) {
     })[char]);
 }
 
+const inFlightPass1DecodeKeys = new Set();
+const P1_DECODE_COOLDOWN_MS = 800;
+
 function clipName(clip) {
     return clip?.display_name || clip?.shot_tag || "";
 }
@@ -6635,11 +6638,27 @@ function setupClipBinPickerWidget(node) {
         let wipePct = 50;
         let isDraggingWipe = false;
         let isZoom2x = false;
-        let isDecodingP1 = false;
+        const p1DecodeKey = `${projectName}::${clip.clip_id}`;
+        let isDecodingP1 = inFlightPass1DecodeKeys.has(p1DecodeKey);
+        let lastP1DecodeClickAt = 0;
         let syncRAF = null;
         let modalClosed = false;
         const tabButtons = {};
         let renderPassCard = () => {};
+
+        const syncP1DecodeLoadingUI = () => {
+            const busy = isDecodingP1 && !clip.pass1_video_url;
+            if (p1DecodeBtn) {
+                p1DecodeBtn.disabled = busy;
+                p1DecodeBtn.className = "minimax-p1-decode-btn" + (busy ? " is-loading" : "");
+                p1DecodeBtn.setAttribute?.("aria-busy", busy ? "true" : "false");
+                p1DecodeBtn.textContent = busy ? t("p1Decoding") : t("p1DecodeBtn");
+            }
+            if (p1EmptyState) {
+                p1EmptyState.className = "minimax-p1-empty-state" + (busy ? " is-loading" : "");
+            }
+            renderPassCard();
+        };
 
         const p1ResStr = () => formatRes(clip.pass1_resolution || clip.resolution) || "—";
         const p2ResStr = () => formatRes(clip.pass2_resolution || clip.resolution) || "—";
@@ -6826,16 +6845,22 @@ function setupClipBinPickerWidget(node) {
         };
 
         async function decodePass1Preview(targetModeAfter = "wipe") {
-            if (isDecodingP1 || clip.pass1_video_url) {
-                if (clip.pass1_video_url) applyCompareMode(targetModeAfter);
+            if (clip.pass1_video_url) {
+                applyCompareMode(targetModeAfter);
                 return;
             }
-            isDecodingP1 = true;
-            if (p1DecodeBtn) {
-                p1DecodeBtn.disabled = true;
-                p1DecodeBtn.textContent = t("p1Decoding");
+            const now = Date.now();
+            if (isDecodingP1 || inFlightPass1DecodeKeys.has(p1DecodeKey) || (now - lastP1DecodeClickAt < P1_DECODE_COOLDOWN_MS)) {
+                return;
             }
-            if (p1DecodeStatus) p1DecodeStatus.textContent = "";
+            lastP1DecodeClickAt = now;
+            isDecodingP1 = true;
+            inFlightPass1DecodeKeys.add(p1DecodeKey);
+            syncP1DecodeLoadingUI();
+            if (p1DecodeStatus) {
+                p1DecodeStatus.className = "minimax-p1-decode-status is-info";
+                p1DecodeStatus.textContent = t("p1Decoding");
+            }
             try {
                 const resp = await api.fetchApi("/minimax/clip_bin/render_pass1_preview", {
                     method: "POST",
@@ -6859,21 +6884,25 @@ function setupClipBinPickerWidget(node) {
                     pass1_tail_frame_url: payload.pass1_tail_frame_url || clip.pass1_tail_frame_url || "",
                     pass1_video_bytes: Number(payload.pass1_video_bytes || 0),
                 };
+                if (p1DecodeStatus) {
+                    p1DecodeStatus.className = "minimax-p1-decode-status";
+                    p1DecodeStatus.textContent = "";
+                }
                 showCanvasToast(t("p1DecodeDoneToast"));
                 renderPassCard();
                 applyCompareMode(targetModeAfter);
                 loadClips();
             } catch (err) {
                 const msg = t("p1DecodeFailed", { err: err?.message || String(err) });
-                if (p1DecodeStatus) p1DecodeStatus.textContent = msg;
+                if (p1DecodeStatus) {
+                    p1DecodeStatus.className = "minimax-p1-decode-status";
+                    p1DecodeStatus.textContent = msg;
+                }
                 showCanvasToast(msg);
             } finally {
+                inFlightPass1DecodeKeys.delete(p1DecodeKey);
                 isDecodingP1 = false;
-                if (p1DecodeBtn) {
-                    p1DecodeBtn.disabled = false;
-                    p1DecodeBtn.textContent = t("p1DecodeBtn");
-                }
-                renderPassCard();
+                syncP1DecodeLoadingUI();
             }
         }
 
@@ -6993,11 +7022,14 @@ function setupClipBinPickerWidget(node) {
                 });
                 p1DecodeBtn = document.createElement("button");
                 p1DecodeBtn.type = "button";
-                p1DecodeBtn.className = "minimax-p1-decode-btn";
-                p1DecodeBtn.textContent = t("p1DecodeBtn");
+                p1DecodeBtn.className = "minimax-p1-decode-btn" + (isDecodingP1 ? " is-loading" : "");
+                p1DecodeBtn.disabled = isDecodingP1;
+                p1DecodeBtn.setAttribute?.("aria-busy", isDecodingP1 ? "true" : "false");
+                p1DecodeBtn.textContent = isDecodingP1 ? t("p1Decoding") : t("p1DecodeBtn");
                 p1DecodeBtn.onclick = () => decodePass1Preview(compareMode === "pass2" ? "wipe" : compareMode);
                 p1DecodeStatus = document.createElement("div");
-                p1DecodeStatus.className = "minimax-p1-decode-status";
+                p1DecodeStatus.className = "minimax-p1-decode-status" + (isDecodingP1 ? " is-info" : "");
+                if (isDecodingP1) p1DecodeStatus.textContent = t("p1Decoding");
                 p1EmptyState.appendChild(p1EmptyTitle);
                 p1EmptyState.appendChild(p1EmptySub);
                 p1EmptyState.appendChild(p1DecodeBtn);
@@ -7166,10 +7198,12 @@ function setupClipBinPickerWidget(node) {
             const p1Cell = passCard.querySelector?.(".minimax-pass-vid-cell");
             if (p1Cell && clip.has_pass2 && clip.video_url) {
                 const micro = document.createElement("button");
+                const microBusy = isDecodingP1 && !clip.pass1_video_url;
                 micro.type = "button";
-                micro.className = "minimax-pass-micro-btn";
-                micro.textContent = clip.pass1_video_url ? t("passCardViewBtn") : (isDecodingP1 ? t("p1Decoding") : t("passCardDecodeBtn"));
-                micro.disabled = isDecodingP1;
+                micro.className = "minimax-pass-micro-btn" + (microBusy ? " is-loading" : "");
+                micro.textContent = clip.pass1_video_url ? t("passCardViewBtn") : (microBusy ? t("p1Decoding") : t("passCardDecodeBtn"));
+                micro.disabled = microBusy;
+                micro.setAttribute?.("aria-busy", microBusy ? "true" : "false");
                 micro.onclick = () => {
                     if (clip.pass1_video_url) applyCompareMode("pass1");
                     else decodePass1Preview("wipe");
