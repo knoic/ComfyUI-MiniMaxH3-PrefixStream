@@ -1432,6 +1432,9 @@ class Element {
     assert.ok(pickerCssSrc.includes('.minimax-ios-back-card.is-back-p1.is-derived'), 'truncated_x0 dashed peeking back card is styled');
     assert.ok(pickerCssSrc.includes('.minimax-ios-front-surface'), 'iOS front surface wrapper is styled');
     assert.ok(pickerCssSrc.includes('.minimax-ios-flip-btn'), 'iOS bottom-right flip button is styled');
+    assert.ok(pickerCssSrc.includes('@keyframes minimax-ios-front-in'), 'iOS front-in swap animation exists');
+    assert.ok(pickerCssSrc.includes('@keyframes minimax-ios-back-tuck'), 'iOS back-tuck swap animation exists');
+    assert.ok(pickerCssSrc.includes('@keyframes minimax-ios-flip-spin'), 'iOS flip-spin icon animation exists');
     assert.ok(pickerCssSrc.includes('.minimax-p1-card-overlay'), 'undecoded Pass-1 card overlay is styled');
     assert.ok(pickerCssSrc.includes('.minimax-pass-badge.is-clickable'), 'clickable 2-pass compare badge is styled');
 
@@ -1854,6 +1857,7 @@ class Element {
     await drainTimers();
     const flippedEls = elements.slice(beforeFlipEls);
     assert.ok(flippedEls.some(e => e.className?.includes('is-flipped-p1')), 'clicking back card flips card to Pass-1 front');
+    assert.ok(flippedEls.some(e => e.className?.includes('is-flip-animating')), 'clicking back card triggers iOS swap animation class');
     assert.ok(flippedEls.some(e => e.className?.includes('minimax-p1-card-overlay')), 'undecoded flipped Pass-1 card displays latent overlay');
     const flipBackCard = flippedEls.find(e => e.className?.includes('minimax-ios-back-card is-back-p2'));
     const flipBackCornerBtn = flippedEls.find(e => e.className?.includes('minimax-ios-flip-btn is-flipped-p1'));

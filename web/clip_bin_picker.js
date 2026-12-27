@@ -1787,11 +1787,19 @@ function setupClipBinPickerWidget(node) {
     let treeZoom = 1.0;
     const collapsedNodes = new Set();
     const flippedPass1Ids = new Set();
+    const PASS_FLIP_ANIM_MS = 340;
+    const passFlipAnims = new Map();
+    let recentDeckFlip = null;
     const isFlippedPass1 = (clip) => Boolean(clip?.has_pass2 && flippedPass1Ids.has(clip.clip_id));
     const togglePassFlip = (clip) => {
         if (!clip?.has_pass2) return;
         if (flippedPass1Ids.has(clip.clip_id)) flippedPass1Ids.delete(clip.clip_id);
         else flippedPass1Ids.add(clip.clip_id);
+        if (!reducedMotion?.matches) {
+            const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+            passFlipAnims.set(clip.clip_id, { start: now, toP1: flippedPass1Ids.has(clip.clip_id) });
+            recentDeckFlip = { id: clip.clip_id, at: now };
+        }
         stopCanvasHoverVideo();
         if (currentView === "tree") requestCanvasDraw();
         else loadClips();
@@ -3275,14 +3283,15 @@ function setupClipBinPickerWidget(node) {
     }
 
     function cardsInPaintOrder() {
-        if (!cardLifts.size) return treeScene.placed;
+        if (!cardLifts.size && !passFlipAnims.size) return treeScene.placed;
         const base = [];
         const raised = [];
         let foreground;
         for (const entry of treeScene.placed) {
             const id = entry.item.id;
+            const isFlipping = passFlipAnims.has(entry.item.clip?.clip_id);
             if (id === foregroundCardId) foreground = entry;
-            else if (cardLifts.has(id)) raised.push(entry);
+            else if (cardLifts.has(id) || isFlipping) raised.push(entry);
             else base.push(entry);
         }
         if (foreground) raised.push(foreground);
@@ -3873,14 +3882,70 @@ function setupClipBinPickerWidget(node) {
                 ctx.shadowOffsetY = 3;
             }
 
-            const flipped = isFlippedPass1(clip);
+            let flipped = isFlippedPass1(clip);
             const isDerivedStack = Boolean(clip.has_pass2 && clip.two_pass_mode === "truncated_x0");
             const isStackHot = Boolean(clip.has_pass2 && isHovered && hoveredAction?.kind === "pass_stack");
             const stackPeek = isStackHot ? 11 : (isHovered ? 9 : 7);
+            let isFlipAnimating = false;
+            let backTx = -stackPeek, backTy = -stackPeek, backRot = 0, backScale = 1;
+            let frontTx = 0, frontTy = 0, frontRot = 0, frontScale = 1;
+            let flipBtnRot = 0;
             if (clip.has_pass2) {
-                const bx = x - stackPeek;
-                const by = y - stackPeek;
+                const flipAnim = passFlipAnims.get(clip.clip_id);
+                if (flipAnim) {
+                    const nowMs = typeof performance !== "undefined" ? performance.now() : Date.now();
+                    const p = Math.min(1, Math.max(0, (nowMs - flipAnim.start) / PASS_FLIP_ANIM_MS));
+                    if (p >= 1) {
+                        passFlipAnims.delete(clip.clip_id);
+                    } else {
+                        isFlipAnimating = true;
+                        const outX = 18, outY = 10, outRot = 0.042;
+                        const inX = -stackPeek - 14, inY = -stackPeek - 8, inRot = -0.042;
+                        if (p < 0.5) {
+                            const t1 = p * 2;
+                            const u = 1 - Math.pow(1 - t1, 3);
+                            flipped = !flipAnim.toP1;
+                            frontTx = outX * u;
+                            frontTy = outY * u;
+                            frontRot = outRot * u;
+                            frontScale = 1 - 0.025 * u;
+                            backTx = -stackPeek + (inX + stackPeek) * u;
+                            backTy = -stackPeek + (inY + stackPeek) * u;
+                            backRot = inRot * u;
+                            backScale = 0.985 + 0.03 * u;
+                        } else {
+                            const t2 = (p - 0.5) * 2;
+                            const c1 = 1.35;
+                            const c3 = c1 + 1;
+                            const v = 1 + c3 * Math.pow(t2 - 1, 3) + c1 * Math.pow(t2 - 1, 2);
+                            const vSmooth = 1 - Math.pow(1 - t2, 3);
+                            flipped = flipAnim.toP1;
+                            frontTx = inX * (1 - v);
+                            frontTy = inY * (1 - v);
+                            frontRot = inRot * (1 - v);
+                            frontScale = 1 + 0.015 * (1 - t2);
+                            backTx = outX + (-stackPeek - outX) * vSmooth;
+                            backTy = outY + (-stackPeek - outY) * vSmooth;
+                            backRot = outRot * (1 - vSmooth);
+                            backScale = 0.975 + 0.015 * vSmooth;
+                        }
+                        flipBtnRot = (p < 0.5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2) * Math.PI;
+                        requestCanvasDraw();
+                    }
+                }
+            }
+            if (clip.has_pass2) {
+                const bx = isFlipAnimating ? x : (x + backTx);
+                const by = isFlipAnimating ? y : (y + backTy);
                 ctx.save();
+                if (isFlipAnimating) {
+                    const cx = x + TREE_CARD_W / 2;
+                    const cy = y + TREE_CARD_H / 2;
+                    ctx.translate(cx + backTx, cy + backTy);
+                    ctx.rotate(backRot);
+                    ctx.scale(backScale, backScale);
+                    ctx.translate(-cx, -cy);
+                }
                 roundRectPath(ctx, bx, by, TREE_CARD_W, TREE_CARD_H, R);
                 ctx.fillStyle = flipped ? "#132347" : (isDerivedStack ? "#241d11" : "#151c29");
                 ctx.fill();
@@ -3911,6 +3976,16 @@ function setupClipBinPickerWidget(node) {
                 ctx.stroke();
                 ctx.setLineDash([]);
                 ctx.restore();
+            }
+
+            if (isFlipAnimating) {
+                const cx = x + TREE_CARD_W / 2;
+                const cy = y + TREE_CARD_H / 2;
+                ctx.save();
+                ctx.translate(cx + frontTx, cy + frontTy);
+                ctx.rotate(frontRot);
+                ctx.scale(frontScale, frontScale);
+                ctx.translate(-cx, -cy);
             }
 
             // Flat Card Base (iOS separation shadow when stacked)
@@ -4233,6 +4308,10 @@ function setupClipBinPickerWidget(node) {
                 ctx.restore();
             }
 
+            if (isFlipAnimating) {
+                ctx.restore();
+            }
+
             if (clip.has_pass2) {
                 const fx = x + TREE_CARD_W - 6;
                 const fy = y + TREE_CARD_H - 6;
@@ -4253,23 +4332,35 @@ function setupClipBinPickerWidget(node) {
                     : (flipped ? "#93c5fd" : (isDerivedStack ? "rgba(251, 191, 36, 0.85)" : "rgba(148, 163, 184, 0.75)"));
                 ctx.lineWidth = isStackHot ? 1.6 : 1.25;
                 ctx.stroke();
-                ctx.font = "700 11px system-ui, sans-serif";
-                ctx.fillStyle = (isStackHot || flipped) ? "#ffffff" : (isDerivedStack ? "#fde68a" : "#e2e8f0");
-                ctx.textAlign = "center";
-                ctx.textBaseline = "middle";
-                ctx.fillText("⇄", fx, fy + 0.5);
+                if (isFlipAnimating) {
+                    ctx.save();
+                    ctx.translate(fx, fy);
+                    ctx.rotate(flipBtnRot);
+                    ctx.font = "700 11px system-ui, sans-serif";
+                    ctx.fillStyle = (isStackHot || flipped) ? "#ffffff" : (isDerivedStack ? "#fde68a" : "#e2e8f0");
+                    ctx.textAlign = "center";
+                    ctx.textBaseline = "middle";
+                    ctx.fillText("⇄", 0, 0.5);
+                    ctx.restore();
+                } else {
+                    ctx.font = "700 11px system-ui, sans-serif";
+                    ctx.fillStyle = (isStackHot || flipped) ? "#ffffff" : (isDerivedStack ? "#fde68a" : "#e2e8f0");
+                    ctx.textAlign = "center";
+                    ctx.textBaseline = "middle";
+                    ctx.fillText("⇄", fx, fy + 0.5);
+                }
                 ctx.restore();
 
                 if (isStackHot) {
                     const pillTxt = passStackBackLabel(clip, flipped);
                     ctx.save();
                     ctx.font = "700 10px 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif";
-                    const pillW = Math.min(TREE_CARD_W, Math.ceil(ctx.measureText(pillTxt).width) + 14);
-                    const pillH = 18;
-                    const pillX = x - stackPeek + 4;
-                    const pillY = y - stackPeek - 20;
+                    const pillW = Math.min(TREE_CARD_W - 88, Math.ceil(ctx.measureText(pillTxt).width) + 14);
+                    const pillH = 19;
+                    const pillX = x + 8;
+                    const pillY = y + (sourceLabel ? 36 : 8);
                     roundRectPath(ctx, pillX, pillY, pillW, pillH, 6);
-                    ctx.fillStyle = flipped ? "#1e3a8a" : (isDerivedStack ? "#3b2c12" : "#1e293b");
+                    ctx.fillStyle = flipped ? "rgba(30, 58, 138, 0.94)" : (isDerivedStack ? "rgba(59, 44, 18, 0.94)" : "rgba(15, 23, 42, 0.92)");
                     ctx.fill();
                     ctx.strokeStyle = flipped ? "#93c5fd" : (isDerivedStack ? "#fde68a" : "#94a3b8");
                     ctx.lineWidth = 1.1;
@@ -8227,7 +8318,10 @@ function setupClipBinPickerWidget(node) {
             const isUpgradeTarget = spec?.kind === "pass2_upgrade" && spec?.upgradeTargetClip?.clip_id === clip.clip_id;
             const isDerivedStack = Boolean(clip.has_pass2 && clip.two_pass_mode === "truncated_x0");
             const flipped = isFlippedPass1(clip);
-            card.className = `minimax-clip-card ${isActive ? "active" : ""}${isUpgradeTarget ? " is-pass2-upgrade-target" : ""}${clip.has_pass2 ? " is-pass2-stack" : ""}${isDerivedStack ? " is-truncated-stack" : ""}${flipped ? " is-flipped-p1" : ""}`;
+            const nowDeck = typeof performance !== "undefined" ? performance.now() : Date.now();
+            const isDeckFlipAnim = Boolean(clip.has_pass2 && recentDeckFlip && recentDeckFlip.id === clip.clip_id && (nowDeck - recentDeckFlip.at) < 420);
+            if (isDeckFlipAnim) recentDeckFlip = null;
+            card.className = `minimax-clip-card ${isActive ? "active" : ""}${isUpgradeTarget ? " is-pass2-upgrade-target" : ""}${clip.has_pass2 ? " is-pass2-stack" : ""}${isDerivedStack ? " is-truncated-stack" : ""}${flipped ? " is-flipped-p1" : ""}${isDeckFlipAnim ? " is-flip-animating" : ""}`;
 
             let frontSurface = card;
             let flipBtn = null;

@@ -987,6 +987,43 @@ dialog.minimax-import {
     color: #ffffff;
 }
 
+@keyframes minimax-ios-front-in {
+    0% { transform: translate(-15px, -11px) rotate(-2.2deg) scale(0.97); }
+    65% { transform: translate(2px, 1px) rotate(0.4deg) scale(1.015); }
+    100% { transform: translate(0, 0) rotate(0deg) scale(1); }
+}
+
+@keyframes minimax-ios-back-tuck {
+    0% { transform: translate(12px, 8px) rotate(2.2deg) scale(1.01); }
+    100% { transform: translate(-7px, -7px) rotate(0deg) scale(0.99); }
+}
+
+@keyframes minimax-ios-flip-spin {
+    0% { transform: rotate(0deg) scale(1); }
+    50% { transform: rotate(90deg) scale(1.16); }
+    100% { transform: rotate(180deg) scale(1); }
+}
+
+.minimax-clip-card.is-flip-animating .minimax-ios-front-surface {
+    animation: minimax-ios-front-in 0.34s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.minimax-clip-card.is-flip-animating .minimax-ios-back-card {
+    animation: minimax-ios-back-tuck 0.34s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.minimax-clip-card.is-flip-animating .minimax-ios-flip-btn {
+    animation: minimax-ios-flip-spin 0.34s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .minimax-clip-card.is-flip-animating .minimax-ios-front-surface,
+    .minimax-clip-card.is-flip-animating .minimax-ios-back-card,
+    .minimax-clip-card.is-flip-animating .minimax-ios-flip-btn {
+        animation: none;
+    }
+}
+
 .minimax-clip-thumb.is-dimmed {
     opacity: 0.28;
 }
