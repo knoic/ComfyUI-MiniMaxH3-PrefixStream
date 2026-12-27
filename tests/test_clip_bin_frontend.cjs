@@ -1340,6 +1340,9 @@ class Element {
     assert.ok(pickerCssSrc.includes('.minimax-p1-decode-btn.is-loading'), 'stage Pass-1 decode button has loading style');
     assert.ok(pickerCssSrc.includes('.minimax-pass-micro-btn.is-loading'), 'micro Pass-1 decode button has loading style');
     assert.ok(pickerCssSrc.includes('@keyframes minimax-p1-spin'), 'Pass-1 decode spinner keyframes exist');
+    assert.ok(pickerCssSrc.includes('.minimax-clip-card.is-pass2-stack::before'), 'Pass-2 deck card stack ledge is styled');
+    assert.ok(pickerCssSrc.includes('.minimax-clip-card.is-pass2-stack.is-truncated-stack::before'), 'truncated_x0 dashed stack ledge is styled');
+    assert.ok(pickerCssSrc.includes('.minimax-pass-badge.is-clickable'), 'clickable 2-pass compare badge is styled');
 
     // Test 14: Head-to-Tail (Tail Context) ghost port hit-test, sidebar arming, loop badge, and clear
     const origFetchTail = context.api.fetchApi;
@@ -1744,6 +1747,29 @@ class Element {
     assert.ok(m3Html.includes('minimax-pass-mode-banner is-split_warmup'), 'split_warmup modal renders mode banner');
     assert.ok(m3Html.includes('连续轨迹'), 'split_warmup modal clarifies continuous trajectory');
     elements.slice(beforeM3Els).find(e => e.className === 'minimax-modal-close-btn')?.onclick?.();
+
+    // Test 19: Light-stack card classes, 1-click Wipe Compare badge, and Tree stack hit-test
+    assert.ok(layoutEls.some(e => e.className?.includes('is-pass2-stack') && e.className?.includes('is-truncated-stack')), 'truncated_x0 deck card gets stacked dashed classes');
+    assert.ok(!layoutEls.some(e => e.className?.includes('is-pass2-stack') && e.children.some(c => c.className?.includes('minimax-pass-badge is-split'))), 'split_warmup card stays single-layer');
+    const clickableBadge = layoutEls.find(e => e.className?.includes('minimax-pass-badge is-pass2 is-clickable'));
+    assert.ok(clickableBadge, 'Pass-2 card renders clickable 2-pass HD compare badge');
+    const beforeWipeEls = elements.length;
+    clickableBadge.onclick({ stopPropagation() {} });
+    await drainTimers();
+    const wipeModalEls = elements.slice(beforeWipeEls);
+    const wipeStage = wipeModalEls.find(e => e.className?.includes('minimax-modal-compare-stage'));
+    assert.ok(wipeStage && wipeStage.className.includes('is-wipe'), 'clicking 2-pass badge opens modal directly in wipe compare mode');
+    wipeModalEls.find(e => e.className === 'minimax-modal-close-btn')?.onclick?.();
+
+    // Verify Tree Canvas hitTestCanvas hits pass_stack on the top stack ledge of the Pass-2 clip
+    const treeToggleBtn = layoutEls.find(e => e.className?.includes('minimax-view-btn') && e.innerText === '关系树');
+    treeToggleBtn.onclick({ stopPropagation() {} });
+    await drainTimers();
+    const p2Entry = layoutNode._minimaxTreeScene.placed.find(p => p.item.id === 'clip_m2_trunc');
+    const m3Entry = layoutNode._minimaxTreeScene.placed.find(p => p.item.id === 'clip_m3_split');
+    assert.equal(layoutNode._minimaxHitTestTree(p2Entry.x + 112, p2Entry.y - 5)?.kind, 'pass_stack', 'Pass-2 tree card top stack ledge hits pass_stack');
+    assert.notEqual(layoutNode._minimaxHitTestTree(m3Entry.x + 112, m3Entry.y - 5)?.kind, 'pass_stack', 'single-layer split_warmup card has no stack hit ledge');
+
     layoutNode.onRemoved();
     await drainTimers();
     context.api.fetchApi = origFetchLayout;
