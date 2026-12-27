@@ -249,6 +249,40 @@ def clear_all_continuation_wrappers(model_patcher: Any) -> Any:
     return m
 
 
+def build_bridge_exposure_ref(
+    video_5d: torch.Tensor,
+    lead_steps: int,
+    keep_steps: int,
+    fallback_video: Optional[torch.Tensor] = None,
+) -> Tuple[Optional[torch.Tensor], Optional[Tuple[int, ...]]]:
+    """Collect clean bridge anchor slices with their true H3 5-step phases."""
+    parts: List[torch.Tensor] = []
+    phases: List[int] = []
+    lead_n = max(0, int(lead_steps or 0))
+    total_t = int(video_5d.shape[2]) if (video_5d is not None and torch.is_tensor(video_5d) and video_5d.ndim == 5) else 0
+    keep_n = min(total_t, max(lead_n, int(keep_steps or 0)))
+    if lead_n > 0 and lead_n <= total_t:
+        parts.append(video_5d[:, :, :lead_n])
+        phases.extend(t % 5 for t in range(lead_n))
+    if keep_n < total_t:
+        parts.append(video_5d[:, :, keep_n:])
+        phases.extend((keep_n + t) % 5 for t in range(total_t - keep_n))
+    if parts:
+        return torch.cat(parts, dim=2), tuple(phases)
+    if (
+        fallback_video is not None
+        and torch.is_tensor(fallback_video)
+        and fallback_video.ndim == 5
+        and lead_n < keep_n
+        and keep_n <= int(fallback_video.shape[2])
+    ):
+        return (
+            fallback_video[:, :, lead_n:keep_n],
+            tuple((lead_n + t) % 5 for t in range(keep_n - lead_n)),
+        )
+    return None, None
+
+
 def attach_native_av_continuation_wrappers(
     model: Any,
     out_cond: Any,
@@ -307,6 +341,7 @@ def attach_native_av_continuation_wrappers(
     lp = f"{log_prefix} " if log_prefix else ""
 
     model = fn_audio_rope(model, audio_rope_shift)
+    model = attach_pass2_exposure_preserve_wrapper(model, None, 0, strength=0.0)
 
     use_clean_root_stack = (
         is_root_ref2v_enabled(sink_mode)
@@ -841,20 +876,19 @@ def prepare_second_pass_from_ctx(
                 include_ref_img=False,
             )
         if pass1_ended_clean and lead_steps < keep_steps:
-            anchor_parts = []
-            if lead_steps > 0:
-                anchor_parts.append(v2[:, :, :lead_steps])
-            if keep_steps < int(v2.shape[2]):
-                anchor_parts.append(v2[:, :, keep_steps:])
-            bridge_photo_ref = torch.cat(anchor_parts, dim=2) if anchor_parts else v1[:, :, lead_steps:keep_steps]
-            out_model = attach_pass2_exposure_preserve_wrapper(
-                out_model,
-                bridge_photo_ref,
-                prefix_steps=lead_steps,
-                end_steps=keep_steps,
-                strength=DEFAULT_PASS2_PHOTO_STRENGTH,
-                ramp_steps=4,
+            bridge_photo_ref, bridge_photo_phases = build_bridge_exposure_ref(
+                v2, lead_steps, keep_steps, fallback_video=v1
             )
+            if bridge_photo_ref is not None:
+                out_model = attach_pass2_exposure_preserve_wrapper(
+                    out_model,
+                    bridge_photo_ref,
+                    prefix_steps=lead_steps,
+                    end_steps=keep_steps,
+                    strength=DEFAULT_PASS2_PHOTO_STRENGTH,
+                    ramp_steps=4,
+                    ref_phases=bridge_photo_phases,
+                )
     elif has_non_initial_ctx and p_steps > 0:
         scene_root_hi = ctx.get("scene_root_hi")
         gliding_root_hi = ctx.get("gliding_root_hi")
@@ -918,6 +952,7 @@ def prepare_second_pass_from_ctx(
                 prefix_steps=p_steps,
                 strength=DEFAULT_PASS2_PHOTO_STRENGTH,
                 ramp_steps=4,
+                ref_phases=tuple(t % 5 for t in range(p_steps)),
             )
     elif pass1_ended_clean and (is_upscaling or pass2_model is not None):
         out_model = attach_pass2_exposure_preserve_wrapper(

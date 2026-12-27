@@ -101,6 +101,7 @@ try:
         pack_nested_streams as _pack_nested_streams,
         prepare_second_pass_from_ctx as _orch_prepare_second_pass_from_ctx,
         resize_sink_bank as _resize_sink_bank,
+        build_bridge_exposure_ref,
     )
     from .pipeline.ref2v_latent_inject import (
         ROOT_REF2V_TAG,
@@ -116,7 +117,9 @@ try:
     )
     from .pipeline.audio_sync import attach_audio_rope_phase_wrapper
     from .pipeline.root_photo_anchor import (
+        DEFAULT_PASS2_PHOTO_STRENGTH,
         DEFAULT_ROOT_PHOTO_STRENGTH,
+        attach_pass2_exposure_preserve_wrapper,
         attach_root_photo_anchor_wrapper,
     )
     from .pipeline.uni21d_spectral_anchor import (
@@ -254,6 +257,7 @@ except (ImportError, ValueError):
         pack_nested_streams as _pack_nested_streams,
         prepare_second_pass_from_ctx as _orch_prepare_second_pass_from_ctx,
         resize_sink_bank as _resize_sink_bank,
+        build_bridge_exposure_ref,
     )
     from pipeline.ref2v_latent_inject import (
         ROOT_REF2V_TAG,
@@ -269,7 +273,9 @@ except (ImportError, ValueError):
     )
     from pipeline.audio_sync import attach_audio_rope_phase_wrapper
     from pipeline.root_photo_anchor import (
+        DEFAULT_PASS2_PHOTO_STRENGTH,
         DEFAULT_ROOT_PHOTO_STRENGTH,
+        attach_pass2_exposure_preserve_wrapper,
         attach_root_photo_anchor_wrapper,
     )
     from pipeline.uni21d_spectral_anchor import (
@@ -1299,6 +1305,19 @@ class MiniMaxPrefixCacheApplierNode:
                     feature_guard,
                     ref_balance,
                 )
+            if spectral_clamp <= 0.0 and lead_steps < keep_steps_val:
+                b_ref, b_phases = build_bridge_exposure_ref(out_v, lead_steps, keep_steps_val)
+                model = attach_pass2_exposure_preserve_wrapper(
+                    model,
+                    b_ref,
+                    prefix_steps=lead_steps,
+                    end_steps=keep_steps_val,
+                    strength=DEFAULT_PASS2_PHOTO_STRENGTH,
+                    ramp_steps=4,
+                    ref_phases=b_phases,
+                )
+            else:
+                model = attach_pass2_exposure_preserve_wrapper(model, None, 0, strength=0.0)
 
             runtime_state = {"sigma_start": None, "sigma_end": None, "steps": 0, "ended_clean": None}
             model = attach_pass_tracker_wrapper(model, runtime_state)
@@ -1345,6 +1364,7 @@ class MiniMaxPrefixCacheApplierNode:
                 model = attach_onetake_invariant_guard_wrapper(model, None, 0, enabled=False)
                 model = attach_onetake_seam_identity_attn_wrapper(model, 0, enabled=False)
                 model = attach_root_photo_anchor_wrapper(model, None, 0, 0.0)
+                model = attach_pass2_exposure_preserve_wrapper(model, None, 0, strength=0.0)
                 runtime_state = {"sigma_start": None, "sigma_end": None, "steps": 0, "ended_clean": None}
                 model = attach_pass_tracker_wrapper(model, runtime_state)
                 model = set_model_two_pass_ctx(model, {

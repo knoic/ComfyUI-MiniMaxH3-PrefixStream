@@ -334,6 +334,7 @@ def apply_pass2_exposure_preserve(
     strength: float = DEFAULT_PASS2_PHOTO_STRENGTH,
     ramp_steps: int = 4,
     seam_adaptive: bool = True,
+    ref_phases: Optional[Tuple[int, ...]] = None,
 ) -> Tuple[torch.Tensor, Dict[str, Any]]:
     """Preserve exposure/tone from a clean reference latent strictly inside the 3D-RGB subspace.
 
@@ -366,7 +367,12 @@ def apply_pass2_exposure_preserve(
     device = video_latent.device
     orig_dtype = video_latent.dtype
     r_t = int(r_raw.shape[2])
-    r_clean = (r_raw[:, :, : max(5, r_t - 5)] if r_t >= 10 else r_raw).to(device=device, dtype=torch.float32)
+    if ref_phases is not None and len(ref_phases) == r_t:
+        r_clean = r_raw.to(device=device, dtype=torch.float32)
+        r_phase_list = [int(p) % 5 for p in ref_phases]
+    else:
+        r_clean = (r_raw[:, :, : max(5, r_t - 5)] if r_t >= 10 else r_raw).to(device=device, dtype=torch.float32)
+        r_phase_list = [t % 5 for t in range(int(r_clean.shape[2]))]
     v_body = video_latent[:, :, p_steps:e_steps].to(dtype=torch.float32)
     if not (bool(torch.isfinite(r_clean).all()) and bool(torch.isfinite(v_body).all())):
         return video_latent, skip_stats
@@ -381,13 +387,14 @@ def apply_pass2_exposure_preserve(
     applied_any = False
     ref_q50_by_p0: Dict[bool, torch.Tensor] = {}
     body_def_by_p0: Dict[bool, float] = {}
-    r_all_idx = list(range(int(r_rgb.shape[2])))
 
     for is_p0 in (True, False):
         b_idx = [t for t in range(body_t) if (((p_steps + t) % 5 == 0) == is_p0)]
         if not b_idx:
             continue
-        r_idx = [t for t in r_all_idx if ((t % 5 == 0) == is_p0)] or r_all_idx
+        r_idx = [t for t, ph in enumerate(r_phase_list) if ((ph == 0) == is_p0)]
+        if not r_idx:
+            continue
 
         qr = torch.quantile(r_rgb[0, :, r_idx].reshape(3, -1), q_levels, dim=1)
         qv = torch.quantile(v_rgb[0, :, b_idx].reshape(3, -1), q_levels, dim=1)
@@ -453,6 +460,7 @@ def attach_pass2_exposure_preserve_wrapper(
     end_steps: Optional[int] = None,
     strength: float = DEFAULT_PASS2_PHOTO_STRENGTH,
     ramp_steps: int = 4,
+    ref_phases: Optional[Tuple[int, ...]] = None,
 ) -> Any:
     """Attach (or clear when disabled) the Pass-2 3D-RGB exposure preservation OUTER_SAMPLE wrapper."""
     cloned = model_patcher.clone() if hasattr(model_patcher, "clone") else model_patcher
@@ -475,6 +483,7 @@ def attach_pass2_exposure_preserve_wrapper(
     p_end = None if end_steps is None else int(end_steps)
     p_str = float(strength)
     p_ramp = max(1, int(ramp_steps))
+    p_ref_phases = tuple(int(p) % 5 for p in ref_phases) if ref_phases is not None else None
 
     def _outer_wrapper(executor, *args, **kwargs):
         out = executor(*args, **kwargs)
@@ -497,6 +506,7 @@ def attach_pass2_exposure_preserve_wrapper(
                     end_steps=p_end,
                     strength=p_str,
                     ramp_steps=p_ramp,
+                    ref_phases=p_ref_phases,
                 ),
             )
             if stats.get("applied"):

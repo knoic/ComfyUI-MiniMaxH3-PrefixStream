@@ -306,6 +306,73 @@ class TestRootPhotoAnchor(unittest.TestCase):
         norms_grad = (out_grad - v_grad)[0, :, 7:].abs().mean(dim=(0, 2, 3))
         self.assertLessEqual(norms_grad[0].item(), norms_grad[5].item() * 0.25)
 
+    def test_bridge_exposure_preserve_respects_true_5step_phases_no_strobe(self):
+        from pipeline.continuation_orchestrator import build_bridge_exposure_ref
+        from pipeline.subspace_ops import get_subspace_ops
+
+        g = torch.Generator().manual_seed(19)
+        _, _, f_mat, p_mat = get_subspace_ops(torch.device("cpu"))
+        v_ref = torch.randn(1, 24, 46, 8, 8, generator=g, dtype=torch.float32) * 0.12
+        # Match H3 5-step VAE keyframe offset: phase-0 steps sit ~0.30 lower in RGB than inter-frames.
+        p0_shift_rgb = torch.full((1, 3, 1, 1, 1), -0.30, dtype=torch.float32)
+        p0_shift_24 = torch.einsum("bcthw,cd->bdthw", p0_shift_rgb, p_mat)
+        for t in range(46):
+            if t % 5 == 0:
+                v_ref[:, :, t : t + 1] += p0_shift_24
+
+        # Darken bridge body (steps 2..35) uniformly by -0.08 in RGB while keeping anchors [:2] and [35:] clean.
+        dark_rgb = torch.full((1, 3, 1, 1, 1), -0.08, dtype=torch.float32)
+        dark_24 = torch.einsum("bcthw,cd->bdthw", dark_rgb, p_mat)
+        v_in = v_ref.clone()
+        v_in[:, :, 2:35] += dark_24
+
+        bridge_ref, bridge_phases = build_bridge_exposure_ref(v_in, lead_steps=2, keep_steps=35)
+        self.assertIsNotNone(bridge_ref)
+        self.assertEqual(int(bridge_ref.shape[2]), 13)
+        self.assertEqual(len(bridge_phases), 13)
+        self.assertEqual(bridge_phases, (0, 1, 0, 1, 2, 3, 4, 0, 1, 2, 3, 4, 0))
+
+        out, st = apply_pass2_exposure_preserve(
+            v_in,
+            bridge_ref,
+            prefix_steps=2,
+            end_steps=35,
+            strength=0.85,
+            ramp_steps=4,
+            ref_phases=bridge_phases,
+        )
+        self.assertTrue(st["applied"])
+        # Both anchors stay bit-exact.
+        self.assertTrue(torch.equal(out[:, :, :2], v_in[:, :, :2]))
+        self.assertTrue(torch.equal(out[:, :, 35:], v_in[:, :, 35:]))
+
+        out_rgb = torch.einsum("bdthw,dc->bcthw", out, f_mat)
+        ref_rgb = torch.einsum("bdthw,dc->bcthw", v_ref, f_mat)
+        in_rgb = torch.einsum("bdthw,dc->bcthw", v_in, f_mat)
+        for t in (5, 10, 15, 20, 25, 30):
+            err_p0 = float((out_rgb[:, :, t] - ref_rgb[:, :, t]).mean().abs().item())
+            self.assertLess(err_p0, 0.03, msg=f"phase-0 step {t} drifted/strobed: err={err_p0:.4f}")
+        for t in (6, 7, 8, 9, 11, 12, 13, 14, 21, 22, 23, 24):
+            in_gap = float((ref_rgb[:, :, t] - in_rgb[:, :, t]).mean().item())
+            out_gap = float((ref_rgb[:, :, t] - out_rgb[:, :, t]).mean().abs().item())
+            self.assertLess(out_gap, in_gap * 0.45, msg=f"non-p0 step {t} did not lift: in_gap={in_gap:.4f} out_gap={out_gap:.4f}")
+
+        # Anchor slice with ONLY non-p0 phases must leave phase-0 body steps completely untouched (no unsafe fallback).
+        non_p0_ref = v_ref[:, :, 1:4]
+        non_p0_phases = (1, 2, 3)
+        out_np0, st_np0 = apply_pass2_exposure_preserve(
+            v_in,
+            non_p0_ref,
+            prefix_steps=2,
+            end_steps=35,
+            strength=0.85,
+            ramp_steps=4,
+            ref_phases=non_p0_phases,
+        )
+        self.assertTrue(st_np0["applied"])
+        for t in (5, 10, 15, 20, 25, 30):
+            self.assertTrue(torch.equal(out_np0[:, :, t], v_in[:, :, t]), msg=f"phase-0 step {t} altered without p0 ref")
+
 
 if __name__ == "__main__":
     unittest.main()
