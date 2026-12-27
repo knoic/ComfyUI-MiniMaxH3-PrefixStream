@@ -1280,5 +1280,65 @@
         "tooltip": "全片覆盖进度与各段状态摘要文本。"
       }
     }
+  },
+  "MiniMaxClipContextUnpack": {
+    "display_name": "MiniMax H3 上下文与故事线拆包",
+    "description": "将上下文总线或故事线 JSON 拆解为 ComfyUI 标准类型，便于第三方节点（如 VHS、条件开关、LLM、外部剪辑/拼接）直接复用。",
+    "inputs": {
+      "clip_context": {
+        "name": "上下文总线",
+        "tooltip": "可选：连接媒体库选择器或二采准备节点的上下文总线输出。"
+      },
+      "lineage": {
+        "name": "故事线",
+        "tooltip": "可选：单独连接故事线 JSON 字符串（连接时优先使用该故事线）。"
+      }
+    },
+    "outputs": {
+      "0": {
+        "name": "前驱 Latent",
+        "tooltip": "当前上文或前驱镜头的 AV Latent。"
+      },
+      "1": {
+        "name": "项目名",
+        "tooltip": "当前项目名称。"
+      },
+      "2": {
+        "name": "镜头 ID",
+        "tooltip": "当前选中或正在原地补跑二采的目标镜头 ID。"
+      },
+      "3": {
+        "name": "二采模式",
+        "tooltip": "采样模式标识：single_pass / full_refine / truncated_x0 / split_warmup。"
+      },
+      "4": {
+        "name": "是否新片头",
+        "tooltip": "当处于独立新片头或切镜新场景时为真。"
+      },
+      "5": {
+        "name": "是否补跑二采",
+        "tooltip": "当处于原地升级补跑二采模式时为真。"
+      },
+      "6": {
+        "name": "故事线镜头数",
+        "tooltip": "按当前起点/终点及替换路由解析出的镜头总数。"
+      },
+      "7": {
+        "name": "镜头 ID 列表",
+        "tooltip": "按时间顺序排列的镜头 ID（换行分隔）。"
+      },
+      "8": {
+        "name": "视频路径列表",
+        "tooltip": "按时间顺序排列且存在于磁盘的本地视频绝对路径（换行分隔）。"
+      },
+      "9": {
+        "name": "提示词汇总",
+        "tooltip": "按时间顺序合并的各镜头提示词文本。"
+      },
+      "10": {
+        "name": "故事线 JSON",
+        "tooltip": "标准化后的故事线 JSON 字符串。"
+      }
+    }
   }
 }

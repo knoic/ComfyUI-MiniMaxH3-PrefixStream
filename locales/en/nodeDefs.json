@@ -1280,5 +1280,65 @@
         "tooltip": "Coverage percentage and per-chunk completion status summary."
       }
     }
+  },
+  "MiniMaxClipContextUnpack": {
+    "display_name": "MiniMax H3 Context & Lineage Unpack",
+    "description": "Unpacks the Clip Bin context bus and/or lineage JSON into native ComfyUI types for direct use with third-party nodes (VHS, switches, LLMs, external video tools).",
+    "inputs": {
+      "clip_context": {
+        "name": "Clip Context",
+        "tooltip": "Optional context bus from Tree Picker or Second Pass Prepare."
+      },
+      "lineage": {
+        "name": "Lineage",
+        "tooltip": "Optional lineage JSON string (takes priority over clip_context lineage when connected)."
+      }
+    },
+    "outputs": {
+      "0": {
+        "name": "Prev Latent",
+        "tooltip": "Previous or context AV latent."
+      },
+      "1": {
+        "name": "Project Name",
+        "tooltip": "Active Clip Bin project name."
+      },
+      "2": {
+        "name": "Clip ID",
+        "tooltip": "Selected clip ID or Pass-2 in-place upgrade target ID."
+      },
+      "3": {
+        "name": "Two-Pass Mode",
+        "tooltip": "Sampling mode identifier: single_pass / full_refine / truncated_x0 / split_warmup."
+      },
+      "4": {
+        "name": "Is Initial",
+        "tooltip": "True for fresh root openings or scene-cut new shots."
+      },
+      "5": {
+        "name": "Is Pass-2 Upgrade",
+        "tooltip": "True when upgrading an existing clip in place with Pass-2."
+      },
+      "6": {
+        "name": "Chain Count",
+        "tooltip": "Total number of clips resolved along the active lineage chain."
+      },
+      "7": {
+        "name": "Chain Clip IDs",
+        "tooltip": "Chronological clip IDs in the lineage chain, separated by newlines."
+      },
+      "8": {
+        "name": "Chain Video Paths",
+        "tooltip": "Existing absolute local video file paths along the lineage chain, separated by newlines."
+      },
+      "9": {
+        "name": "Chain Prompts",
+        "tooltip": "Chronological prompts gathered across the lineage chain."
+      },
+      "10": {
+        "name": "Lineage JSON",
+        "tooltip": "Normalized lineage JSON string."
+      }
+    }
   }
 }

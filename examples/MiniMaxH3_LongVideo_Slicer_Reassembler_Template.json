@@ -103,7 +103,7 @@
           "links": []
         }
       ],
-      "title": "🎬 MiniMax Video Chunk Slicer (长视频智能切片工作台)",
+      "title": "🎬 长视频智能切片 / MiniMax Video Chunk Slicer",
       "widgets_values": [
         "none",
         "Video_Edit_Project",
@@ -193,7 +193,7 @@
           "links": []
         }
       ],
-      "title": "VHS Video Info (参数读取)"
+      "title": "VHS 视频信息 / VHS Video Info"
     },
     {
       "id": 3,
@@ -211,9 +211,9 @@
       "mode": 0,
       "inputs": [],
       "outputs": [],
-      "title": "💡 连线与极简使用说明",
+      "title": "💡 使用说明 / Quick Guide",
       "widgets_values": [
-        "【长视频切片与自动缝合模板】\n\n1. 在左侧切片器中下拉选择您的长视频文件（>15秒，无论多长均零显存开销）。\n2. 推荐分辨率设为 1344x768，帧长 124（点击快速预设胶囊即可一键填入）。\n3. 将 chunk_images 接入您的 MiniMax H3 / SAM3 大模型重绘与编辑链路。\n4. [新增连线] 若下游生成模型需要上一段画面作为参考：\n   - 图片参考（如 I2V 首帧/图生视频参考）：将 prev_last_frame 连入参考图端口；\n   - 视频参考（如 动作延续/前缀缓存）：将 prev_ref_frames 连入参考视频/上下文端口；\n   - 系统会自动在后续段切片时提取上一段【已编辑】的最终成果帧！\n5. 将大模型生成的画面接入右侧【回填缝合器】的 edited_images，并将 slice_context 连入。\n6. 切片器将 auto_advance 设为【Next Chunk (顺序下一段)】，Queue 数量设为总段数，点击一次即可全自动连续切片、修图与缝合！\n7. 编辑完成后，直接在回填器界面点击【🎬 导出全片 MP4】即可直接获得带声成品视频！"
+        "【中文说明】\n1. 在左侧切片器选择长视频（零显存流式读取），推荐 1344x768 / 124 帧。\n2. 将 chunk_images 接入编辑链路；若需上段参考，可接 prev_last_frame 或 prev_ref_frames。\n3. 编辑输出接回填器 edited_images 并连入 slice_context；auto_advance 设为 Next Chunk，Queue 总段数自动续跑。\n4. 完成后点击回填器「导出全片 MP4」。\n\n[English Guide]\n1. Pick a long video in the Slicer on the left (zero-VRAM streaming); 1344x768 / 124 frames recommended.\n2. Wire chunk_images into your edit pipeline; optionally wire prev_last_frame or prev_ref_frames for continuity.\n3. Feed edited output into Reassembler edited_images + slice_context; set auto_advance to Next Chunk and queue N runs.\n4. Click Export Full MP4 on the Reassembler when all chunks are done."
       ],
       "color": "#1e3a5f",
       "bgcolor": "#0d1b2a"
@@ -271,7 +271,7 @@
           "links": []
         }
       ],
-      "title": "🧩 MiniMax Video Patch Reassembler (长视频回填总装器)",
+      "title": "🧩 长视频回填总装 / MiniMax Video Patch Reassembler",
       "widgets_values": [
         2,
         "Full Assembled Video (完整拼装长视频)",
@@ -316,7 +316,7 @@
   "groups": [
     {
       "id": 1,
-      "title": "MiniMax H3 长视频切片与智能回填闭环系统",
+      "title": "MiniMax H3 长视频切片与回填闭环 / Long Video Slicer & Reassembler",
       "bounding": [
         60,
         220,

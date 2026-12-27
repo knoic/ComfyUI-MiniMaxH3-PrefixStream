@@ -779,6 +779,100 @@ class TestClipBin(unittest.TestCase):
         finally:
             shutil.rmtree(temp_dir, ignore_errors=True)
 
+    def test_clip_context_unpack_node_for_third_party_integration(self):
+        temp_dir = setup_temp_folder_paths()
+        try:
+            unpack_node = nodes.MiniMaxClipContextUnpackNode()
+            # 1. Empty inputs return safe defaults
+            empty_out = unpack_node.unpack()
+            self.assertEqual(
+                empty_out,
+                (None, "", "", "single_pass", True, False, 0, "", "", "", ""),
+            )
+
+            # 2. Build a 3-clip chain with prompts and video files on disk
+            proj = "UnpackProj"
+            saver = nodes.MiniMaxClipBinSaverNode()
+            picker = nodes.MiniMaxClipBinPickerNode()
+            v1, a1 = torch.randn(1, 24, 15, 8, 8), torch.randn(1, 32, 2, 70)
+            c1, _, d1 = saver.save_clip(
+                latent=nodes.pack_av_latent(v1, a1),
+                project_name=proj, shot_tag="Shot1", prompt="Prompt 1", save_video=False,
+            )["result"]
+            c2, _, d2 = saver.save_clip(
+                latent=nodes.pack_av_latent(v1, a1),
+                project_name=proj, shot_tag="Shot2", prompt="Prompt 2", parent_clip_id=c1, save_video=False,
+            )["result"]
+            c3, _, d3 = saver.save_clip(
+                latent=nodes.pack_av_latent(v1, a1),
+                project_name=proj,
+                shot_tag="Shot3",
+                prompt="Prompt 3",
+                parent_clip_id=c2,
+                clip_context={"project_name": proj, "pass1_target_hw": [4, 4], "two_pass_mode": "truncated_x0"},
+                save_video=False,
+            )["result"]
+            for cdir, cid in ((d1, c1), (d2, c2), (d3, c3)):
+                with open(os.path.join(cdir, "video.mp4"), "wb") as fh:
+                    fh.write(b"MP4")
+                mp = os.path.join(cdir, "meta.json")
+                with open(mp, "r", encoding="utf-8") as fh:
+                    md = json.load(fh)
+                md["has_video"] = True
+                md["video_file"] = "video.mp4"
+                with open(mp, "w", encoding="utf-8") as fh:
+                    json.dump(md, fh)
+            # Rebuild index so video_file is reflected in .bin_index.json
+            from engine.clip_bin_manager import rebuild_project_index
+            rebuild_project_index(proj)
+
+            picked = picker.pick_clip(
+                project_name=proj, clip_selection=c3, export_start_clip_id=c2,
+            )["result"]
+            lineage_str, clip_ctx = picked[5], picked[6]
+            out = unpack_node.unpack(clip_context=clip_ctx)
+            (prev_lat, p_out, cid_out, tp_mode, is_init, is_upg, cnt, ids, vpaths, prompts, ljson) = out
+            self.assertIsNotNone(prev_lat)
+            self.assertEqual(p_out, proj)
+            self.assertEqual(cid_out, c3)
+            self.assertEqual(tp_mode, "truncated_x0")
+            self.assertFalse(is_init)
+            self.assertFalse(is_upg)
+            self.assertEqual(cnt, 2)
+            self.assertEqual(ids, f"{c2}\n{c3}")
+            vpath_list = vpaths.splitlines()
+            self.assertEqual(len(vpath_list), 2)
+            self.assertTrue(all(os.path.isabs(p) and os.path.isfile(p) for p in vpath_list))
+            self.assertEqual(prompts, "Prompt 2\n\nPrompt 3")
+            parsed_lj = json.loads(ljson)
+            self.assertEqual(parsed_lj["end_clip_id"], c3)
+            self.assertEqual(parsed_lj["start_clip_id"], c2)
+
+            # 3. Lineage-only unpack (without clip_context) resolves full chain
+            full_lineage = json.dumps({"project": proj, "start_clip_id": "", "end_clip_id": c3})
+            lo = unpack_node.unpack(lineage=full_lineage)
+            self.assertIsNone(lo[0])
+            self.assertEqual(lo[1], proj)
+            self.assertEqual(lo[2], c3)
+            self.assertEqual(lo[3], "truncated_x0")
+            self.assertFalse(lo[4])
+            self.assertEqual(lo[6], 3)
+            self.assertEqual(lo[7], f"{c1}\n{c2}\n{c3}")
+
+            # 4. pass2_only upgrade & initial / scene_cut flags
+            upg_out = unpack_node.unpack(clip_context={"project_name": proj, "clip_id": c3, "pass2_upgrade_clip_id": c3, "pass2_upgrade_project": proj})
+            self.assertFalse(upg_out[4])
+            self.assertTrue(upg_out[5])
+            init_out = unpack_node.unpack(clip_context={"project_name": proj, "clip_id": "[INITIAL_GENERATION]", "link_type": "scene_cut"})
+            self.assertTrue(init_out[4])
+            self.assertFalse(init_out[5])
+            self.assertNotEqual(
+                unpack_node.IS_CHANGED(clip_context=clip_ctx),
+                unpack_node.IS_CHANGED(lineage=lineage_str),
+            )
+        finally:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+
 if __name__ == "__main__":
     unittest.main()
 

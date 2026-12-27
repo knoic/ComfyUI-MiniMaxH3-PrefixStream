@@ -11,7 +11,7 @@ Exposes:
 import os
 import json
 import logging
-from typing import Dict, Any, Tuple, Optional
+from typing import Dict, Any, Tuple, Optional, List
 import torch
 
 try:
@@ -4402,6 +4402,235 @@ else:
     from pipeline.one_take import history_scores, root_interior_framing_score, should_refresh
     from pipeline.rolling_scene_anchor import resolve_branch_chain, select_rolling_scene_root
 
+def _resolve_lineage_metadata_chain(
+    project_name: str,
+    lineage_raw: str,
+    max_depth: int = 128,
+) -> Tuple[str, str, Dict[str, Any], List[Dict[str, Any]], str]:
+    """Resolve lineage metadata chain without loading safetensors tensors."""
+    import json as _json
+
+    raw = (lineage_raw or "").strip()
+    if not raw or raw == "[INITIAL_GENERATION]":
+        return (project_name or "").strip(), "", {}, [], ""
+
+    parsed_proj = (project_name or "").strip()
+    start_clip_id = ""
+    end_clip_id = raw
+    merge_choices: Dict[str, str] = {}
+    merge_clip_id = ""
+    replacement_clip_id = ""
+
+    if raw.startswith("{"):
+        try:
+            parsed = _json.loads(raw)
+        except Exception:
+            return parsed_proj, "", {}, [], raw
+        if not isinstance(parsed, dict):
+            return parsed_proj, "", {}, [], raw
+        parsed_proj = str(parsed.get("project") or parsed_proj or "").strip()
+        start_clip_id = str(parsed.get("start_clip_id") or "").strip()
+        end_clip_id = str(parsed.get("end_clip_id") or "").strip()
+        merge_clip_id = str(parsed.get("merge_clip_id") or "").strip()
+        replacement_clip_id = str(parsed.get("replacement_clip_id") or "").strip()
+        raw_choices = parsed.get("replacements", {})
+        if isinstance(raw_choices, dict):
+            for k, v in raw_choices.items():
+                if isinstance(k, str) and isinstance(v, str) and k.strip() and v.strip():
+                    merge_choices[k.strip()] = v.strip()
+
+    if not end_clip_id or end_clip_id == "[INITIAL_GENERATION]":
+        return parsed_proj, "", {}, [], ""
+
+    if merge_clip_id and replacement_clip_id and merge_clip_id not in merge_choices:
+        merge_choices[merge_clip_id] = replacement_clip_id
+
+    resolved_project = parsed_proj
+    by_id: Dict[str, Any] = {}
+    if resolved_project:
+        try:
+            cand_dir = get_project_dir(resolved_project, ensure=False)
+            if os.path.isfile(os.path.join(cand_dir, ".bin_index.json")):
+                idx = load_project_index(resolved_project)
+                by_id = {c["clip_id"]: c for c in idx.get("clips", []) if c.get("clip_id")}
+        except Exception:
+            by_id = {}
+
+    if end_clip_id not in by_id:
+        try:
+            for cand_proj in list_projects():
+                if cand_proj == resolved_project:
+                    continue
+                cand_dir = get_project_dir(cand_proj, ensure=False)
+                if not os.path.isfile(os.path.join(cand_dir, ".bin_index.json")):
+                    continue
+                cand_idx = load_project_index(cand_proj)
+                cand_map = {c["clip_id"]: c for c in cand_idx.get("clips", []) if c.get("clip_id")}
+                if end_clip_id in cand_map:
+                    resolved_project = cand_proj
+                    by_id = cand_map
+                    break
+        except Exception:
+            pass
+
+    norm_payload: Dict[str, Any] = {
+        "project": resolved_project,
+        "start_clip_id": start_clip_id,
+        "end_clip_id": end_clip_id,
+    }
+    if merge_choices:
+        norm_payload["replacements"] = merge_choices
+    normalized_json = _json.dumps(norm_payload, ensure_ascii=False)
+
+    if end_clip_id not in by_id:
+        return resolved_project, end_clip_id, by_id, [], normalized_json
+
+    try:
+        from .engine.clip_bin_manager import get_merge_parents
+    except (ImportError, ValueError):
+        from engine.clip_bin_manager import get_merge_parents
+
+    valid_parents = get_merge_parents(by_id) if merge_choices else {}
+    chain_metas: List[Dict[str, Any]] = []
+    seen = set()
+    cursor: Optional[str] = end_clip_id
+    while cursor and cursor not in seen and len(chain_metas) < max_depth:
+        seen.add(cursor)
+        meta = by_id.get(cursor)
+        if meta is None:
+            break
+        chain_metas.append(meta)
+        if cursor in merge_choices and merge_choices[cursor] in valid_parents.get(cursor, ()):
+            parent = merge_choices[cursor]
+        else:
+            parent = meta.get("parent_clip_id")
+        cursor = parent if parent and parent in by_id else None
+
+    chain_metas.reverse()
+    if start_clip_id:
+        for i, m in enumerate(chain_metas):
+            if m.get("clip_id") == start_clip_id:
+                chain_metas = chain_metas[i:]
+                break
+    return resolved_project, end_clip_id, by_id, chain_metas, normalized_json
+
+
+class MiniMaxClipContextUnpackNode:
+    """Unpacks MINIMAX_CLIP_CONTEXT and/or lineage JSON into native ComfyUI types for third-party nodes."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {},
+            "optional": {
+                "clip_context": ("MINIMAX_CLIP_CONTEXT", {"tooltip": "Optional Clip Bin context bus from Tree Picker or Second Pass Prepare."}),
+                "lineage": ("STRING", {"default": "", "forceInput": True, "tooltip": "Optional lineage JSON string (overrides clip_context lineage when connected)."}),
+            },
+        }
+
+    RETURN_TYPES = ("LATENT", "STRING", "STRING", "STRING", "BOOLEAN", "BOOLEAN", "INT", "STRING", "STRING", "STRING", "STRING")
+    RETURN_NAMES = (
+        "prev_latent",
+        "project_name",
+        "clip_id",
+        "two_pass_mode",
+        "is_initial",
+        "is_pass2_upgrade",
+        "chain_count",
+        "chain_clip_ids",
+        "chain_video_paths",
+        "chain_prompts",
+        "lineage_json",
+    )
+    FUNCTION = "unpack"
+    CATEGORY = "MiniMaxH3/ClipBin"
+
+    @classmethod
+    def IS_CHANGED(cls, clip_context=None, lineage=""):
+        ctx = clip_context if isinstance(clip_context, dict) else {}
+        ctx_proj = str(ctx.get("project_name") or "").strip()
+        ctx_cid = str(ctx.get("clip_id") or "").strip()
+        ctx_upg = str(ctx.get("pass2_upgrade_clip_id") or "").strip()
+        ctx_tp = str(ctx.get("two_pass_mode") or "").strip()
+        ctx_link = str(ctx.get("link_type") or "").strip()
+        eff_lineage = str(lineage or "").strip() or str(ctx.get("lineage") or "").strip()
+        proj, end_cid, _, _, norm_json = _resolve_lineage_metadata_chain(ctx_proj, eff_lineage)
+        idx_sig = ""
+        if proj:
+            try:
+                idx_sig = _stat_path_sig(os.path.join(get_project_dir(proj, ensure=False), ".bin_index.json"))
+            except Exception:
+                idx_sig = "err"
+        return f"{ctx_proj}|{ctx_cid}|{ctx_upg}|{ctx_tp}|{ctx_link}|{end_cid}|{norm_json}|{idx_sig}"
+
+    def unpack(self, clip_context=None, lineage=""):
+        ctx = clip_context if isinstance(clip_context, dict) else {}
+        has_ctx = isinstance(clip_context, dict) and bool(clip_context)
+        prev_latent = ctx.get("prev_latent") if has_ctx else None
+        ctx_proj = str(ctx.get("project_name") or "").strip()
+        raw_ctx_cid = str(ctx.get("clip_id") or "").strip()
+        upg_cid = str(ctx.get("pass2_upgrade_clip_id") or "").strip()
+        upg_proj = str(ctx.get("pass2_upgrade_project") or "").strip()
+        eff_lineage = str(lineage or "").strip() or str(ctx.get("lineage") or "").strip()
+
+        resolved_proj, end_cid, by_id, chain_metas, lineage_json = _resolve_lineage_metadata_chain(
+            upg_proj or ctx_proj,
+            eff_lineage,
+        )
+        final_proj = resolved_proj or upg_proj or ctx_proj
+        is_pass2_upgrade = bool(upg_cid)
+        clip_id = upg_cid or (raw_ctx_cid if raw_ctx_cid and raw_ctx_cid != "[INITIAL_GENERATION]" else "") or end_cid or raw_ctx_cid
+        if not has_ctx and end_cid:
+            is_initial = False
+        else:
+            is_initial = (not is_pass2_upgrade) and (
+                raw_ctx_cid in ("", "[INITIAL_GENERATION]")
+                or ctx.get("link_type") == "scene_cut"
+            )
+
+        target_meta = by_id.get(clip_id) or by_id.get(end_cid) or (chain_metas[-1] if chain_metas else {})
+        explicit_tp = str(ctx.get("two_pass_mode") or "").strip()
+        if explicit_tp in ("full_refine", "truncated_x0", "split_warmup"):
+            two_pass_mode = explicit_tp
+        elif isinstance(target_meta, dict) and target_meta.get("two_pass_mode") in ("full_refine", "truncated_x0", "split_warmup"):
+            two_pass_mode = str(target_meta["two_pass_mode"])
+        elif isinstance(target_meta, dict) and target_meta.get("has_pass2"):
+            two_pass_mode = "full_refine"
+        else:
+            two_pass_mode = "single_pass"
+
+        chain_clip_ids = "\n".join(str(m.get("clip_id") or "") for m in chain_metas if m.get("clip_id"))
+        video_paths: List[str] = []
+        if final_proj:
+            for m in chain_metas:
+                mcid = str(m.get("clip_id") or "").strip()
+                if not mcid:
+                    continue
+                try:
+                    cdir = get_clip_dir(final_proj, mcid, ensure=False)
+                    vpath = clip_video_path(cdir, m.get("video_file"))
+                    if vpath and os.path.isfile(vpath):
+                        video_paths.append(os.path.abspath(str(vpath)))
+                except Exception:
+                    continue
+        chain_video_paths = "\n".join(video_paths)
+        chain_prompts = "\n\n".join(p for p in (str(m.get("prompt") or "").strip() for m in chain_metas) if p)
+
+        return (
+            prev_latent,
+            final_proj,
+            clip_id,
+            two_pass_mode,
+            bool(is_initial),
+            bool(is_pass2_upgrade),
+            int(len(chain_metas)),
+            chain_clip_ids,
+            chain_video_paths,
+            chain_prompts,
+            lineage_json,
+        )
+
+
 NODE_CLASS_MAPPINGS = {
     "MiniMaxRefreshV2": RefreshV2,
     "MiniMaxClipBinImportVideo": ImportVideo,
@@ -4422,6 +4651,7 @@ NODE_CLASS_MAPPINGS = {
     "MiniMaxClipBinPicker": MiniMaxClipBinPickerNode,
     "PrefixStreamClipBinPicker": MiniMaxClipBinPickerNode,
     "MiniMaxClipBinTreePicker": MiniMaxClipBinTreePickerNode,
+    "MiniMaxClipContextUnpack": MiniMaxClipContextUnpackNode,
     "MiniMaxSafeVAEDecode": MiniMaxSafeVAEDecodeNode,
     "MiniMaxSafeVAEDecodeAudio": MiniMaxSafeVAEDecodeAudioNode,
     "MiniMaxVideoChunkSlicer": MiniMaxVideoChunkSlicerNode,
@@ -4447,6 +4677,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "MiniMaxClipBinPicker": "MiniMax H3 Clip Bin Picker (Gallery Loader)",
     "PrefixStreamClipBinPicker": "MiniMax H3 Clip Bin Picker (PrefixStream)",
     "MiniMaxClipBinTreePicker": "MiniMax H3 Clip Bin Tree Picker (Lineage Graph)",
+    "MiniMaxClipContextUnpack": "MiniMax H3 Context & Lineage Unpack",
     "MiniMaxSafeVAEDecode": "MiniMax H3 Safe VAE Decode (Video)",
     "MiniMaxSafeVAEDecodeAudio": "MiniMax H3 Safe VAE Decode (Audio)",
     "MiniMaxVideoChunkSlicer": "🎬 MiniMax Video Chunk Slicer",
