@@ -1067,8 +1067,8 @@ dialog.minimax-import {
 .minimax-video-modal {
     position: relative;
     box-sizing: border-box;
-    width: min(820px, 92vw, 100%);
-    max-height: min(88vh, 100%);
+    width: min(1320px, 92vw, 100%);
+    max-height: min(92vh, 100%);
     background: #121720;
     border: 1px solid rgba(255, 255, 255, 0.12);
     border-radius: 13px;
@@ -1145,10 +1145,10 @@ dialog.minimax-import {
 
 .minimax-modal-body {
     display: grid;
-    grid-template-columns: minmax(0, 1.6fr) minmax(230px, 1fr);
+    grid-template-columns: minmax(0, 1.9fr) minmax(320px, 420px);
     grid-template-rows: minmax(0, 1fr);
     flex: 0 1 auto;
-    height: min(420px, 64vh, 64vw);
+    height: min(760px, 78vh);
     min-height: 0;
     overflow: hidden;
 }
@@ -2132,7 +2132,7 @@ dialog.minimax-import {
 }
 
 .minimax-video-modal.is-compare-side {
-    width: min(1320px, 96vw);
+    width: min(1600px, 95vw, 100%);
 }
 
 .minimax-modal-stage {
@@ -2201,7 +2201,7 @@ dialog.minimax-import {
 .minimax-modal-compare-stage {
     position: relative;
     flex: 1 1 auto;
-    min-height: 260px;
+    min-height: 360px;
     display: flex;
     align-items: center;
     justify-content: center;

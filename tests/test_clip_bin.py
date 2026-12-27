@@ -739,6 +739,46 @@ class TestClipBin(unittest.TestCase):
         finally:
             shutil.rmtree(temp_dir, ignore_errors=True)
 
+    def test_stale_clip_selection_auto_fallback_and_strict_error(self):
+        temp_dir = setup_temp_folder_paths()
+        try:
+            v1 = torch.randn(1, 24, 15, 8, 8)
+            a1 = torch.randn(1, 32, 2, 70)
+            lat1 = nodes.pack_av_latent(v1, a1)
+            saver = nodes.MiniMaxClipBinSaverNode()
+            c1_id, _, _ = saver.save_clip(
+                latent=lat1,
+                project_name="StaleSelProj",
+                shot_tag="Shot1",
+                save_video=False,
+            )["result"]
+
+            picker = nodes.MiniMaxClipBinPickerNode()
+            # Auto mode falls back to latest clip and ignores stale branch_cut_frames
+            picked_auto = picker.pick_clip(
+                project_name="StaleSelProj",
+                mode="Auto (首段全新 / 后续自动接力)",
+                clip_selection="clip_20260908_132221_438434_Shot1",
+                branch_cut_frames=30,
+            )["result"]
+            lat_out, _, _, _, picked_id, _, ctx_out, _ = picked_auto
+            self.assertEqual(picked_id, c1_id)
+            self.assertEqual(ctx_out["clip_id"], c1_id)
+            v_out, _ = nodes._unpack_latent(lat_out)
+            self.assertEqual(int(v_out.shape[2]), 15)
+            self.assertIsNone(ctx_out.get("parent_end_steps"))
+
+            # Strict Chaining fails loudly with ValueError instead of FileNotFoundError
+            with self.assertRaises(ValueError) as cm:
+                picker.pick_clip(
+                    project_name="StaleSelProj",
+                    mode="Strict Chaining",
+                    clip_selection="clip_20260908_132221_438434_Shot1",
+                )
+            self.assertIn("not found", str(cm.exception))
+        finally:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+
 if __name__ == "__main__":
     unittest.main()
 

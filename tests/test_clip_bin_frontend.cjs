@@ -1514,5 +1514,45 @@ class Element {
     context.api.fetchApi = origFetchTp;
     context.confirm = origConfirmTp;
 
+    // Test 16: Stale missing clip_selection resets to latest and clears branch_cut_frames
+    const origFetchStale = context.api.fetchApi;
+    context.api.fetchApi = async (url) => {
+        if (url.startsWith('/minimax/clip_bin/list')) {
+            return {
+                ok: true,
+                json: async () => ({
+                    project: 'StaleProj',
+                    clips: [{ clip_id: 'clip_live_1', shot_tag: 'Shot 1', prompt: 'ok', parent_clip_id: '', created_at: '2026-12-27 11:00:00', frames: 73, duration_seconds: 3.04, fps: 24, rating: 4, has_video: false }],
+                }),
+            };
+        }
+        return origFetchStale(url);
+    };
+    const staleWidgets = [
+        { name: 'project_name', value: 'StaleProj' },
+        { name: 'mode', value: 'Auto (首段全新 / 后续自动接力)' },
+        { name: 'filter_rating', value: 'All (1-5 ⭐)' },
+        { name: 'clip_selection', value: 'clip_20260908_132221_438434_Shot1' },
+        { name: 'branch_cut_frames', value: 39 },
+        { name: 'view_mode', value: 'Tree (关系树)' },
+    ];
+    const staleNode = {
+        type: 'MiniMaxClipBinTreePicker',
+        comfyClass: 'MiniMaxClipBinTreePicker',
+        widgets: staleWidgets,
+        size: [980, 560],
+        properties: {},
+        addDOMWidget() {},
+        setSize() {},
+        setDirtyCanvas() {},
+    };
+    context.setupClipBinPickerWidget(staleNode);
+    await drainTimers();
+    assert.equal(staleWidgets.find(w => w.name === 'clip_selection').value, 'latest', 'stale missing clip_selection resets to latest');
+    assert.equal(staleWidgets.find(w => w.name === 'branch_cut_frames').value, 0, 'stale branch_cut_frames resets to 0');
+    staleNode.onRemoved();
+    await drainTimers();
+    context.api.fetchApi = origFetchStale;
+
     console.log('PASS: inline rename, metadata escaping, node subscription cleanup, export-only isolation, saver context sync, and zh/en locale switching');
 })().catch(error => { console.error(error); process.exitCode = 1; });

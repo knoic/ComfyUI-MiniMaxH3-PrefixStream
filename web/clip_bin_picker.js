@@ -7676,6 +7676,17 @@ function setupClipBinPickerWidget(node) {
             const previousSource = maskRoute && maskSourceClip(currentSelection)?.clip_id;
             lastLoadedClips = clips;
             const byId = new Map(clips.map(c => [c.clip_id, c]));
+            const selNorm = currentSelection.toLowerCase();
+            if (!["latest", "auto", "", "0", "default", "initial"].includes(selNorm) && !byId.has(currentSelection)) {
+                currentSelection = "latest";
+                if (selectionWidget) {
+                    selectionWidget.value = currentSelection;
+                    updateSelectionDisplay(currentSelection);
+                }
+                if (branchCutWidget && Number(branchCutWidget.value || 0) > 0) {
+                    branchCutWidget.value = 0;
+                }
+            }
             versionRejoins.clear();
             maskOriginals.clear();
             repaintLabels.clear();

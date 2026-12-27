@@ -3289,6 +3289,7 @@ class MiniMaxClipBinPickerNode:
                                min_stars, p_name)
                 filtered = clips
 
+            stale_fallback = False
             sel = (clip_selection or "latest").strip()
             if sel.lower() in ("latest", "", "0", "auto", "default"):
                 target_clip = filtered[0]
@@ -3300,8 +3301,20 @@ class MiniMaxClipBinPickerNode:
                     matched = [c for c in clips if sel in c.get("clip_id", "") or sel in c.get("shot_tag", "")]
                 if matched:
                     target_clip_id = matched[0]["clip_id"]
-                else:
+                elif os.path.isdir(get_clip_dir(p_name, sel, ensure=False)):
                     target_clip_id = sel
+                elif mode.startswith("Auto"):
+                    target_clip_id = filtered[0]["clip_id"]
+                    stale_fallback = True
+                    logger.warning(
+                        "[Clip Bin Picker] Selected clip '%s' was not found in project '%s'; falling back to latest clip '%s' (ignoring stale branch_cut_frames).",
+                        sel, p_name, target_clip_id,
+                    )
+                else:
+                    raise ValueError(
+                        f"[Clip Bin] Selected clip '{sel}' was not found in project '{p_name}'. "
+                        f"Please select an existing clip in the Clip Bin."
+                    )
 
         video, audio, tail_tensor, first_tensor, meta_dict = load_clip_asset(p_name, target_clip_id)
         delivered_video = video
@@ -3313,7 +3326,7 @@ class MiniMaxClipBinPickerNode:
 
         parent_end_steps: Optional[int] = None
         parent_end_frames: Optional[int] = None
-        req_cut = 0 if eff_stage == "pass2_only" else int(branch_cut_frames or 0)
+        req_cut = 0 if (eff_stage == "pass2_only" or stale_fallback) else int(branch_cut_frames or 0)
         if meta_dict.get("minimax_import_tail_frames") is not None and req_cut >= int(meta_dict["frames"]):
             req_cut = 0
         if req_cut > 0:

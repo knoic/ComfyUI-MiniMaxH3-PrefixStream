@@ -2253,7 +2253,7 @@
         "project_name": "Default_Project",
         "mode": "Auto (首段全新 / 后续自动接力)",
         "filter_rating": "All (1-5 ⭐)",
-        "clip_selection": "clip_20260908_132221_438434_Shot1",
+        "clip_selection": "latest",
         "custom_clip_path": "",
         "clip_bin_gallery": ""
       }
