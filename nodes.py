@@ -672,6 +672,53 @@ def _build_pass2_ctx_from_clip(
     upg_parent = str(meta_dict.get("parent_clip_id") or "").strip()
     upg_link = str(meta_dict.get("link_type") or "continue").strip()
     upg_pref_f = int(meta_dict.get("minimax_prefix_frames") or 0)
+    upg_rejoin = str(meta_dict.get("bridge_rejoin_clip_id") or "").strip()
+    if upg_rejoin:
+        try:
+            r_v_hi, _, _, _, r_meta = load_clip_asset(project_name, upg_rejoin, prefer_pass2=True)
+            r_skip = pixel_frames_to_latent_steps(int(meta_dict.get("bridge_rejoin_overlap_frames") or 0))
+            r_skip = max(0, min(r_skip, max(0, int(r_v_hi.shape[2]) - 1)))
+            r_len = min(11, int(r_v_hi.shape[2]) - r_skip)
+            rv_tail = r_v_hi[:, :, r_skip:r_skip + r_len].detach().cpu().contiguous().clone()
+            r_start_step = int(r_meta.get("minimax_video_start_step", 0))
+            tail_hi = None
+            left_hi_is_p2 = None
+            p_steps = 0
+            if upg_parent and upg_link != "scene_cut" and upg_pref_f > 0:
+                p_v_hi, _, _, _, p_meta = load_clip_asset(project_name, upg_parent, prefer_pass2=True)
+                p_end = meta_dict.get("parent_end_steps")
+                if p_end is not None and 0 < int(p_end) <= int(p_v_hi.shape[2]):
+                    p_v_hi = p_v_hi[:, :, :int(p_end)].contiguous()
+                p_steps = min(int(p1_video.shape[2]) - 1, int(p_v_hi.shape[2]), pixel_frames_to_latent_steps(upg_pref_f))
+                if p_steps > 0:
+                    tail_hi = p_v_hi[:, :, -p_steps:].detach().cpu().contiguous().clone()
+                    left_hi_is_p2 = bool(p_meta.get("has_pass2"))
+            spec_hi = extract_root_spectral_baseline(rv_tail, source_start_step=(r_start_step + r_skip) % 5) if int(rv_tail.shape[2]) >= 2 else None
+            two_pass_ctx = {
+                "is_initial": False,
+                "is_bridge": True,
+                "project_name": project_name,
+                "runtime": {"sigma_start": None, "sigma_end": None, "steps": 0, "ended_clean": True},
+                "parent_hw": (int(rv_tail.shape[3]), int(rv_tail.shape[4])),
+                "left_video_hi": tail_hi,
+                "right_video_hi": rv_tail,
+                "left_hi_is_p2": left_hi_is_p2,
+                "right_hi_is_p2": bool(r_meta.get("has_pass2")),
+                "right_ref_phase": int((r_start_step + r_skip) % 5),
+                "lead_steps": max(0, p_steps),
+                "keep_steps": int(p1_video.shape[2]),
+                "prefix_steps": max(0, p_steps),
+                "prefix_frames": upg_pref_f,
+                "audio_steps": int(meta_dict.get("minimax_prefix_audio_ticks") or 0),
+                "audio_feather_ticks": 0,
+                "audio_rope_shift": 0.0,
+                "root_spectral_hi": spec_hi,
+                "scene_root_hi": None,
+                "cfg": eff_cfg,
+            }
+            return two_pass_ctx
+        except Exception as exc:
+            logger.warning("[Pass2 Upgrade] Bridge rejoin context unavailable for '%s' (clip='%s'): %s", upg_rejoin, clip_id, exc)
     if upg_parent and upg_link != "scene_cut" and upg_pref_f > 0:
         try:
             p_v_hi, _, _, _, p_meta = load_clip_asset(project_name, upg_parent, prefer_pass2=True)
@@ -1065,6 +1112,8 @@ class MiniMaxPrefixCacheApplierNode:
             upg_meta["minimax_prefix_audio_ticks"] = int(upg.get("prefix_audio_ticks") or 0)
             upg_meta["minimax_global_origin_frame"] = int(upg.get("global_origin_frame") or 0)
             upg_meta["minimax_global_audio_start_tick"] = upg.get("global_audio_start_tick")
+            upg_meta["bridge_rejoin_clip_id"] = str(upg.get("bridge_rejoin_clip_id") or "").strip()
+            upg_meta["bridge_rejoin_overlap_frames"] = int(upg.get("bridge_rejoin_overlap_frames") or 0)
             two_pass_ctx = _build_pass2_ctx_from_clip(
                 str(upg.get("project") or ""),
                 str(upg["clip_id"]),
@@ -1183,6 +1232,7 @@ class MiniMaxPrefixCacheApplierNode:
                 body_ticks = bridge["keep_ticks"] - lead_ticks
                 resolved_bridge = bridge
             target_hw = (int(target_v.shape[3]), int(target_v.shape[4]))
+            left_hi_is_p2 = bool(resolved_bridge.get("left_has_pass2", False)) if bridge.get("mode") != "tail_connect" else False
             left_v_hi = left_v.detach().cpu().contiguous().clone() if (left_v is not None and torch.is_tensor(left_v)) else None
             if left_v_hi is not None and bridge.get("mode") == "tail_connect" and resolved_bridge.get("left_clip_id"):
                 _b_src = (ctx_target or {}).get("minimax_clip_source") or {}
@@ -1190,9 +1240,12 @@ class MiniMaxPrefixCacheApplierNode:
                 if _b_p2 is not None and int(_b_p2.shape[2]) >= int(resolved_bridge.get("left_end_steps", 0)) >= lead_steps > 0:
                     _le = int(resolved_bridge.get("left_end_steps"))
                     left_v_hi = _b_p2[:, :, _le - lead_steps:_le].detach().cpu().contiguous().clone()
+                    left_hi_is_p2 = True
             right_v_raw = resolved_bridge["right_video"]
+            right_hi_is_p2 = bool(resolved_bridge.get("right_has_pass2", False))
             right_v_hi = right_v_raw.detach().cpu().contiguous().clone() if (right_v_raw is not None and torch.is_tensor(right_v_raw)) else None
             left_v_p1 = left_v
+            left_p1_is_native = bool(left_v is not None and (bridge.get("mode") == "tail_connect" or not left_hi_is_p2))
             if left_v is not None and tuple(left_v.shape[3:]) != target_hw:
                 cached_left_p1 = None
                 if bridge.get("mode") == "tail_connect" and v_ctx is not None:
@@ -1200,14 +1253,20 @@ class MiniMaxPrefixCacheApplierNode:
                     if torch.is_tensor(p1_ctx) and p1_ctx.ndim == 5 and int(p1_ctx.shape[2]) == int(v_ctx.shape[2]) and tuple(p1_ctx.shape[3:]) == target_hw:
                         l_end_s = int(resolved_bridge.get("left_end_steps", 0))
                         cached_left_p1 = p1_ctx[:, :, max(0, l_end_s - lead_steps):l_end_s].clone()
-                elif resolved_bridge.get("left_clip_id"):
+                if cached_left_p1 is None and resolved_bridge.get("left_clip_id"):
                     l_full_p1 = _load_clip_pass1_video(resolved_bridge.get("project"), resolved_bridge.get("left_clip_id"), target_hw=target_hw)
                     if l_full_p1 is not None:
                         l_end_s = int(resolved_bridge.get("left_end_steps") or l_full_p1.shape[2])
                         if l_end_s >= lead_steps and l_end_s <= int(l_full_p1.shape[2]):
                             cached_left_p1 = l_full_p1[:, :, l_end_s - lead_steps:l_end_s].clone()
-                left_v_p1 = cached_left_p1 if cached_left_p1 is not None else resize_video_latent(left_v, target_hw[0], target_hw[1])
+                if cached_left_p1 is not None:
+                    left_v_p1 = cached_left_p1
+                    left_p1_is_native = True
+                else:
+                    left_v_p1 = resize_video_latent(left_v, target_hw[0], target_hw[1])
+                    left_p1_is_native = not left_hi_is_p2
             right_v_p1 = right_v_raw
+            right_p1_is_native = bool(right_v_raw is not None and not right_hi_is_p2)
             if right_v_raw is not None and tuple(right_v_raw.shape[3:]) != target_hw:
                 cached_right_p1 = None
                 rejoin_cid = resolved_bridge.get("rejoin_clip_id")
@@ -1218,7 +1277,12 @@ class MiniMaxPrefixCacheApplierNode:
                         r_len = int(right_v_raw.shape[2])
                         if r_skip + r_len <= int(r_full_p1.shape[2]):
                             cached_right_p1 = r_full_p1[:, :, r_skip:r_skip + r_len].clone()
-                right_v_p1 = cached_right_p1 if cached_right_p1 is not None else resize_video_latent(right_v_raw, target_hw[0], target_hw[1])
+                if cached_right_p1 is not None:
+                    right_v_p1 = cached_right_p1
+                    right_p1_is_native = True
+                else:
+                    right_v_p1 = resize_video_latent(right_v_raw, target_hw[0], target_hw[1])
+                    right_p1_is_native = not right_hi_is_p2
             out_v, out_a, vm, am = apply_native_masked_bridge(
                 target_v, target_a, left_v_p1, left_a, right_v_p1, resolved_bridge["right_audio"],
                 body_steps, body_ticks,
@@ -1307,7 +1371,14 @@ class MiniMaxPrefixCacheApplierNode:
                     ref_balance,
                 )
             if spectral_clamp <= 0.0 and lead_steps < keep_steps_val:
-                b_ref, b_phases = build_bridge_exposure_ref(out_v, lead_steps, keep_steps_val)
+                p1_use_left = True
+                p1_use_right = True
+                if lead_steps > 0 and keep_steps_val < int(out_v.shape[2]) and left_p1_is_native != right_p1_is_native:
+                    p1_use_left = bool(left_p1_is_native)
+                    p1_use_right = bool(right_p1_is_native)
+                b_ref, b_phases = build_bridge_exposure_ref(
+                    out_v, lead_steps, keep_steps_val, use_left=p1_use_left, use_right=p1_use_right
+                )
                 model = attach_pass2_exposure_preserve_wrapper(
                     model,
                     b_ref,
@@ -1334,6 +1405,8 @@ class MiniMaxPrefixCacheApplierNode:
                 "parent_hw": parent_hw_bridge,
                 "left_video_hi": left_v_hi,
                 "right_video_hi": right_v_hi,
+                "left_hi_is_p2": (bool(left_hi_is_p2) if left_v_hi is not None else None),
+                "right_hi_is_p2": (bool(right_hi_is_p2) if right_v_hi is not None else None),
                 "lead_steps": lead_steps,
                 "keep_steps": keep_steps_val,
                 "lead_ticks": lead_ticks,
@@ -3621,6 +3694,8 @@ class MiniMaxClipBinPickerNode:
                 "prefix_audio_ticks": int(meta_dict.get("minimax_prefix_audio_ticks") or 0),
                 "global_origin_frame": int(meta_dict.get("minimax_global_origin_frame") or 0),
                 "global_audio_start_tick": meta_dict.get("minimax_global_audio_start_tick"),
+                "bridge_rejoin_clip_id": str(meta_dict.get("bridge_rejoin_clip_id") or "").strip(),
+                "bridge_rejoin_overlap_frames": int(meta_dict.get("bridge_rejoin_overlap_frames") or 0),
             }
             ctx_prev_latent = None
             if upg_parent_id and upg_link_type != "scene_cut":

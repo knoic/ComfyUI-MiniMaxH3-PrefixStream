@@ -254,6 +254,10 @@ def build_bridge_exposure_ref(
     lead_steps: int,
     keep_steps: int,
     fallback_video: Optional[torch.Tensor] = None,
+    use_left: bool = True,
+    use_right: bool = True,
+    extra_right_video: Optional[torch.Tensor] = None,
+    extra_right_phase: Optional[int] = None,
 ) -> Tuple[Optional[torch.Tensor], Optional[Tuple[int, ...]]]:
     """Collect clean bridge anchor slices with their true H3 5-step phases."""
     parts: List[torch.Tensor] = []
@@ -261,12 +265,23 @@ def build_bridge_exposure_ref(
     lead_n = max(0, int(lead_steps or 0))
     total_t = int(video_5d.shape[2]) if (video_5d is not None and torch.is_tensor(video_5d) and video_5d.ndim == 5) else 0
     keep_n = min(total_t, max(lead_n, int(keep_steps or 0)))
-    if lead_n > 0 and lead_n <= total_t:
+    if use_left and lead_n > 0 and lead_n <= total_t:
         parts.append(video_5d[:, :, :lead_n])
         phases.extend(t % 5 for t in range(lead_n))
-    if keep_n < total_t:
+    if use_right and keep_n < total_t:
         parts.append(video_5d[:, :, keep_n:])
         phases.extend((keep_n + t) % 5 for t in range(total_t - keep_n))
+    elif (
+        use_right
+        and extra_right_video is not None
+        and torch.is_tensor(extra_right_video)
+        and extra_right_video.ndim == 5
+        and int(extra_right_video.shape[2]) > 0
+        and (not parts or tuple(extra_right_video.shape[3:]) == tuple(parts[0].shape[3:]))
+    ):
+        r_ph = int(keep_n if extra_right_phase is None else extra_right_phase) % 5
+        parts.append(extra_right_video.to(device=video_5d.device, dtype=video_5d.dtype))
+        phases.extend((r_ph + t) % 5 for t in range(int(extra_right_video.shape[2])))
     if parts:
         return torch.cat(parts, dim=2), tuple(phases)
     if (
@@ -876,8 +891,33 @@ def prepare_second_pass_from_ctx(
                 include_ref_img=False,
             )
         if pass1_ended_clean and spectral_clamp <= 0.0 and lead_steps < keep_steps:
+            left_is_p2 = ctx.get("left_hi_is_p2")
+            right_is_p2 = ctx.get("right_hi_is_p2")
+            has_left_ref = lead_steps > 0
+            has_right_ref = keep_steps < int(v2.shape[2]) or (ctx.get("right_video_hi") is not None)
+            use_left_ref = True
+            use_right_ref = True
+            if (
+                has_left_ref
+                and has_right_ref
+                and isinstance(left_is_p2, bool)
+                and isinstance(right_is_p2, bool)
+                and left_is_p2 != right_is_p2
+            ):
+                use_left_ref = left_is_p2
+                use_right_ref = right_is_p2
+            extra_rv = None
+            if use_right_ref and keep_steps >= int(v2.shape[2]) and ctx.get("right_video_hi") is not None:
+                extra_rv = resize_video_latent(ctx["right_video_hi"], target_h, target_w)
             bridge_photo_ref, bridge_photo_phases = build_bridge_exposure_ref(
-                v2, lead_steps, keep_steps, fallback_video=v1
+                v2,
+                lead_steps,
+                keep_steps,
+                fallback_video=v1,
+                use_left=use_left_ref,
+                use_right=use_right_ref,
+                extra_right_video=extra_rv,
+                extra_right_phase=ctx.get("right_ref_phase"),
             )
             if bridge_photo_ref is not None:
                 out_model = attach_pass2_exposure_preserve_wrapper(

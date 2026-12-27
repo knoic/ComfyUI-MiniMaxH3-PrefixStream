@@ -1804,6 +1804,116 @@ class TestTwoPass(unittest.TestCase):
             )
         self.assertFalse(any(ROOT_PHOTO_ANCHOR_WRAPPER_KEY in w for w in out_p1_br.wrappers.values()))
 
+    def test_bridge_mixed_pass_tail_connect_p1_and_pass2_only_rejoin(self):
+        from engine.h3_grid import KVCacheConfig
+        from pipeline.continuation_orchestrator import build_bridge_exposure_ref
+        from pipeline.root_photo_anchor import PASS2_PHOTO_ANCHOR_WRAPPER_KEY
+        from pipeline.two_pass import get_model_two_pass_ctx, set_model_two_pass_ctx
+
+        # 1. tail_connect Pass 1 recovers left native P1 via _load_clip_pass1_video even without PASS1_VIDEO_KEY.
+        left_p2 = torch.full((1, 24, 22, 16, 24), -0.44)
+        left_p1 = torch.full((1, 24, 22, 8, 12), -0.34)
+        left_a = torch.zeros(1, 32, 2, 122)
+        right_p2 = torch.full((1, 24, 11, 16, 24), -0.44)
+        right_p1 = torch.full((1, 24, 22, 8, 12), -0.34)
+        right_a = torch.zeros(1, 32, 2, 65)
+        ctx_tc = nodes.pack_av_latent(left_p2, left_a)
+        ctx_tc["minimax_clip_source"] = {"project": "P", "clip_id": "left", "has_pass2": True}
+        ctx_tc["minimax_bridge_context"] = {
+            "mode": "tail_connect",
+            "left_clip_id": "left",
+            "rejoin_clip_id": "rejoin",
+            "project": "P",
+            "right_video": right_p2,
+            "right_audio": right_a,
+            "right_frames": 36,
+            "right_phase": 0,
+            "right_skip_steps": 0,
+            "left_has_pass2": True,
+            "right_has_pass2": True,
+        }
+        tgt_tc = nodes.pack_av_latent(torch.zeros(1, 24, 22, 8, 12), torch.zeros(1, 32, 2, 122))
+        applier = nodes.MiniMaxPrefixCacheApplierNode()
+        def _fake_load_p1(proj, cid, expected_t=None, target_hw=None):
+            return left_p1 if cid == "left" else right_p1
+        with mock.patch.object(nodes, "_require_native_masked_av_support"), \
+             mock.patch.object(nodes, "_load_clip_pass1_video", side_effect=_fake_load_p1), \
+             mock.patch.object(nodes, "_load_clip_pass2_video", return_value=left_p2):
+            m_tc, _, _, masked_tc = applier.apply_cache(
+                _FakeModelPatcher("tc"), [[torch.zeros(1, 2, 4), {}]], KVCacheConfig(rolling_frames=5), ctx_tc, tgt_tc
+            )
+        out_v_tc, _ = nodes._unpack_latent(masked_tc)
+        self.assertTrue(torch.equal(out_v_tc[:, :, :2], left_p1[:, :, -2:]))
+        tc_ctx = get_model_two_pass_ctx(m_tc)
+        self.assertTrue(tc_ctx["left_hi_is_p2"])
+        self.assertTrue(tc_ctx["right_hi_is_p2"])
+
+        # 2. Mixed-pass build_bridge_exposure_ref isolates the P2 side only.
+        v_mix = torch.zeros(1, 24, 22, 16, 24)
+        v_mix[:, :, :2] = -0.44
+        v_mix[:, :, 15:] = -0.34
+        b_left_only, ph_left_only = build_bridge_exposure_ref(
+            v_mix, lead_steps=2, keep_steps=15, use_left=True, use_right=False
+        )
+        self.assertEqual(tuple(b_left_only.shape[2:]), (2, 16, 24))
+        self.assertEqual(ph_left_only, (0, 1))
+
+        prep = nodes.MiniMaxSecondPassPrepareNode()
+        v1_mix, a1_mix = _make_av_video_audio(t=22, h=8, w=12, audio_t=122, seed=301)
+        m_mix = set_model_two_pass_ctx(_FakeModelPatcher("mix"), {
+            "is_initial": False,
+            "is_bridge": True,
+            "lead_steps": 2,
+            "keep_steps": 15,
+            "parent_hw": (16, 24),
+            "left_video_hi": v_mix[:, :, :2],
+            "right_video_hi": v_mix[:, :, 15:],
+            "left_hi_is_p2": True,
+            "right_hi_is_p2": False,
+            "runtime": {"ended_clean": True},
+            "cfg": KVCacheConfig(),
+        })
+        out_m_mix, _, _, _ = prep.prepare(
+            m_mix, [[torch.zeros(1, 2, 4), {}]], nodes.pack_av_latent(v1_mix, a1_mix), upscale_factor=2.0
+        )
+        self.assertTrue(any(PASS2_PHOTO_ANCHOR_WRAPPER_KEY in w for w in out_m_mix.wrappers.values()))
+
+        # 3. _build_pass2_ctx_from_clip preserves bridge_rejoin_clip_id and keeps trimmed T unchanged in Pass 2.
+        p1_br = torch.randn(1, 24, 35, 8, 12)
+        p_parent = torch.randn(1, 24, 37, 16, 24)
+        p_rejoin = torch.randn(1, 24, 22, 16, 24)
+        def _fake_load_asset(proj, cid, prefer_pass2=True):
+            if cid == "parent_clip":
+                return p_parent, None, None, None, {"has_pass2": True, "minimax_video_start_step": 0}
+            return p_rejoin, None, None, None, {"has_pass2": True, "minimax_video_start_step": 0}
+        with mock.patch.object(nodes, "load_clip_asset", side_effect=_fake_load_asset):
+            br_upg_ctx = nodes._build_pass2_ctx_from_clip(
+                "P",
+                "bridge_clip",
+                p1_br,
+                {
+                    "parent_clip_id": "parent_clip",
+                    "link_type": "continue",
+                    "parent_end_steps": 37,
+                    "minimax_prefix_frames": 5,
+                    "bridge_rejoin_clip_id": "rejoin_clip",
+                    "bridge_rejoin_overlap_frames": 0,
+                },
+            )
+        self.assertTrue(br_upg_ctx["is_bridge"])
+        self.assertEqual(br_upg_ctx["lead_steps"], 2)
+        self.assertEqual(br_upg_ctx["keep_steps"], 35)
+        self.assertEqual(tuple(br_upg_ctx["right_video_hi"].shape), (1, 24, 11, 16, 24))
+        self.assertEqual(br_upg_ctx["right_ref_phase"], 0)
+        m_upg = set_model_two_pass_ctx(_FakeModelPatcher("upg"), br_upg_ctx)
+        out_m_upg, _, out_l_upg, _ = prep.prepare(
+            m_upg, [[torch.zeros(1, 2, 4), {}]], nodes.pack_av_latent(p1_br, torch.zeros(1, 32, 2, 198)), upscale_factor=2.0
+        )
+        out_v_upg, _ = nodes._unpack_latent(out_l_upg)
+        self.assertEqual(int(out_v_upg.shape[2]), 35)
+        self.assertTrue(torch.equal(out_v_upg[:, :, :2], p_parent[:, :, -2:]))
+        self.assertTrue(any(PASS2_PHOTO_ANCHOR_WRAPPER_KEY in w for w in out_m_upg.wrappers.values()))
+
 
 if __name__ == "__main__":
     unittest.main()

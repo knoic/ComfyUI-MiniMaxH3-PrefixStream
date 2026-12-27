@@ -399,6 +399,7 @@ def _load_lineage_entry(project_name: str, clip_id: str, index_meta: Dict[str, A
         "link_type": str(meta.get("link_type") or index_meta.get("link_type") or "continue").strip() or "continue",
         "minimax_video_start_step": int(meta.get("minimax_video_start_step", 0)),
         "minimax_audio_start_tick": int(meta.get("minimax_audio_start_tick", 0)),
+        "has_pass2": bool(meta.get("has_pass2")),
     }
     for key in (
         "minimax_prefix_frames",
@@ -489,6 +490,8 @@ def load_bridge_context(
         "bridge_rejoin_overlap_frames": right_overlap_frames,
         "right_skip_steps": int(right_skip),
         "right_phase": int((rstart + right_skip) % 5),
+        "left_has_pass2": bool((left_latent.get("minimax_clip_source") or {}).get("has_pass2", False)),
+        "right_has_pass2": bool(right.get("has_pass2", False)),
         "left_end_steps": lend,
         "left_end_frames": left_end_frames,
         "original_clip_id": original_id,
@@ -574,6 +577,8 @@ def load_tail_connect_context(
         "right_phase": right_phase,
         "bridge_rejoin_overlap_frames": right_overlap_frames,
         "right_skip_steps": int(right_skip),
+        "left_has_pass2": bool((left_latent.get("minimax_clip_source") or {}).get("has_pass2", False)) if left_latent is not None else False,
+        "right_has_pass2": bool(right.get("has_pass2", False)),
         "left_end_steps": lend,
         "left_end_frames": resolved_left_end_frames,
         "original_clip_id": None,
