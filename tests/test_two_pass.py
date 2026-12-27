@@ -1020,7 +1020,8 @@ class TestTwoPass(unittest.TestCase):
             imgs_p2 = torch.full((4, 16, 16, 3), 0.75, dtype=torch.float32)
 
             meta1, cdir1, _ = save_clip_asset(
-                v1_lo, a1, images=imgs_p1, project_name=proj, shot_tag="P1Prev", save_video=False
+                v1_lo, a1, images=imgs_p1, project_name=proj, shot_tag="P1Prev", save_video=False,
+                continuation_state={"minimax_identity_anchor": v1_lo[:, :, :1].clone()},
             )
             # Simulate an existing Pass-1 draft video + frames on disk
             p1_vid_path = os.path.join(cdir1, "video.mp4")
@@ -1086,6 +1087,8 @@ class TestTwoPass(unittest.TestCase):
                  mock.patch("engine.clip_bin_manager.encode_images_to_mp4", side_effect=_fake_encode):
                 res1 = render_pass1_preview_for_clip(proj, meta1.clip_id, video_vae=object())
                 self.assertEqual(res1["pass1_video_file"], "video_pass1.mp4")
+                json.dumps(res1)  # Must remain strictly JSON-serializable (no decoded Tensor state leaked)
+                self.assertIn("minimax_identity_anchor", decode_calls[0])
                 self.assertEqual(len(decode_calls), 1)
                 # Second call is idempotent (reuses existing video_pass1.mp4 without re-decoding)
                 res2 = render_pass1_preview_for_clip(proj, meta1.clip_id, video_vae=object())

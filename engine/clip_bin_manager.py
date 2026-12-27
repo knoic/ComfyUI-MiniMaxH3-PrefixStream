@@ -1449,8 +1449,12 @@ def render_pass1_preview_for_clip(
         return meta_dict
 
     p1_video, _, audio, _, _, loaded_meta = load_clip_pass_pair(project_name, clip_id)
-    meta_dict = {**loaded_meta, **meta_dict}
-    meta_dict.pop(PASS1_VIDEO_KEY, None)
+    # Keep meta_dict strictly JSON-serializable; loaded_meta contains decoded Tensor state.
+    if not meta_dict:
+        meta_dict = {
+            k: v for k, v in loaded_meta.items()
+            if k != PASS1_VIDEO_KEY and isinstance(v, (str, int, float, bool, type(None)))
+        }
 
     src_vfile = str(meta_dict.get("video_file") or "").strip()
     src_vpath = os.path.join(clip_dir, src_vfile) if src_vfile else ""
@@ -1493,7 +1497,7 @@ def render_pass1_preview_for_clip(
     from .continuation_state import decode_state
 
     curr_p1_lat = pack_av_latent(p1_video, audio)
-    state_dict = decode_state(meta_dict, meta_dict)
+    state_dict = decode_state(loaded_meta, meta_dict)
     state_dict.pop(PASS1_VIDEO_KEY, None)
     curr_p1_lat.update(state_dict)
 
