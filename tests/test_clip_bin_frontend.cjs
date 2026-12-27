@@ -1847,7 +1847,7 @@ class Element {
     assert.ok(!layoutEls.some(e => e.className?.includes('is-pass2-stack') && e.children.some(c => c.className?.includes('minimax-pass-badge is-split'))), 'split_warmup card stays single-layer');
     const backCardEl = layoutEls.find(e => e.className?.includes('minimax-ios-back-card is-back-p1 is-derived'));
     const flipCornerBtn = layoutEls.find(e => e.className?.includes('minimax-ios-flip-btn'));
-    assert.ok(backCardEl && backCardEl.title.includes('1采'), 'Pass-2 deck card displays iOS peeking Pass-1 back card');
+    assert.ok(backCardEl && backCardEl.title.includes('切看 1采'), 'Pass-2 deck card back-card tooltip uses action-oriented switch label');
     assert.ok(flipCornerBtn && flipCornerBtn.innerText === '⇄', 'Pass-2 deck card displays bottom-right flip button');
     assert.ok(!layoutEls.some(e => e.className?.includes('minimax-stack-back-tab')), 'old top-protruding stack tab is removed');
 
@@ -1859,17 +1859,47 @@ class Element {
     assert.ok(flippedEls.some(e => e.className?.includes('is-flipped-p1')), 'clicking back card flips card to Pass-1 front');
     assert.ok(flippedEls.some(e => e.className?.includes('is-flip-animating')), 'clicking back card triggers iOS swap animation class');
     assert.ok(flippedEls.some(e => e.className?.includes('minimax-p1-card-overlay')), 'undecoded flipped Pass-1 card displays latent overlay');
+    assert.ok(flippedEls.some(e => e.className?.includes('minimax-pass-badge is-pass1 is-clickable') && e.innerText === '1采'), 'flipped card top-right badge truthfully shows 1采');
     const flipBackCard = flippedEls.find(e => e.className?.includes('minimax-ios-back-card is-back-p2'));
     const flipBackCornerBtn = flippedEls.find(e => e.className?.includes('minimax-ios-flip-btn is-flipped-p1'));
-    assert.ok(flipBackCard && flipBackCard.title.includes('2采 HD'), 'flipped Pass-1 card displays Pass-2 HD peeking back card');
+    assert.ok(flipBackCard && flipBackCard.title.includes('切看 2采 HD'), 'flipped Pass-1 card back-card tooltip uses action-oriented switch label');
     assert.ok(flipBackCornerBtn, 'flipped Pass-1 card highlights bottom-right flip button');
 
-    // Click bottom-right flip button -> flips back to Pass-2 HD, then click corner badge for Wipe Compare modal
+    // Click bottom-right flip button -> flips back to Pass-2 HD, then verify top-right badge stays truthful
     const beforeFlip2Els = elements.length;
     flipBackCornerBtn.onclick({ stopPropagation() {} });
     await drainTimers();
-    const clickableBadge = elements.slice(beforeFlip2Els).find(e => e.className?.includes('minimax-pass-badge is-pass2 is-clickable'));
-    assert.ok(clickableBadge, 'Pass-2 card renders clickable 2-pass HD compare badge');
+    const flip2Els = elements.slice(beforeFlip2Els);
+    const clickableBadge = flip2Els.find(e => e.className?.includes('minimax-pass-badge is-pass2 is-clickable'));
+    assert.ok(clickableBadge && clickableBadge.innerText === '2采 HD', 'Pass-2 card renders clickable 2采 HD compare badge');
+
+    // Even when queued in pass2_only (re-run) mode, an existing Pass-2 clip keeps its truthful 2采 HD top-right badge
+    const beforeRerunEls = elements.length;
+    const rerunNode = {
+        type: 'MiniMaxClipBinTreePicker',
+        comfyClass: 'MiniMaxClipBinTreePicker',
+        graph: { _nodes: [{ id: 381, type: 'MiniMaxSecondPassPrepare', mode: 0, inputs: [], outputs: [] }], links: {} },
+        widgets: [
+            { name: 'project_name', value: 'LayoutProj' },
+            { name: 'mode', value: 'Auto (首段全新 / 后续自动接力)' },
+            { name: 'sampling_stage', value: 'pass2_only' },
+            { name: 'filter_rating', value: 'All (1-5 ⭐)' },
+            { name: 'clip_selection', value: 'clip_m2_trunc' },
+            { name: 'view_mode', value: 'Deck (卡片流)' },
+        ],
+        size: [1120, 860],
+        properties: { clip_bin_view: 'deck' },
+        addDOMWidget() {},
+        setSize() {},
+        setDirtyCanvas() {},
+    };
+    context.setupClipBinPickerWidget(rerunNode);
+    await drainTimers();
+    const rerunEls = elements.slice(beforeRerunEls);
+    assert.ok(rerunEls.some(e => e.className?.includes('minimax-pass-badge is-pass2 is-clickable') && e.innerText === '2采 HD'), 're-run Pass-2 target still shows truthful 2采 HD badge');
+    assert.ok(rerunEls.some(e => e.className === 'minimax-pass-upgrade-ribbon' && e.innerText.includes('重跑二采')), 're-run Pass-2 target shows rerun ribbon instead of misleading upgrade badge');
+    rerunNode.onRemoved();
+    await drainTimers();
     const beforeWipeEls = elements.length;
     clickableBadge.onclick({ stopPropagation() {} });
     await drainTimers();

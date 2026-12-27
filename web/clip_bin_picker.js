@@ -377,9 +377,9 @@ const I18N = {
         passBadge1Title: "仅一采草稿：{p1}",
         passBadgeSplitTitle: "连续分段 1.0× (SplitWarmup)：{p1}",
         passStackCompareHint: "点击直接对比一采与二采高清（{p1} → {p2}）",
-        passStackBackP1: "⇄ 1采 · {res}",
-        passStackBackP1Derived: "⇄ 1采(派生) · {res}",
-        passStackBackP2: "⇄ 2采 HD · {res}",
+        passStackBackP1: "切看 1采 · {res}",
+        passStackBackP1Derived: "切看 1采(派生) · {res}",
+        passStackBackP2: "切看 2采 HD · {res}",
         passStackFlipToP1Hint: "点击翻出一采卡片（{res}）",
         passStackFlipToP2Hint: "点击切回二采高清卡片（{res}）",
         passCardP1LatentOverlay: "一采 Latent 已存档",
@@ -398,6 +398,7 @@ const I18N = {
         pass2NoClipToast: "当前库为空，请先生成一采镜头",
         passBadgeUpgrading: "1采 ➔ 2采",
         passUpgradeRibbon: "⬆ 排队原地补跑二采",
+        passRerunRibbon: "⬆ 排队原地重跑二采",
         stageUpgradeTargetHint: "🎯 原地升级「{tag}」（不新建镜头）",
         stageUpgradeNoTargetHint: "⚠ 请先选中一个已有镜头",
         modalPass1Res: "一采: {res}",
@@ -718,9 +719,9 @@ const I18N = {
         passBadge1Title: "Pass 1 draft: {p1}",
         passBadgeSplitTitle: "Continuous Split 1.0× (SplitWarmup): {p1}",
         passStackCompareHint: "Click to compare Pass 1 vs Pass 2 HD ({p1} → {p2})",
-        passStackBackP1: "⇄ P1 · {res}",
-        passStackBackP1Derived: "⇄ P1 (Derived) · {res}",
-        passStackBackP2: "⇄ P2 HD · {res}",
+        passStackBackP1: "View P1 · {res}",
+        passStackBackP1Derived: "View P1 (Derived) · {res}",
+        passStackBackP2: "View P2 HD · {res}",
         passStackFlipToP1Hint: "Click to flip to Pass-1 card ({res})",
         passStackFlipToP2Hint: "Click to flip back to Pass-2 HD card ({res})",
         passCardP1LatentOverlay: "Pass-1 Latent Archived",
@@ -739,6 +740,7 @@ const I18N = {
         pass2NoClipToast: "No clips yet — generate a Pass-1 draft first",
         passBadgeUpgrading: "P1 ➔ P2",
         passUpgradeRibbon: "⬆ Queue to upgrade in place",
+        passRerunRibbon: "⬆ Queue to re-run Pass 2",
         stageUpgradeTargetHint: "🎯 In-place upgrade: “{tag}” (no new shot)",
         stageUpgradeNoTargetHint: "⚠ Select an existing clip first",
         modalPass1Res: "P1: {res}",
@@ -4094,9 +4096,10 @@ function setupClipBinPickerWidget(node) {
             {
                 const isP2 = Boolean(clip.has_pass2);
                 const isSplit = !isP2 && clip.two_pass_mode === "split_warmup";
+                const showUpgradeBadge = isUpgradeTarget && !isP2;
                 const isCmpHot = isP2 && isHovered && hoveredAction?.kind === "pass_compare";
                 const showP1Front = isP2 && flipped;
-                const passText = t(isUpgradeTarget ? "passBadgeUpgrading" : (showP1Front ? "passBadge1" : (isP2 ? "passBadge2" : (isSplit ? "passBadgeSplit" : "passBadge1"))));
+                const passText = t(showUpgradeBadge ? "passBadgeUpgrading" : (showP1Front ? "passBadge1" : (isP2 ? "passBadge2" : (isSplit ? "passBadgeSplit" : "passBadge1"))));
                 ctx.save();
                 ctx.font = "800 10px 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif";
                 const pw = Math.ceil(ctx.measureText(passText).width) + 12;
@@ -4104,12 +4107,12 @@ function setupClipBinPickerWidget(node) {
                 const px = x + TREE_CARD_W - pw - 8;
                 const py = y + 8;
                 roundRectPath(ctx, px, py, pw, ph, 5);
-                ctx.fillStyle = isUpgradeTarget ? "#0f766e" : (showP1Front ? (isCmpHot ? "rgba(71, 85, 105, 0.98)" : "rgba(30, 41, 59, 0.92)") : (isCmpHot ? "rgba(37, 99, 235, 0.98)" : (isP2 ? "rgba(29, 78, 216, 0.90)" : (isSplit ? "rgba(109, 40, 217, 0.88)" : "rgba(15, 23, 42, 0.80)"))));
+                ctx.fillStyle = showUpgradeBadge ? "#0f766e" : (showP1Front ? (isCmpHot ? "rgba(71, 85, 105, 0.98)" : "rgba(30, 41, 59, 0.92)") : (isCmpHot ? "rgba(37, 99, 235, 0.98)" : (isP2 ? "rgba(29, 78, 216, 0.90)" : (isSplit ? "rgba(109, 40, 217, 0.88)" : "rgba(15, 23, 42, 0.80)"))));
                 ctx.fill();
-                ctx.strokeStyle = isUpgradeTarget ? "#2dd4bf" : (showP1Front ? (clip.two_pass_mode === "truncated_x0" ? "#fbbf24" : "#94a3b8") : (isCmpHot ? "#93c5fd" : (isP2 ? "rgba(147, 197, 253, 0.72)" : (isSplit ? "rgba(196, 181, 253, 0.72)" : "rgba(148, 163, 184, 0.35)"))));
-                ctx.lineWidth = (isUpgradeTarget || isCmpHot) ? 1.5 : 1;
+                ctx.strokeStyle = showUpgradeBadge ? "#2dd4bf" : (showP1Front ? (clip.two_pass_mode === "truncated_x0" ? "#fbbf24" : "#94a3b8") : (isCmpHot ? "#93c5fd" : (isP2 ? "rgba(147, 197, 253, 0.72)" : (isSplit ? "rgba(196, 181, 253, 0.72)" : "rgba(148, 163, 184, 0.35)"))));
+                ctx.lineWidth = (showUpgradeBadge || isCmpHot) ? 1.5 : 1;
                 ctx.stroke();
-                ctx.fillStyle = isUpgradeTarget ? "#f0fdfa" : (showP1Front ? (clip.two_pass_mode === "truncated_x0" ? "#fef3c7" : "#f1f5f9") : (isP2 ? "#eff6ff" : (isSplit ? "#f5f3ff" : "#cbd5e1")));
+                ctx.fillStyle = showUpgradeBadge ? "#f0fdfa" : (showP1Front ? (clip.two_pass_mode === "truncated_x0" ? "#fef3c7" : "#f1f5f9") : (isP2 ? "#eff6ff" : (isSplit ? "#f5f3ff" : "#cbd5e1")));
                 ctx.textAlign = "center";
                 ctx.textBaseline = "middle";
                 ctx.fillText(passText, px + pw / 2, py + ph / 2 + 0.5);
@@ -4128,7 +4131,7 @@ function setupClipBinPickerWidget(node) {
                 ctx.fillStyle = "#ccfbf1";
                 ctx.textAlign = "center";
                 ctx.textBaseline = "middle";
-                ctx.fillText(t("passUpgradeRibbon"), x + TREE_CARD_W / 2, ribY + ribH / 2 + 0.5);
+                ctx.fillText(t(clip.has_pass2 ? "passRerunRibbon" : "passUpgradeRibbon"), x + TREE_CARD_W / 2, ribY + ribH / 2 + 0.5);
                 ctx.restore();
             }
 
@@ -4355,10 +4358,10 @@ function setupClipBinPickerWidget(node) {
                     const pillTxt = passStackBackLabel(clip, flipped);
                     ctx.save();
                     ctx.font = "700 10px 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif";
-                    const pillW = Math.min(TREE_CARD_W - 88, Math.ceil(ctx.measureText(pillTxt).width) + 14);
+                    const pillW = Math.min(TREE_CARD_W - 16, Math.ceil(ctx.measureText(pillTxt).width) + 14);
                     const pillH = 19;
-                    const pillX = x + 8;
-                    const pillY = y + (sourceLabel ? 36 : 8);
+                    const pillX = fx + fr - pillW;
+                    const pillY = fy - fr - pillH - 4;
                     roundRectPath(ctx, pillX, pillY, pillW, pillH, 6);
                     ctx.fillStyle = flipped ? "rgba(30, 58, 138, 0.94)" : (isDerivedStack ? "rgba(59, 44, 18, 0.94)" : "rgba(15, 23, 42, 0.92)");
                     ctx.fill();
@@ -8472,11 +8475,12 @@ function setupClipBinPickerWidget(node) {
             {
                 const isUpgradeTarget = spec?.kind === "pass2_upgrade" && spec?.upgradeTargetClip?.clip_id === clip.clip_id;
                 const isSplit = !clip.has_pass2 && clip.two_pass_mode === "split_warmup";
-                const canClickCompare = Boolean(clip.has_pass2 && !isUpgradeTarget);
+                const showUpgradeBadge = isUpgradeTarget && !clip.has_pass2;
+                const canClickCompare = Boolean(clip.has_pass2);
                 const passBadge = document.createElement(canClickCompare ? "button" : "div");
                 if (canClickCompare) passBadge.type = "button";
-                passBadge.className = "minimax-pass-badge " + (isUpgradeTarget ? "is-upgrading" : (flipped ? "is-pass1 is-clickable" : (clip.has_pass2 ? "is-pass2 is-clickable" : (isSplit ? "is-split" : "is-pass1"))));
-                passBadge.innerText = t(isUpgradeTarget ? "passBadgeUpgrading" : (flipped ? "passBadge1" : (clip.has_pass2 ? "passBadge2" : (isSplit ? "passBadgeSplit" : "passBadge1"))));
+                passBadge.className = "minimax-pass-badge " + (showUpgradeBadge ? "is-upgrading" : (flipped ? "is-pass1 is-clickable" : (clip.has_pass2 ? "is-pass2 is-clickable" : (isSplit ? "is-split" : "is-pass1"))));
+                passBadge.innerText = t(showUpgradeBadge ? "passBadgeUpgrading" : (flipped ? "passBadge1" : (clip.has_pass2 ? "passBadge2" : (isSplit ? "passBadgeSplit" : "passBadge1"))));
                 passBadge.title = canClickCompare
                     ? t("passStackCompareHint", {
                         p1: formatRes(clip.pass1_resolution || clip.resolution) || "?",
@@ -8494,7 +8498,7 @@ function setupClipBinPickerWidget(node) {
                 if (isUpgradeTarget) {
                     const ribbon = document.createElement("div");
                     ribbon.className = "minimax-pass-upgrade-ribbon";
-                    ribbon.innerText = t("passUpgradeRibbon");
+                    ribbon.innerText = t(clip.has_pass2 ? "passRerunRibbon" : "passUpgradeRibbon");
                     thumbWrap.appendChild(ribbon);
                 }
             }
