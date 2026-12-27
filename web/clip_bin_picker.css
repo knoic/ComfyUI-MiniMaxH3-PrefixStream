@@ -2282,6 +2282,26 @@ dialog.minimax-import {
     transform: translateY(-0.5px);
 }
 
+.minimax-pass-badge.is-upgrade-action {
+    pointer-events: auto;
+    cursor: pointer;
+    z-index: 6;
+}
+
+.minimax-clip-card:hover .minimax-pass-badge.is-upgrade-action,
+.minimax-clip-card:focus-within .minimax-pass-badge.is-upgrade-action {
+    background: rgba(15, 118, 110, 0.86);
+    border-color: rgba(45, 212, 191, 0.85);
+    color: #f0fdfa;
+}
+
+.minimax-pass-badge.is-upgrade-action:hover {
+    background: #0f766e !important;
+    border-color: #5eead4 !important;
+    box-shadow: 0 0 0 2px rgba(45, 212, 191, 0.28);
+    transform: translateY(-0.5px);
+}
+
 .minimax-pass-badge.is-pass2 {
     background: rgba(29, 78, 216, 0.9);
     border: 1px solid rgba(147, 197, 253, 0.72);

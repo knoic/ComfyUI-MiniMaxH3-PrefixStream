@@ -397,6 +397,9 @@ const I18N = {
         pass2UpgradeDoneToast: "✅ 「{tag}」已升级为二采高清",
         pass2NoClipToast: "当前库为空，请先生成一采镜头",
         passBadgeUpgrading: "1采 ➔ 2采",
+        passBadgeUpgradeQuick: "↑ 补2采",
+        passBadgeUpgradeQuickTitle: "点击一键切换至「补跑2采」并锁定当前镜头（再次点击取消）",
+        pass2UpgradeCancelToast: "已取消补跑2采 · 恢复「1+2采高清」",
         passUpgradeRibbon: "⬆ 排队原地补跑二采",
         passRerunRibbon: "⬆ 排队原地重跑二采",
         stageUpgradeTargetHint: "🎯 原地升级「{tag}」（不新建镜头）",
@@ -739,6 +742,9 @@ const I18N = {
         pass2UpgradeDoneToast: "✅ “{tag}” upgraded to Pass-2 HD",
         pass2NoClipToast: "No clips yet — generate a Pass-1 draft first",
         passBadgeUpgrading: "P1 ➔ P2",
+        passBadgeUpgradeQuick: "↑ P2",
+        passBadgeUpgradeQuickTitle: "Click to arm Upgrade P2 on this clip (click again to cancel)",
+        pass2UpgradeCancelToast: "Canceled Upgrade P2 · Restored 1+2 HD",
         passUpgradeRibbon: "⬆ Queue to upgrade in place",
         passRerunRibbon: "⬆ Queue to re-run Pass 2",
         stageUpgradeTargetHint: "🎯 In-place upgrade: “{tag}” (no new shot)",
@@ -1847,6 +1853,36 @@ function setupClipBinPickerWidget(node) {
             samplingStageWidget.callback?.(clean);
         }
         return clean;
+    };
+    const canQuickUpgradePass2 = (clip) => Boolean(
+        clip
+        && hasTwoPass
+        && !maskRoute
+        && !clip.has_pass2
+        && clip.two_pass_mode !== "split_warmup"
+    );
+    const toggleQuickPass2Upgrade = (clip) => {
+        if (!canQuickUpgradePass2(clip)) return;
+        const curSel = String(selectionWidget?.value || treeScene?.currentSelection || "").trim();
+        const alreadyArmed = getSamplingStage() === "pass2_only" && curSel === clip.clip_id;
+        if (alreadyArmed) {
+            setSamplingStage("two_pass");
+            syncToolbarState();
+            showCanvasToast(t("pass2UpgradeCancelToast"));
+            loadClips();
+            return;
+        }
+        if (modeWidget && modeWidget.value !== MODE_OPTIONS[0].value) {
+            modeWidget.value = MODE_OPTIONS[0].value;
+            modeWidget.callback?.(modeWidget.value);
+        }
+        selectSourceClip(clip.clip_id, 0, "");
+        setSamplingStage("pass2_only");
+        updateSelectionDisplay(clipSelectionLabel(clip));
+        pendingFocusGhost = true;
+        syncToolbarState();
+        showCanvasToast(t("pass2UpgradeSelectToast", { tag: clipName(clip) || clip.clip_id.slice(-6) }));
+        loadClips();
     };
     const formatRes = (res) => (Array.isArray(res) && res.length === 2 && res.every(n => Number.isSafeInteger(n) && n > 0))
         ? `${res[0]}×${res[1]}` : "";
@@ -3347,8 +3383,9 @@ function setupClipBinPickerWidget(node) {
                 }
             }
             if (worldX >= entry.x && worldX <= entry.x + TREE_CARD_W && worldY >= entry.y && worldY <= entry.y + TREE_CARD_H) {
-                if (clip.has_pass2 && worldX >= entry.x + TREE_CARD_W - 68 && worldX <= entry.x + TREE_CARD_W - 6 && worldY >= entry.y + 6 && worldY <= entry.y + 28) {
-                    return { kind: "pass_compare", entry };
+                if (worldX >= entry.x + TREE_CARD_W - 68 && worldX <= entry.x + TREE_CARD_W - 6 && worldY >= entry.y + 6 && worldY <= entry.y + 28) {
+                    if (clip.has_pass2) return { kind: "pass_compare", entry };
+                    if (canQuickUpgradePass2(clip)) return { kind: "pass_upgrade", entry };
                 }
                 const titleY = entry.y + TREE_POSTER_H;
                 if (worldY >= titleY && worldY < titleY + TREE_TITLE_H) {
@@ -4096,10 +4133,19 @@ function setupClipBinPickerWidget(node) {
             {
                 const isP2 = Boolean(clip.has_pass2);
                 const isSplit = !isP2 && clip.two_pass_mode === "split_warmup";
+                const canUp = canQuickUpgradePass2(clip);
                 const showUpgradeBadge = isUpgradeTarget && !isP2;
                 const isCmpHot = isP2 && isHovered && hoveredAction?.kind === "pass_compare";
+                const isUpHot = canUp && isHovered && hoveredAction?.kind === "pass_upgrade";
+                const showUpHint = canUp && !showUpgradeBadge && isHovered;
                 const showP1Front = isP2 && flipped;
-                const passText = t(showUpgradeBadge ? "passBadgeUpgrading" : (showP1Front ? "passBadge1" : (isP2 ? "passBadge2" : (isSplit ? "passBadgeSplit" : "passBadge1"))));
+                const passText = t(
+                    showUpgradeBadge ? "passBadgeUpgrading"
+                    : (showUpHint ? "passBadgeUpgradeQuick"
+                    : (showP1Front ? "passBadge1"
+                    : (isP2 ? "passBadge2"
+                    : (isSplit ? "passBadgeSplit" : "passBadge1"))))
+                );
                 ctx.save();
                 ctx.font = "800 10px 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif";
                 const pw = Math.ceil(ctx.measureText(passText).width) + 12;
@@ -4107,12 +4153,25 @@ function setupClipBinPickerWidget(node) {
                 const px = x + TREE_CARD_W - pw - 8;
                 const py = y + 8;
                 roundRectPath(ctx, px, py, pw, ph, 5);
-                ctx.fillStyle = showUpgradeBadge ? "#0f766e" : (showP1Front ? (isCmpHot ? "rgba(71, 85, 105, 0.98)" : "rgba(30, 41, 59, 0.92)") : (isCmpHot ? "rgba(37, 99, 235, 0.98)" : (isP2 ? "rgba(29, 78, 216, 0.90)" : (isSplit ? "rgba(109, 40, 217, 0.88)" : "rgba(15, 23, 42, 0.80)"))));
+                ctx.fillStyle = showUpgradeBadge ? (isUpHot ? "#115e59" : "#0f766e")
+                    : (isUpHot ? "#0f766e"
+                    : (showUpHint ? "rgba(15, 118, 110, 0.82)"
+                    : (showP1Front ? (isCmpHot ? "rgba(71, 85, 105, 0.98)" : "rgba(30, 41, 59, 0.92)")
+                    : (isCmpHot ? "rgba(37, 99, 235, 0.98)"
+                    : (isP2 ? "rgba(29, 78, 216, 0.90)"
+                    : (isSplit ? "rgba(109, 40, 217, 0.88)" : "rgba(15, 23, 42, 0.80)"))))));
                 ctx.fill();
-                ctx.strokeStyle = showUpgradeBadge ? "#2dd4bf" : (showP1Front ? (clip.two_pass_mode === "truncated_x0" ? "#fbbf24" : "#94a3b8") : (isCmpHot ? "#93c5fd" : (isP2 ? "rgba(147, 197, 253, 0.72)" : (isSplit ? "rgba(196, 181, 253, 0.72)" : "rgba(148, 163, 184, 0.35)"))));
-                ctx.lineWidth = (showUpgradeBadge || isCmpHot) ? 1.5 : 1;
+                ctx.strokeStyle = (showUpgradeBadge || isUpHot) ? "#5eead4"
+                    : (showUpHint ? "rgba(45, 212, 191, 0.85)"
+                    : (showP1Front ? (clip.two_pass_mode === "truncated_x0" ? "#fbbf24" : "#94a3b8")
+                    : (isCmpHot ? "#93c5fd"
+                    : (isP2 ? "rgba(147, 197, 253, 0.72)"
+                    : (isSplit ? "rgba(196, 181, 253, 0.72)" : "rgba(148, 163, 184, 0.35)")))));
+                ctx.lineWidth = (showUpgradeBadge || isCmpHot || isUpHot) ? 1.5 : 1;
                 ctx.stroke();
-                ctx.fillStyle = showUpgradeBadge ? "#f0fdfa" : (showP1Front ? (clip.two_pass_mode === "truncated_x0" ? "#fef3c7" : "#f1f5f9") : (isP2 ? "#eff6ff" : (isSplit ? "#f5f3ff" : "#cbd5e1")));
+                ctx.fillStyle = (showUpgradeBadge || showUpHint || isUpHot) ? "#f0fdfa"
+                    : (showP1Front ? (clip.two_pass_mode === "truncated_x0" ? "#fef3c7" : "#f1f5f9")
+                    : (isP2 ? "#eff6ff" : (isSplit ? "#f5f3ff" : "#cbd5e1")));
                 ctx.textAlign = "center";
                 ctx.textBaseline = "middle";
                 ctx.fillText(passText, px + pw / 2, py + ph / 2 + 0.5);
@@ -5298,6 +5357,7 @@ function setupClipBinPickerWidget(node) {
                 p1: formatRes(hit.entry.item.clip?.pass1_resolution || hit.entry.item.clip?.resolution) || "?",
                 p2: formatRes(hit.entry.item.clip?.pass2_resolution || hit.entry.item.clip?.resolution) || "?",
             })
+            : hit?.kind === "pass_upgrade" ? t("passBadgeUpgradeQuickTitle")
             : hit?.kind === "order_edge" ? t("orderDetachHint") : hit?.kind === "order_port" ? t("orderWireHint") : hit?.kind === "rename"
             ? `${clipName(hit.entry.item.clip) || t("shotFallback")}\n${t("renameClip")}`
             : (hit?.kind === "ghost_tail_port"
@@ -5361,6 +5421,9 @@ function setupClipBinPickerWidget(node) {
         } else if (hit.kind === "pass_compare") {
             stopCanvasHoverVideo();
             openVideoModal(clip, treeScene.projectName, { initialCompareMode: isFlippedPass1(clip) ? "pass1" : "wipe" });
+        } else if (hit.kind === "pass_upgrade") {
+            stopCanvasHoverVideo();
+            toggleQuickPass2Upgrade(clip);
         } else if (hit.kind === "detail") {
             stopCanvasHoverVideo();
             openVideoModal(clip, treeScene.projectName, isFlippedPass1(clip) ? { initialCompareMode: "pass1" } : {});
@@ -8477,22 +8540,42 @@ function setupClipBinPickerWidget(node) {
                 const isSplit = !clip.has_pass2 && clip.two_pass_mode === "split_warmup";
                 const showUpgradeBadge = isUpgradeTarget && !clip.has_pass2;
                 const canClickCompare = Boolean(clip.has_pass2);
-                const passBadge = document.createElement(canClickCompare ? "button" : "div");
-                if (canClickCompare) passBadge.type = "button";
-                passBadge.className = "minimax-pass-badge " + (showUpgradeBadge ? "is-upgrading" : (flipped ? "is-pass1 is-clickable" : (clip.has_pass2 ? "is-pass2 is-clickable" : (isSplit ? "is-split" : "is-pass1"))));
-                passBadge.innerText = t(showUpgradeBadge ? "passBadgeUpgrading" : (flipped ? "passBadge1" : (clip.has_pass2 ? "passBadge2" : (isSplit ? "passBadgeSplit" : "passBadge1"))));
+                const canClickUpgrade = canQuickUpgradePass2(clip);
+                const isInteractiveBadge = canClickCompare || canClickUpgrade;
+                const passBadge = document.createElement(isInteractiveBadge ? "button" : "div");
+                if (isInteractiveBadge) passBadge.type = "button";
+                passBadge.className = "minimax-pass-badge "
+                    + (showUpgradeBadge ? "is-upgrading" : (flipped ? "is-pass1" : (clip.has_pass2 ? "is-pass2" : (isSplit ? "is-split" : "is-pass1"))))
+                    + (canClickCompare ? " is-clickable" : "")
+                    + (canClickUpgrade ? " is-upgrade-action" : "");
+                const restingLabel = t(showUpgradeBadge ? "passBadgeUpgrading" : (flipped ? "passBadge1" : (clip.has_pass2 ? "passBadge2" : (isSplit ? "passBadgeSplit" : "passBadge1"))));
+                passBadge.innerText = restingLabel;
                 passBadge.title = canClickCompare
                     ? t("passStackCompareHint", {
                         p1: formatRes(clip.pass1_resolution || clip.resolution) || "?",
                         p2: formatRes(clip.pass2_resolution || clip.resolution) || "?",
                     })
-                    : clipPassTooltip(clip);
+                    : (canClickUpgrade ? t("passBadgeUpgradeQuickTitle") : clipPassTooltip(clip));
                 if (canClickCompare) {
                     passBadge.onclick = (e) => {
                         e.stopPropagation();
                         openVideoModal(clip, currentProject, { initialCompareMode: flipped ? "pass1" : "wipe" });
                     };
                     passBadge.ondblclick = (e) => e.stopPropagation();
+                } else if (canClickUpgrade) {
+                    passBadge.onclick = (e) => {
+                        e.stopPropagation();
+                        toggleQuickPass2Upgrade(clip);
+                    };
+                    passBadge.ondblclick = (e) => e.stopPropagation();
+                    if (!showUpgradeBadge) {
+                        card.addEventListener("mouseenter", () => {
+                            passBadge.innerText = t("passBadgeUpgradeQuick");
+                        });
+                        card.addEventListener("mouseleave", () => {
+                            passBadge.innerText = restingLabel;
+                        });
+                    }
                 }
                 thumbWrap.appendChild(passBadge);
                 if (isUpgradeTarget) {

@@ -1581,6 +1581,16 @@ class Element {
     assert.ok(stageSection && stageSection.style.display === 'flex', 'stage controls show when MiniMaxSecondPassPrepare is active');
     const passBadges = tpEls.filter(e => e.className?.includes('minimax-pass-badge'));
     assert.ok(passBadges.some(b => b.className.includes('is-pass2')) && passBadges.some(b => b.className.includes('is-pass1')), 'deck cards render P1 and P2 HD badges');
+    const p1QuickBtn = passBadges.find(b => b.className.includes('is-upgrade-action'));
+    assert.ok(p1QuickBtn && p1QuickBtn.tag === 'button', 'P1-only card badge is a clickable quick-upgrade button when two-pass is active');
+    p1QuickBtn.onclick({ stopPropagation() {} });
+    await drainTimers();
+    assert.equal(tpWidgets.find(w => w.name === 'sampling_stage').value, 'pass2_only', 'clicking quick P2 badge arms pass2_only');
+    assert.equal(tpWidgets.find(w => w.name === 'clip_selection').value, 'clip_p1', 'quick P2 badge targets clip_p1');
+    const p1CancelBtn = elements.slice(beforeTpEls).filter(e => e.className?.includes('minimax-pass-badge') && e.className.includes('is-upgrade-action')).at(-1);
+    p1CancelBtn.onclick({ stopPropagation() {} });
+    await drainTimers();
+    assert.equal(tpWidgets.find(w => w.name === 'sampling_stage').value, 'two_pass', 'clicking armed quick P2 badge again cancels back to two_pass');
 
     // Filter to P1 only
     const p1Chip = tpEls.find(e => e.dataset?.passFilter === 'pass1');
@@ -1611,6 +1621,9 @@ class Element {
     assert.equal(tpNode._minimaxTreeScene?.ghostNode, null, 'tree renders NO next-shot ghost node in pass2_only');
     assert.equal(tpNode._minimaxTreeScene?.ghostEdge, null, 'tree renders NO dashed next-shot edge in pass2_only');
     assert.equal(tpNode._minimaxTreeScene?.ghostSpec?.upgradeTargetClip?.clip_id, 'clip_p1', 'tree targets clip_p1 in place');
+    const p1TreeEntry = tpNode._minimaxTreeScene?.placed?.find?.(p => p.item.id === 'clip_p1');
+    assert.ok(p1TreeEntry, 'clip_p1 is placed in tree scene');
+    assert.equal(tpNode._minimaxHitTestTree(p1TreeEntry.x + TREE_CARD_WIDTH - 24, p1TreeEntry.y + 16)?.kind, 'pass_upgrade', 'P1-only tree card corner badge hits pass_upgrade');
 
     // Hide stage controls when MiniMaxSecondPassPrepare is removed/muted
     tpGraph._nodes[0].mode = 2;
@@ -1920,6 +1933,7 @@ class Element {
     assert.equal(layoutNode._minimaxHitTestTree(p2Entry.x + TREE_CARD_WIDTH - 24, p2Entry.y + 16)?.kind, 'pass_compare', 'Pass-2 tree card corner badge hits pass_compare (wipe modal)');
     assert.notEqual(layoutNode._minimaxHitTestTree(m3Entry.x - 5, m3Entry.y - 5)?.kind, 'pass_stack', 'single-layer split_warmup card has no top-left stack rim hit');
     assert.notEqual(layoutNode._minimaxHitTestTree(m3Entry.x + TREE_CARD_WIDTH - 6, m3Entry.y + 172 - 6)?.kind, 'pass_stack', 'single-layer split_warmup card has no bottom-right flip hit');
+    assert.notEqual(layoutNode._minimaxHitTestTree(m3Entry.x + TREE_CARD_WIDTH - 24, m3Entry.y + 16)?.kind, 'pass_upgrade', 'split_warmup card does not expose pass_upgrade hit');
 
     layoutNode.onRemoved();
     await drainTimers();
