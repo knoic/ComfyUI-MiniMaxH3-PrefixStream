@@ -998,6 +998,94 @@ class Element {
     cfgStudioNode._syncConfigStudio();
     assert.ok(!/[\u4e00-\u9fff]/.test(fixedPresetBtn.textContent), 'English mode must render pure English preset button');
 
+    // Test 9b: MiniMaxSecondPassPrepare Studio Card UI (web/config_studio.js)
+    currentLocale = 'zh';
+    const beforeP2Els = elements.length;
+    const p2Node = {
+        id: 381,
+        type: 'MiniMaxSecondPassPrepare',
+        size: [380, 290],
+        inputs: [
+            { name: 'model', type: 'MODEL', link: 1 },
+            { name: 'conditioning', type: 'CONDITIONING', link: 2 },
+            { name: 'first_pass_latent', type: 'LATENT', link: 3 },
+            { name: 'clip_context', type: 'MINIMAX_CLIP_CONTEXT', link: 4 },
+            { name: 'upscale_model', type: 'LATENT_UPSCALE_MODEL', link: 5 },
+            { name: 'pass2_model', type: 'MODEL', link: null },
+        ],
+        addDOMWidget() {},
+        setSize(sz) { this.size = sz; },
+        setDirtyCanvas() {},
+        widgets: [
+            { name: 'upscale_factor', type: 'number', value: 1.5 },
+            { name: 'width', type: 'number', value: 0 },
+            { name: 'height', type: 'number', value: 0 },
+            { name: 'audio_mode', type: 'combo', value: 'Auto (Recommended)' },
+        ],
+    };
+    cfgCtx.setupSecondPassPrepareWidget(p2Node);
+    for (const w of p2Node.widgets) {
+        assert.equal(w.type, 'hidden', `second pass widget ${w.name} should be hidden by Studio card`);
+    }
+    assert.ok(p2Node.size[0] >= 396 && p2Node.size[1] >= 460, `second pass node size should expand for Studio card, got ${p2Node.size}`);
+    const p2Els = elements.slice(beforeP2Els);
+    const p2LinkChip = p2Els.find(e => e.className === 'minimax-p2-link-chip');
+    assert.ok(p2LinkChip && p2LinkChip.textContent.includes('超分已接') && p2LinkChip.textContent.includes('复用主模'), 'link chip reflects connected upscaler and single model');
+
+    // Quick presets 1.5x, 2.0x, 1.0x
+    const p2Preset20 = p2Els.find(e => e.dataset?.p2Preset === '2.0');
+    const p2Preset10 = p2Els.find(e => e.dataset?.p2Preset === '1.0');
+    const p2Preset15 = p2Els.find(e => e.dataset?.p2Preset === '1.5');
+    assert.ok(p2Preset15 && p2Preset20 && p2Preset10, 'all three pass2 presets render');
+    p2Preset20.onclick({ stopPropagation() {} });
+    assert.equal(p2Node.widgets.find(w => w.name === 'upscale_factor').value, 2.0);
+    assert.equal(p2Node.widgets.find(w => w.name === 'width').value, 0);
+    assert.equal(p2Node.widgets.find(w => w.name === 'height').value, 0);
+    assert.equal(p2Node.widgets.find(w => w.name === 'audio_mode').value, 'Auto (Recommended)');
+    p2Preset10.onclick({ stopPropagation() {} });
+    assert.equal(p2Node.widgets.find(w => w.name === 'upscale_factor').value, 1.0);
+    p2Preset15.onclick({ stopPropagation() {} });
+    assert.equal(p2Node.widgets.find(w => w.name === 'upscale_factor').value, 1.5);
+
+    // Fixed W×H tab, 1344×768 preset, and Swap button
+    const p2FixedTab = p2Els.find(e => e.dataset?.p2Tab === 'fixed');
+    assert.ok(p2FixedTab, 'fixed WxH tab button renders');
+    p2FixedTab.onclick({ stopPropagation() {} });
+    const wh1344 = p2Els.find(e => e.dataset?.p2WhPreset === '1344x768');
+    assert.ok(wh1344, '1344x768 preset button renders');
+    wh1344.onclick({ stopPropagation() {} });
+    assert.equal(p2Node.widgets.find(w => w.name === 'width').value, 1344);
+    assert.equal(p2Node.widgets.find(w => w.name === 'height').value, 768);
+    const swapBtn = p2Els.find(e => e.dataset?.p2Swap === '1');
+    assert.ok(swapBtn, 'swap W/H button renders');
+    swapBtn.onclick({ stopPropagation() {} });
+    assert.equal(p2Node.widgets.find(w => w.name === 'width').value, 768);
+    assert.equal(p2Node.widgets.find(w => w.name === 'height').value, 1344);
+    // Input snapping to multiple of 32
+    const wInput = p2Els.find(e => e.dataset?.p2Wh === 'width');
+    wInput.value = '1000';
+    wInput.onchange();
+    assert.equal(p2Node.widgets.find(w => w.name === 'width').value, 992, 'non-zero width snaps to multiple of 32');
+
+    // Audio policy buttons write exact PASS2_AUDIO_MODES strings
+    const audioLockBtn = p2Els.find(e => e.dataset?.p2Audio === 'lock');
+    const audioJointBtn = p2Els.find(e => e.dataset?.p2Audio === 'joint');
+    const audioAutoBtn = p2Els.find(e => e.dataset?.p2Audio === 'auto');
+    audioLockBtn.onclick({ stopPropagation() {} });
+    assert.equal(p2Node.widgets.find(w => w.name === 'audio_mode').value, 'Lock Pass 1 Audio (Video Refine Only)');
+    audioJointBtn.onclick({ stopPropagation() {} });
+    assert.equal(p2Node.widgets.find(w => w.name === 'audio_mode').value, 'Continue Audio Denoise (Split / Joint Refine)');
+    audioAutoBtn.onclick({ stopPropagation() {} });
+    assert.equal(p2Node.widgets.find(w => w.name === 'audio_mode').value, 'Auto (Recommended)');
+
+    // Connection change updates link chip live + English locale has zero CJK
+    p2Node.inputs.find(i => i.name === 'pass2_model').link = 99;
+    currentLocale = 'en';
+    p2Node._syncSecondPassStudio();
+    assert.ok(p2LinkChip.textContent.includes('2-Model'), 'link chip updates to 2-Model when pass2_model linked');
+    assert.ok(!/[\u4e00-\u9fff]/.test(p2Preset15.textContent), 'English mode must render pure English pass2 preset');
+    assert.ok(!/[\u4e00-\u9fff]/.test(p2LinkChip.textContent), 'English mode must render pure English link chip');
+
     // Test 10: Scene Cut (切镜新场景) rail pill, tree dashed edge, auto-resume, and reparent dropdown
     currentLocale = 'zh';
     let sceneClipsPayload = [
