@@ -133,6 +133,7 @@ class ClipMeta:
     pass1_resolution: Optional[List[int]] = None
     pass2_resolution: Optional[List[int]] = None
     pass1_video_file: Optional[str] = None
+    two_pass_mode: Optional[str] = None
 
 
 _LAST_H3_VIDEO_VAE: Any = None
@@ -240,9 +241,13 @@ def _sync_pass2_meta_fields(clip_dir: str, meta: Dict[str, Any]) -> Dict[str, An
     if p2_shape is not None:
         meta["has_pass2"] = True
         meta["pass2_resolution"] = _latent_pixel_resolution_from_shape(p2_shape)
+        if not meta.get("two_pass_mode"):
+            meta["two_pass_mode"] = "full_refine"
     else:
         meta["has_pass2"] = False
         meta["pass2_resolution"] = None
+        if meta.get("two_pass_mode") != "split_warmup":
+            meta["two_pass_mode"] = None
     return meta
 
 
@@ -700,6 +705,7 @@ def save_clip_asset(
     import_info: Optional[Dict[str, Any]] = None,
     mask_original_clip_id: Optional[str] = None,
     pass2_video_tensor: Optional[torch.Tensor] = None,
+    two_pass_mode: Optional[str] = None,
 ) -> Tuple[ClipMeta, str, Image.Image]:
     """Packages and persists a complete MiniMax Clip Bin asset.
     
@@ -862,6 +868,7 @@ def save_clip_asset(
         has_pass2=has_pass2,
         pass1_resolution=p1_res,
         pass2_resolution=p2_res,
+        two_pass_mode=two_pass_mode if two_pass_mode in ("full_refine", "truncated_x0", "split_warmup") else ("full_refine" if has_pass2 else None),
     )
 
     _save_latent_file(
@@ -1052,6 +1059,7 @@ def save_pass2_for_existing_clip(
     save_video: bool = True,
     fps: float = 24.0,
     prompt: Optional[str] = None,
+    two_pass_mode: Optional[str] = None,
 ) -> Tuple[Dict[str, Any], str, Image.Image]:
     """Upgrades an existing clip in place by writing pass2_latent.safetensors without altering Pass 1 or lineage."""
     if not torch.is_tensor(video_tensor) or video_tensor.ndim != 5:
@@ -1161,6 +1169,11 @@ def save_pass2_for_existing_clip(
     meta_dict["has_pass2"] = True
     meta_dict["pass1_resolution"] = p1_res
     meta_dict["pass2_resolution"] = p2_res
+    meta_dict["two_pass_mode"] = (
+        two_pass_mode
+        if two_pass_mode in ("full_refine", "truncated_x0", "split_warmup")
+        else (meta_dict.get("two_pass_mode") or "full_refine")
+    )
     meta_dict["video_shape"] = list(p2_cpu.shape)
     if not meta_dict.get("import_info"):
         meta_dict["resolution"] = p2_res
@@ -1250,6 +1263,7 @@ def delete_pass2_for_clip(project_name: str, clip_id: str) -> Dict[str, Any]:
     meta_dict["has_pass2"] = False
     meta_dict["pass2_resolution"] = None
     meta_dict["pass1_resolution"] = p1_res
+    meta_dict["two_pass_mode"] = None
     if p1_shape is not None:
         meta_dict["video_shape"] = list(p1_shape)
     if not meta_dict.get("import_info") and p1_res is not None:

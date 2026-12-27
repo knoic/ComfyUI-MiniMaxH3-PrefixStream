@@ -764,6 +764,14 @@ def prepare_second_pass_from_ctx(
     else:
         out_latent.pop("noise_mask", None)
 
+    if pass1_ended_clean:
+        two_pass_mode = "full_refine"
+    elif is_upscaling:
+        two_pass_mode = "truncated_x0"
+    else:
+        two_pass_mode = "split_warmup"
+    out_latent["minimax_two_pass_mode"] = two_pass_mode
+
     if is_upscaling and pass1_ended_clean and not out_latent.get("minimax_pass2_upgrade_clip_id"):
         out_latent[PASS1_VIDEO_KEY] = v1.detach().cpu().contiguous().clone()
         out_latent.pop("minimax_pass1_target_hw", None)

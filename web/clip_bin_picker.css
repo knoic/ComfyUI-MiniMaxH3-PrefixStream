@@ -23,15 +23,15 @@
     box-sizing: border-box;
 }
 
-/* === 2. Left Flat Control Rail (232px) === */
+/* === 2. Left Flat Control Rail (216px, focused on generation & export) === */
 .minimax-studio-rail {
-    width: 232px;
-    min-width: 232px;
-    max-width: 232px;
+    width: 216px;
+    min-width: 216px;
+    max-width: 216px;
     height: 100%;
     background: #181a20;
     border-right: 1px solid #2b2f3a;
-    padding: 12px 12px;
+    padding: 12px 10px;
     display: flex;
     flex-direction: column;
     gap: 10px;
@@ -251,11 +251,11 @@
     padding-left: 2px;
 }
 
-/* Flat Mode Selector */
+/* Compact 2-Column Mode Selector */
 .minimax-rail-mode-list {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px;
     padding: 4px;
     background: #12141a;
     border: 1px solid #2b2f3a;
@@ -265,18 +265,26 @@
 .minimax-rail-mode-btn {
     width: 100%;
     height: 32px;
-    padding: 0 12px;
+    padding: 0 8px;
     display: flex;
     align-items: center;
-    justify-content: flex-start;
+    justify-content: center;
     border-radius: 7px;
     background: transparent;
     border: 1px solid transparent;
     color: #cbd5e1;
-    font-size: 13px;
+    font-size: 12.5px;
     font-weight: 600;
+    white-space: nowrap;
     cursor: pointer;
     transition: background 0.14s ease, color 0.14s ease;
+}
+
+.minimax-rail-mode-btn[data-mode-key="strict"] {
+    grid-column: 1 / -1;
+    height: 28px;
+    font-size: 12px;
+    opacity: 0.9;
 }
 
 .minimax-rail-mode-btn:hover {
@@ -2035,6 +2043,190 @@ dialog.minimax-import {
     background: rgba(15, 23, 42, 0.82);
     border: 1px solid rgba(148, 163, 184, 0.35);
     color: #cbd5e1;
+}
+
+.minimax-pass-badge.is-split {
+    background: rgba(109, 40, 217, 0.88);
+    border: 1px solid rgba(196, 181, 253, 0.72);
+    color: #f5f3ff;
+}
+
+/* === Studio Main Column, Docked Top Filter Bar & Bottom Utility/HUD Bar === */
+.minimax-studio-main {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    background: #111216;
+}
+
+.minimax-canvas-topbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    background: #161920;
+    border-bottom: 1px solid #2b2f3a;
+    flex-wrap: wrap;
+    flex-shrink: 0;
+}
+
+.minimax-canvas-topbar .minimax-rail-view-grid {
+    flex-shrink: 0;
+    padding: 2px;
+    gap: 2px;
+    border-radius: 8px;
+}
+
+.minimax-canvas-topbar .minimax-rail-view-grid .minimax-view-btn {
+    height: 28px;
+    padding: 0 10px;
+    font-size: 12px;
+    white-space: nowrap;
+}
+
+.minimax-canvas-topbar .minimax-rail-search {
+    flex: 1 1 140px;
+    min-width: 110px;
+    max-width: 260px;
+    height: 30px;
+    font-size: 12px;
+    padding: 0 10px;
+}
+
+.minimax-canvas-topbar .minimax-rail-rating-grid {
+    display: inline-grid;
+    grid-template-columns: repeat(4, auto);
+    gap: 4px;
+    flex-shrink: 0;
+}
+
+.minimax-canvas-topbar .minimax-rail-rating-grid .minimax-filter-chip,
+.minimax-canvas-topbar .minimax-rail-pass-grid .minimax-filter-chip {
+    height: 28px;
+    padding: 0 9px;
+    font-size: 12px;
+    white-space: nowrap;
+}
+
+.minimax-canvas-topbar .minimax-rail-pass-grid {
+    display: inline-grid;
+    grid-template-columns: repeat(3, auto);
+    gap: 4px;
+    width: auto;
+    flex-shrink: 0;
+}
+
+.minimax-studio-main > .minimax-rail-adv-box {
+    padding: 6px 12px;
+    background: #14171e;
+    border-top: 1px solid #2b2f3a;
+    flex-shrink: 0;
+}
+
+.minimax-canvas-bottombar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 6px 12px;
+    background: #161920;
+    border-top: 1px solid #2b2f3a;
+    flex-wrap: wrap;
+    flex-shrink: 0;
+}
+
+.minimax-bottombar-left,
+.minimax-bottombar-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    min-width: 0;
+}
+
+.minimax-bottombar-left .minimax-studio-util-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: auto;
+}
+
+.minimax-bottombar-left .minimax-util-btn {
+    height: 28px;
+    padding: 0 10px;
+    font-size: 12px;
+    white-space: nowrap;
+}
+
+.minimax-bottombar-right .minimax-rail-toggle-btn {
+    width: auto;
+    height: 28px;
+    padding: 0 10px;
+    gap: 8px;
+    font-size: 12px;
+    white-space: nowrap;
+}
+
+.minimax-bottombar-right .minimax-rail-toggle-btn::after {
+    width: 30px;
+    height: 16px;
+}
+
+.minimax-bottombar-right .minimax-rail-toggle-btn::before {
+    right: 26px;
+    width: 12px;
+    height: 12px;
+}
+
+.minimax-bottombar-right .minimax-rail-toggle-btn.active::before {
+    transform: translateX(14px);
+}
+
+.minimax-canvas-bottombar .minimax-canvas-hud {
+    position: static;
+    box-shadow: none;
+    background: transparent;
+    border: none;
+    padding: 0;
+}
+
+.minimax-canvas-bottombar .minimax-hud-btn {
+    height: 28px;
+    padding: 0 9px;
+    font-size: 12px;
+}
+
+.minimax-pass-mode-banner {
+    margin-bottom: 8px;
+    padding: 4px 8px;
+    border-radius: 6px;
+    font-size: 11px;
+    font-weight: 700;
+    text-align: center;
+    border: 1px solid rgba(148, 163, 184, 0.25);
+    background: rgba(30, 41, 59, 0.72);
+    color: #cbd5e1;
+}
+
+.minimax-pass-mode-banner.is-full_refine {
+    background: rgba(29, 78, 216, 0.24);
+    border-color: rgba(96, 165, 250, 0.45);
+    color: #bfdbfe;
+}
+
+.minimax-pass-mode-banner.is-truncated_x0 {
+    background: rgba(180, 83, 9, 0.22);
+    border-color: rgba(251, 191, 36, 0.45);
+    color: #fde68a;
+}
+
+.minimax-pass-mode-banner.is-split_warmup {
+    background: rgba(109, 40, 217, 0.24);
+    border-color: rgba(196, 181, 253, 0.45);
+    color: #ddd6fe;
 }
 
 .minimax-lineage-pass-warn {

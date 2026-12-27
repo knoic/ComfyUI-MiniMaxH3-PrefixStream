@@ -1662,5 +1662,91 @@ class Element {
     await drainTimers();
     context.api.fetchApi = origFetchDebounce;
 
+    // Test 18: Redesigned studio layout (Top Bar filters, Bottom Bar utils+HUD) & two_pass_mode modal banners
+    const modeUiClips = [
+        {
+            clip_id: 'clip_m2_trunc', shot_tag: 'Shot M2', prompt: 'm2', parent_clip_id: '',
+            created_at: '2026-12-27 12:30:00', frames: 73, duration_seconds: 3.04, fps: 24, rating: 5,
+            has_video: true, video_url: '/view?filename=m2.mp4',
+            has_pass2: true, has_pass1_latent: true, has_pass1_video: false, pass1_video_url: '',
+            pass1_resolution: [512, 512], pass2_resolution: [768, 768], two_pass_mode: 'truncated_x0',
+        },
+        {
+            clip_id: 'clip_m3_split', shot_tag: 'Shot M3', prompt: 'm3', parent_clip_id: 'clip_m2_trunc',
+            created_at: '2026-12-27 12:35:00', frames: 73, duration_seconds: 3.04, fps: 24, rating: 4,
+            has_video: true, video_url: '/view?filename=m3.mp4',
+            has_pass2: false, has_pass1_latent: true, has_pass1_video: false, pass1_video_url: '',
+            pass1_resolution: [512, 512], two_pass_mode: 'split_warmup',
+        },
+    ];
+    const origFetchLayout = context.api.fetchApi;
+    context.api.fetchApi = async (url) => {
+        if (url.startsWith('/minimax/clip_bin/list')) {
+            return { ok: true, json: async () => ({ project: 'LayoutProj', clips: modeUiClips }) };
+        }
+        return origFetchLayout(url);
+    };
+    const beforeLayoutEls = elements.length;
+    const layoutNode = {
+        type: 'MiniMaxClipBinTreePicker',
+        comfyClass: 'MiniMaxClipBinTreePicker',
+        widgets: [
+            { name: 'project_name', value: 'LayoutProj' },
+            { name: 'mode', value: 'Auto (首段全新 / 后续自动接力)' },
+            { name: 'filter_rating', value: 'All (1-5 ⭐)' },
+            { name: 'clip_selection', value: 'clip_m2_trunc' },
+            { name: 'view_mode', value: 'Deck (卡片流)' },
+        ],
+        size: [1120, 860],
+        properties: { clip_bin_view: 'deck' },
+        addDOMWidget() {},
+        setSize() {},
+        setDirtyCanvas() {},
+    };
+    context.setupClipBinPickerWidget(layoutNode);
+    await drainTimers();
+    const layoutEls = elements.slice(beforeLayoutEls);
+    const railEl = layoutEls.find(e => e.className === 'minimax-studio-rail');
+    const mainEl = layoutEls.find(e => e.className === 'minimax-studio-main');
+    const topBarEl = layoutEls.find(e => e.className === 'minimax-canvas-topbar');
+    const bottomBarEl = layoutEls.find(e => e.className === 'minimax-canvas-bottombar');
+    assert.ok(railEl && mainEl && topBarEl && bottomBarEl, 'redesigned shell mounts rail, main column, topbar, and bottombar');
+    assert.ok(topBarEl.children.some(c => c.className === 'minimax-rail-view-grid'), 'view toggle lives in top bar');
+    assert.ok(topBarEl.children.some(c => c.className?.includes('minimax-rail-search')), 'search input lives in top bar');
+    assert.ok(topBarEl.children.some(c => c.className === 'minimax-rail-rating-grid'), 'rating filter lives in top bar');
+    assert.ok(topBarEl.children.some(c => c.className === 'minimax-rail-pass-grid'), 'pass filter lives in top bar');
+    assert.ok(!railEl.children.some(c => c.className === 'minimax-studio-util-row'), 'utility row removed from left rail');
+    const bottomLeftEl = bottomBarEl.children.find(c => c.className === 'minimax-bottombar-left');
+    const bottomRightEl = bottomBarEl.children.find(c => c.className === 'minimax-bottombar-right');
+    assert.ok(bottomLeftEl.children.some(c => c.className === 'minimax-studio-util-row'), 'utility row lives in bottom-left bar');
+    assert.ok(bottomRightEl.children.some(c => c.className === 'minimax-canvas-hud'), 'canvas HUD docked in bottom-right bar');
+    assert.ok(layoutEls.some(e => e.className === 'minimax-pass-badge is-split'), 'deck renders Split badge for split_warmup clip');
+
+    // Open modal for truncated_x0 clip and verify derived banner & subtext
+    const playBtns = layoutEls.filter(e => e.className === 'minimax-clip-play-overlay');
+    const beforeM2Html = htmlWrites.length;
+    const beforeM2Els = elements.length;
+    playBtns[0].onclick({ stopPropagation() {} });
+    await drainTimers();
+    const m2Html = htmlWrites.slice(beforeM2Html).join('\n');
+    const m2Els = elements.slice(beforeM2Els);
+    assert.ok(m2Html.includes('minimax-pass-mode-banner is-truncated_x0'), 'truncated_x0 modal renders mode banner');
+    assert.ok(m2Html.includes('高清派生低清'), 'truncated_x0 modal clarifies HD-derived low-res Pass-1');
+    assert.ok(m2Els.some(e => e.className === 'minimax-p1-empty-sub' && e.textContent.includes('截断 x0')), 'truncated_x0 empty state describes derived low-res');
+    m2Els.find(e => e.className === 'minimax-modal-close-btn')?.onclick?.();
+
+    // Open modal for split_warmup clip and verify continuous trajectory banner
+    const beforeM3Html = htmlWrites.length;
+    const beforeM3Els = elements.length;
+    playBtns[1].onclick({ stopPropagation() {} });
+    await drainTimers();
+    const m3Html = htmlWrites.slice(beforeM3Html).join('\n');
+    assert.ok(m3Html.includes('minimax-pass-mode-banner is-split_warmup'), 'split_warmup modal renders mode banner');
+    assert.ok(m3Html.includes('连续轨迹'), 'split_warmup modal clarifies continuous trajectory');
+    elements.slice(beforeM3Els).find(e => e.className === 'minimax-modal-close-btn')?.onclick?.();
+    layoutNode.onRemoved();
+    await drainTimers();
+    context.api.fetchApi = origFetchLayout;
+
     console.log('PASS: inline rename, metadata escaping, node subscription cleanup, export-only isolation, saver context sync, and zh/en locale switching');
 })().catch(error => { console.error(error); process.exitCode = 1; });

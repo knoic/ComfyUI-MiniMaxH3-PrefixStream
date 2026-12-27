@@ -1375,6 +1375,95 @@ class TestTwoPass(unittest.TestCase):
             self.assertGreaterEqual(free_mock.call_count, 2)
             mux_mock.assert_called_once()
 
+    def test_two_pass_mode_metadata_and_api_across_all_three_modes(self):
+        from engine.clip_bin_api import get_project_clips_api
+        from engine.clip_bin_manager import delete_pass2_for_clip
+        from pipeline.two_pass import set_model_two_pass_ctx
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"MINIMAX_CLIP_BIN_DIR": tmp}):
+            proj = "ModeMetaProj"
+            v_lo, a = _make_av_video_audio(t=22, h=12, w=20, audio_t=122, seed=201)
+            v_hi, _ = _make_av_video_audio(t=22, h=18, w=30, audio_t=122, seed=202)
+            saver = nodes.MiniMaxClipBinSaverNode()
+            prep = nodes.MiniMaxSecondPassPrepareNode()
+
+            # Mode 1: full_refine -> recorded in clip_context, meta.json, API, and cleared on delete_pass2
+            m1_clean = set_model_two_pass_ctx(_FakeModelPatcher("m1"), {"is_initial": True, "runtime": {"ended_clean": True, "sigma_end": 0.0}, "cfg": 1.0})
+            _, _, lat_p1_m1, ctx_m1 = prep.prepare(
+                model=m1_clean,
+                conditioning=[],
+                first_pass_latent=nodes.pack_av_latent(v_lo, a),
+                clip_context={"project_name": proj, "clip_id": "[INITIAL_GENERATION]"},
+                upscale_factor=1.5,
+            )
+            self.assertEqual(lat_p1_m1["minimax_two_pass_mode"], "full_refine")
+            self.assertEqual(ctx_m1["two_pass_mode"], "full_refine")
+            cid1, _, cdir1 = saver.save_clip(
+                latent={**nodes.pack_av_latent(v_hi, a), PASS1_VIDEO_KEY: v_lo},
+                project_name=proj,
+                shot_tag="Mode1",
+                clip_context={**ctx_m1, "pass2_upgrade_clip_id": None},
+                save_video=False,
+            )["result"]
+            # Upgrade path via saved_cid in lat_p1_m1
+            upg_cid = lat_p1_m1["minimax_pass2_upgrade_clip_id"]
+            saver.save_clip(
+                latent={**nodes.pack_av_latent(v_hi, a), "minimax_pass2_upgrade_clip_id": upg_cid, "minimax_pass2_upgrade_project": proj},
+                project_name=proj,
+                clip_context=ctx_m1,
+                save_video=False,
+            )
+            api_m1 = {c["clip_id"]: c for c in get_project_clips_api(proj)["clips"]}
+            self.assertEqual(api_m1[upg_cid]["two_pass_mode"], "full_refine")
+            self.assertEqual(api_m1[cid1]["two_pass_mode"], "full_refine")
+            reverted = delete_pass2_for_clip(proj, upg_cid)
+            self.assertIsNone(reverted["two_pass_mode"])
+
+            # Mode 2: truncated_x0 (ended_clean=False, is_upscaling=True)
+            m2_trunc = set_model_two_pass_ctx(_FakeModelPatcher("m2"), {"is_initial": True, "runtime": {"ended_clean": False, "sigma_end": 0.9231}, "cfg": 1.0})
+            _, _, lat_p2_m2, ctx_m2 = prep.prepare(
+                model=m2_trunc,
+                conditioning=[],
+                first_pass_latent=nodes.pack_av_latent(v_lo, a),
+                clip_context={"project_name": proj, "clip_id": "[INITIAL_GENERATION]"},
+                upscale_factor=1.5,
+            )
+            self.assertEqual(lat_p2_m2["minimax_two_pass_mode"], "truncated_x0")
+            self.assertEqual(ctx_m2["two_pass_mode"], "truncated_x0")
+            cid2, _, _ = saver.save_clip(
+                latent=nodes.pack_av_latent(v_hi, a),
+                project_name=proj,
+                shot_tag="Mode2",
+                clip_context=ctx_m2,
+                save_video=False,
+            )["result"]
+
+            # Mode 3: split_warmup (ended_clean=False, is_upscaling=False)
+            m3_split = set_model_two_pass_ctx(_FakeModelPatcher("m3"), {"is_initial": True, "runtime": {"ended_clean": False, "sigma_end": 0.9}, "cfg": 1.0})
+            _, _, lat_p2_m3, ctx_m3 = prep.prepare(
+                model=m3_split,
+                conditioning=[],
+                first_pass_latent=nodes.pack_av_latent(v_lo, a),
+                clip_context={"project_name": proj, "clip_id": "[INITIAL_GENERATION]"},
+                upscale_factor=1.0,
+            )
+            self.assertEqual(lat_p2_m3["minimax_two_pass_mode"], "split_warmup")
+            self.assertEqual(ctx_m3["two_pass_mode"], "split_warmup")
+            cid3, _, _ = saver.save_clip(
+                latent=nodes.pack_av_latent(v_lo, a),
+                project_name=proj,
+                shot_tag="Mode3",
+                clip_context=ctx_m3,
+                save_video=False,
+            )["result"]
+
+            api_all = {c["clip_id"]: c for c in get_project_clips_api(proj)["clips"]}
+            self.assertEqual(api_all[cid2]["two_pass_mode"], "truncated_x0")
+            self.assertTrue(api_all[cid2]["has_pass2"])
+            self.assertEqual(api_all[cid3]["two_pass_mode"], "split_warmup")
+            self.assertFalse(api_all[cid3]["has_pass2"])
+            self.assertIsNone(api_all[upg_cid]["two_pass_mode"])
+
 
 if __name__ == "__main__":
     unittest.main()

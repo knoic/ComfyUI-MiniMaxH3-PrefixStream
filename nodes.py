@@ -2008,11 +2008,15 @@ class MiniMaxSecondPassPrepareNode:
             height=height,
             audio_mode=audio_mode,
         )
+        detected_tp_mode = out_latent.get("minimax_two_pass_mode")
+        if isinstance(out_clip_context, dict):
+            out_clip_context = dict(out_clip_context)
+            if detected_tp_mode in ("full_refine", "truncated_x0", "split_warmup"):
+                out_clip_context["two_pass_mode"] = detected_tp_mode
         if saved_cid:
             out_latent["minimax_pass2_upgrade_clip_id"] = saved_cid
             out_latent["minimax_pass2_upgrade_project"] = saved_proj
-        elif not pass1_ended_clean and isinstance(clip_context, dict):
-            out_clip_context = dict(clip_context)
+        elif not pass1_ended_clean and isinstance(out_clip_context, dict):
             out_clip_context.pop("pass2_upgrade_clip_id", None)
             out_clip_context.pop("pass2_upgrade_project", None)
             p1_target_hw = out_latent.get("minimax_pass1_target_hw")
@@ -2709,6 +2713,12 @@ class MiniMaxClipBinSaverNode:
             except Exception:
                 return []
 
+        raw_tp_mode = (
+            (clip_context.get("two_pass_mode") if isinstance(clip_context, dict) else None)
+            or (latent.get("minimax_two_pass_mode") if isinstance(latent, dict) else None)
+        )
+        eff_tp_mode = raw_tp_mode if raw_tp_mode in ("full_refine", "truncated_x0", "split_warmup") else None
+
         if upgrade_clip_id:
             v2_upg, a2_upg = _unpack_latent(latent)
             if v2_upg is None:
@@ -2734,6 +2744,7 @@ class MiniMaxClipBinSaverNode:
                 audio_dict=audio_upg,
                 save_video=save_video,
                 prompt=prompt if isinstance(prompt, str) else str(prompt or ""),
+                two_pass_mode=eff_tp_mode,
             )
             logger.info("[Clip Bin Saver] Upgraded clip '%s' in '%s' with Pass-2 HD (%s -> %s)",
                         upgrade_clip_id, upgrade_proj, upg_meta.get("pass1_resolution"), upg_meta.get("pass2_resolution"))
@@ -2796,6 +2807,8 @@ class MiniMaxClipBinSaverNode:
             if resolved_video_name:
                 resolved_video_name = os.path.basename(resolved_video_name)
 
+        if not eff_tp_mode and merged_state.get("minimax_two_pass_mode") in ("full_refine", "truncated_x0", "split_warmup"):
+            eff_tp_mode = merged_state.get("minimax_two_pass_mode")
         meta_obj, clip_dir, preview_pil = save_clip_asset(
             video_tensor=video,
             audio_tensor=audio_lat,
@@ -2815,6 +2828,7 @@ class MiniMaxClipBinSaverNode:
             link_type=link_type,
             bridge_links=edit.rejoin if edit is not None else bridge,
             mask_original_clip_id=edit.source["clip_id"] if edit is not None and edit.source else None,
+            two_pass_mode=eff_tp_mode,
         )
 
         preview_tensor = pil_to_tensor(preview_pil)

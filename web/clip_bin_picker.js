@@ -372,8 +372,10 @@ const I18N = {
         passFilter2: "已2采",
         passBadge1: "1采",
         passBadge2: "2采 HD",
+        passBadgeSplit: "分段",
         passBadge2Title: "已二采高清：{p1} → {p2}",
         passBadge1Title: "仅一采草稿：{p1}",
+        passBadgeSplitTitle: "连续分段 1.0× (SplitWarmup)：{p1}",
         passMixedWarn: "⚠ 含 {count} 段仅1采",
         ghostBadgePass1Suffix: " · 仅1采",
         ghostBadgePass2Suffix: " · 1+2采",
@@ -432,6 +434,12 @@ const I18N = {
         passCardVideoLabel: "视频",
         p1EmptyTitle: "一采 Latent 已存档，尚未生成预览视频",
         p1EmptySub: "已保留 {res} 原始一采 latent.safetensors（{size}），可一键按需解码为视频并与二采实时对比。",
+        p1EmptySubDerived: "当前镜头来自截断 x0 二采，一采 Latent 为二采高清收敛后下采样派生的干净低清参考（{res} · {size}），可用于接续及对比。",
+        twoPassModeFull: "完整一采 + 超分精修",
+        twoPassModeTruncated: "截断 x0 + 超分精修（一采为高清派生低清）",
+        twoPassModeSplit: "连续分段 1.0× (SplitWarmup)",
+        passCardDerivedLowRes: "高清派生低清",
+        passCardSplitNoP1: "连续轨迹（无独立一采）",
         p1DecodeBtn: "⚡ 一键解码一采视频并对比",
         p1Decoding: "正在解码一采预览...",
         p1DecodeDoneToast: "✅ 一采预览解码完成",
@@ -697,8 +705,10 @@ const I18N = {
         passFilter2: "P2 HD",
         passBadge1: "P1",
         passBadge2: "P2 HD",
+        passBadgeSplit: "Split",
         passBadge2Title: "Pass 2 HD: {p1} → {p2}",
         passBadge1Title: "Pass 1 draft: {p1}",
+        passBadgeSplitTitle: "Continuous Split 1.0× (SplitWarmup): {p1}",
         passMixedWarn: "⚠ {count} P1-only",
         ghostBadgePass1Suffix: " · P1",
         ghostBadgePass2Suffix: " · 1+2 HD",
@@ -757,6 +767,12 @@ const I18N = {
         passCardVideoLabel: "Video",
         p1EmptyTitle: "Pass-1 latent archived — preview not decoded yet",
         p1EmptySub: "Original {res} latent.safetensors ({size}) is preserved. Decode it on demand to compare with Pass 2.",
+        p1EmptySubDerived: "This clip used Truncated x0 Two-Pass; the saved Pass-1 latent is a clean low-res reference derived from the converged HD result ({res} · {size}).",
+        twoPassModeFull: "Full Pass-1 + Refine",
+        twoPassModeTruncated: "Truncated x0 + Upscale (Pass-1 HD-derived)",
+        twoPassModeSplit: "Continuous Split 1.0× (SplitWarmup)",
+        passCardDerivedLowRes: "HD-derived low-res",
+        passCardSplitNoP1: "Continuous trajectory (no standalone Pass-1)",
         p1DecodeBtn: "⚡ Decode Pass-1 Preview & Compare",
         p1Decoding: "Decoding Pass-1 preview...",
         p1DecodeDoneToast: "✅ Pass-1 preview decoded",
@@ -1852,9 +1868,15 @@ function setupClipBinPickerWidget(node) {
     const clipPassTooltip = (clip) => {
         const p1 = formatRes(clip?.pass1_resolution || clip?.resolution);
         const p2 = formatRes(clip?.pass2_resolution || clip?.resolution);
-        return clip?.has_pass2
-            ? t("passBadge2Title", { p1: p1 || "?", p2: p2 || "?" })
-            : t("passBadge1Title", { p1: p1 || "?" });
+        if (clip?.has_pass2) return t("passBadge2Title", { p1: p1 || "?", p2: p2 || "?" });
+        if (clip?.two_pass_mode === "split_warmup") return t("passBadgeSplitTitle", { p1: p1 || "?" });
+        return t("passBadge1Title", { p1: p1 || "?" });
+    };
+    const twoPassModeLabel = (mode) => {
+        if (mode === "full_refine") return t("twoPassModeFull");
+        if (mode === "truncated_x0") return t("twoPassModeTruncated");
+        if (mode === "split_warmup") return t("twoPassModeSplit");
+        return "";
     };
 
     // Container DOM — Desktop Studio Shell (Left Control Rail + Full-Height Canvas)
@@ -2120,13 +2142,9 @@ function setupClipBinPickerWidget(node) {
     neighborSelect.className = "minimax-mask-neighbor";
     locks.appendChild(neighborSelect);
 
-    // 3. View & Filter Controls
-    const filterSection = document.createElement("div");
-    filterSection.className = "minimax-rail-section";
-    const filterLabel = document.createElement("div");
-    filterLabel.className = "minimax-rail-label";
-    filterLabel.textContent = t("sectionViewFilter");
-    filterSection.appendChild(filterLabel);
+    // 3. View & Filter Controls (mounted into right-column Canvas Top Bar)
+    const canvasTopBar = document.createElement("div");
+    canvasTopBar.className = "minimax-canvas-topbar";
 
     const viewToggle = document.createElement("div");
     viewToggle.className = "minimax-rail-view-grid";
@@ -2140,7 +2158,7 @@ function setupClipBinPickerWidget(node) {
     deckBtn.title = t("viewDeckTitle");
     viewToggle.appendChild(treeBtn);
     viewToggle.appendChild(deckBtn);
-    filterSection.appendChild(viewToggle);
+    canvasTopBar.appendChild(viewToggle);
 
     const searchInput = document.createElement("input");
     searchInput.type = "text";
@@ -2152,7 +2170,7 @@ function setupClipBinPickerWidget(node) {
         loadClips();
     });
     searchInput.addEventListener("keydown", (e) => e?.stopPropagation?.());
-    filterSection.appendChild(searchInput);
+    canvasTopBar.appendChild(searchInput);
 
     const ratingGroup = document.createElement("div");
     ratingGroup.className = "minimax-rail-rating-grid";
@@ -2176,7 +2194,7 @@ function setupClipBinPickerWidget(node) {
         ratingButtons.push({ btn, opt });
         ratingGroup.appendChild(btn);
     });
-    filterSection.appendChild(ratingGroup);
+    canvasTopBar.appendChild(ratingGroup);
 
     const passFilterGroup = document.createElement("div");
     passFilterGroup.className = "minimax-rail-pass-grid";
@@ -2201,7 +2219,7 @@ function setupClipBinPickerWidget(node) {
         passFilterButtons.push({ btn, opt });
         passFilterGroup.appendChild(btn);
     });
-    filterSection.appendChild(passFilterGroup);
+    canvasTopBar.appendChild(passFilterGroup);
 
     const focusPathBtn = document.createElement("button");
     focusPathBtn.className = "minimax-rail-toggle-btn";
@@ -2214,8 +2232,9 @@ function setupClipBinPickerWidget(node) {
         focusPathBtn.className = "minimax-rail-toggle-btn" + (focusPathOnly ? " active" : "");
         loadClips();
     };
-    filterSection.appendChild(focusPathBtn);
-    studioRail.appendChild(filterSection);
+    ["pointerdown", "mousedown", "wheel"].forEach(evtName => {
+        canvasTopBar.addEventListener(evtName, (e) => e?.stopPropagation?.());
+    });
 
     // Flexible spacer pushes Branch Cut, Export Card & Utilities cleanly to bottom
     const railSpacer = document.createElement("div");
@@ -2339,7 +2358,9 @@ function setupClipBinPickerWidget(node) {
     });
     advInput.addEventListener("keydown", (e) => e?.stopPropagation?.());
     advDrawer.appendChild(advInput);
-    studioRail.appendChild(advDrawer);
+    ["pointerdown", "mousedown", "wheel"].forEach(evtName => {
+        advDrawer.addEventListener(evtName, (e) => e?.stopPropagation?.());
+    });
 
     const utilRow = document.createElement("div");
     utilRow.className = "minimax-studio-util-row";
@@ -2401,7 +2422,6 @@ function setupClipBinPickerWidget(node) {
     }
     if (isTreePickerNode) {
         importBtn.className = "minimax-util-btn";
-        importBtn.style.gridColumn = "1 / -1";
         importBtn.innerText = t("importVideo");
         importBtn.onclick = () => startImport();
         utilRow.appendChild(importBtn);
@@ -2409,7 +2429,6 @@ function setupClipBinPickerWidget(node) {
     utilRow.appendChild(refreshBtn);
     utilRow.appendChild(rescanBtn);
     utilRow.appendChild(advBtn);
-    studioRail.appendChild(utilRow);
 
     // Stop ComfyUI LiteGraph pointer/wheel events from stealing focus inside left studio rail
     ["pointerdown", "mousedown", "wheel"].forEach(evtName => {
@@ -2441,7 +2460,6 @@ function setupClipBinPickerWidget(node) {
             btn.title = t(editing ? (node._minimaxMaskBackendMissing ? "maskRestart" : "maskEditMode")
                 : meta.titleKey || opt.titleKey);
         });
-        filterLabel.textContent = t("sectionViewFilter");
         treeBtn.innerText = t("viewTree");
         treeBtn.title = t("viewTreeTitle");
         deckBtn.innerText = t("viewDeck");
@@ -2519,6 +2537,10 @@ function setupClipBinPickerWidget(node) {
         passFilterButtons.forEach(({ btn, opt }) => {
             btn.className = "minimax-filter-chip" + (opt.key === passFilter ? " active" : "");
         });
+        const showPassFilter = hasTwoPass
+            || passFilter !== "all"
+            || (Array.isArray(lastLoadedClips) && lastLoadedClips.some(c => c?.has_pass2 || c?.two_pass_mode));
+        passFilterGroup.style.display = showPassFilter ? "inline-grid" : "none";
         const mVal = String(modeWidget?.value || "Auto");
         const sVal = String(selectionWidget?.value || "latest").trim().toLowerCase();
         const cutAfterVal = String(sceneCutAfterWidget?.value || "").trim();
@@ -3866,10 +3888,11 @@ function setupClipBinPickerWidget(node) {
                 ctx.restore();
             }
 
-            // Pass 1 / Pass 2 HD status pill at top-right of poster
+            // Pass 1 / Pass 2 HD / Split status pill at top-right of poster
             {
                 const isP2 = Boolean(clip.has_pass2);
-                const passText = t(isUpgradeTarget ? "passBadgeUpgrading" : (isP2 ? "passBadge2" : "passBadge1"));
+                const isSplit = !isP2 && clip.two_pass_mode === "split_warmup";
+                const passText = t(isUpgradeTarget ? "passBadgeUpgrading" : (isP2 ? "passBadge2" : (isSplit ? "passBadgeSplit" : "passBadge1")));
                 ctx.save();
                 ctx.font = "800 10px 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif";
                 const pw = Math.ceil(ctx.measureText(passText).width) + 12;
@@ -3877,12 +3900,12 @@ function setupClipBinPickerWidget(node) {
                 const px = x + TREE_CARD_W - pw - 8;
                 const py = y + 8;
                 roundRectPath(ctx, px, py, pw, ph, 5);
-                ctx.fillStyle = isUpgradeTarget ? "#0f766e" : (isP2 ? "rgba(29, 78, 216, 0.90)" : "rgba(15, 23, 42, 0.80)");
+                ctx.fillStyle = isUpgradeTarget ? "#0f766e" : (isP2 ? "rgba(29, 78, 216, 0.90)" : (isSplit ? "rgba(109, 40, 217, 0.88)" : "rgba(15, 23, 42, 0.80)"));
                 ctx.fill();
-                ctx.strokeStyle = isUpgradeTarget ? "#2dd4bf" : (isP2 ? "rgba(147, 197, 253, 0.72)" : "rgba(148, 163, 184, 0.35)");
+                ctx.strokeStyle = isUpgradeTarget ? "#2dd4bf" : (isP2 ? "rgba(147, 197, 253, 0.72)" : (isSplit ? "rgba(196, 181, 253, 0.72)" : "rgba(148, 163, 184, 0.35)"));
                 ctx.lineWidth = isUpgradeTarget ? 1.3 : 1;
                 ctx.stroke();
-                ctx.fillStyle = isUpgradeTarget ? "#f0fdfa" : (isP2 ? "#eff6ff" : "#cbd5e1");
+                ctx.fillStyle = isUpgradeTarget ? "#f0fdfa" : (isP2 ? "#eff6ff" : (isSplit ? "#f5f3ff" : "#cbd5e1"));
                 ctx.textAlign = "center";
                 ctx.textBaseline = "middle";
                 ctx.fillText(passText, px + pw / 2, py + ph / 2 + 0.5);
@@ -4774,7 +4797,21 @@ function setupClipBinPickerWidget(node) {
     ["pointerdown", "mousedown", "wheel"].forEach(evtName => {
         canvasHud.addEventListener(evtName, (e) => e?.stopPropagation?.());
     });
-    canvasStage.appendChild(canvasHud);
+
+    const canvasBottomBar = document.createElement("div");
+    canvasBottomBar.className = "minimax-canvas-bottombar";
+    const bottomLeft = document.createElement("div");
+    bottomLeft.className = "minimax-bottombar-left";
+    bottomLeft.appendChild(utilRow);
+    const bottomRight = document.createElement("div");
+    bottomRight.className = "minimax-bottombar-right";
+    bottomRight.appendChild(focusPathBtn);
+    bottomRight.appendChild(canvasHud);
+    canvasBottomBar.appendChild(bottomLeft);
+    canvasBottomBar.appendChild(bottomRight);
+    ["pointerdown", "mousedown", "wheel"].forEach(evtName => {
+        canvasBottomBar.addEventListener(evtName, (e) => e?.stopPropagation?.());
+    });
 
     function eventToCanvasCoords(e) {
         const rect = treeCanvas.getBoundingClientRect?.() || { left: 0, top: 0, width: 780, height: 560 };
@@ -5283,7 +5320,13 @@ function setupClipBinPickerWidget(node) {
         }
     });
 
-    container.appendChild(canvasStage);
+    const studioMain = document.createElement("div");
+    studioMain.className = "minimax-studio-main";
+    studioMain.appendChild(canvasTopBar);
+    studioMain.appendChild(canvasStage);
+    studioMain.appendChild(advDrawer);
+    studioMain.appendChild(canvasBottomBar);
+    container.appendChild(studioMain);
 
     function clearHoverPreview() {
         clearCanvasScrubFrame();
@@ -5458,8 +5501,8 @@ function setupClipBinPickerWidget(node) {
         canvasHud.style.display = mode === "tree" ? "inline-flex" : "none";
         focusPathBtn.style.display = mode === "tree" ? "flex" : "none";
 
-        if (mode === "tree" && (node.size[0] < 960 || node.size[1] < 960)) {
-            node.setSize([Math.max(node.size[0], 1120), Math.max(node.size[1], 1060)]);
+        if (mode === "tree" && (node.size[0] < 960 || node.size[1] < 720)) {
+            node.setSize([Math.max(node.size[0], 1120), Math.max(node.size[1], 860)]);
         }
         loadClips();
     }
@@ -6442,8 +6485,8 @@ function setupClipBinPickerWidget(node) {
 
     // Ensure spacious desktop-studio proportions
     if (isTreePickerNode) {
-        if (node.size[0] < 960 || node.size[1] < 960) {
-            node.setSize?.([Math.max(node.size[0], 1120), Math.max(node.size[1], 1060)]);
+        if (node.size[0] < 960 || node.size[1] < 720) {
+            node.setSize?.([Math.max(node.size[0], 1120), Math.max(node.size[1], 860)]);
         }
     } else if (node.size[1] > 600 && node.size[0] <= 560) {
         node.setSize?.([node.size[0] < 500 ? 540 : node.size[0], 380]);
@@ -7016,7 +7059,7 @@ function setupClipBinPickerWidget(node) {
                 p1EmptyTitle.textContent = t("p1EmptyTitle");
                 const p1EmptySub = document.createElement("div");
                 p1EmptySub.className = "minimax-p1-empty-sub";
-                p1EmptySub.textContent = t("p1EmptySub", {
+                p1EmptySub.textContent = t(clip.two_pass_mode === "truncated_x0" ? "p1EmptySubDerived" : "p1EmptySub", {
                     res: p1ResStr(),
                     size: formatBytes(clip.pass1_latent_bytes),
                 });
@@ -7170,15 +7213,25 @@ function setupClipBinPickerWidget(node) {
             const p1LatText = hasP1Lat
                 ? `${t("passCardLatentSaved")}${clip.pass1_latent_bytes ? ` · ${formatBytes(clip.pass1_latent_bytes)}` : ""}`
                 : t("passCardLatentMissing");
+            const tpMode = clip.two_pass_mode || (clip.has_pass2 ? "full_refine" : "");
+            const tpModeText = twoPassModeLabel(tpMode);
+            const isDerivedP1 = tpMode === "truncated_x0";
+            const isSplitWarmup = tpMode === "split_warmup";
             const hasP1Vid = Boolean(clip.pass1_video_url || (!clip.has_pass2 && clip.video_url));
-            const p1VidText = hasP1Vid ? t("passCardPreviewReady") : t("passCardLatentOnly");
+            const p1VidText = hasP1Vid
+                ? t("passCardPreviewReady")
+                : (isDerivedP1 ? t("passCardDerivedLowRes") : t("passCardLatentOnly"));
             const p2LatText = clip.has_pass2
                 ? `${t("passCardLatentSaved")}${clip.pass2_latent_bytes ? ` · ${formatBytes(clip.pass2_latent_bytes)}` : ""}`
-                : t("passCardNotRun");
+                : (isSplitWarmup ? t("passCardSplitNoP1") : t("passCardNotRun"));
             const p2VidText = clip.has_pass2
                 ? `${t("passCardHdReady")}${clip.video_bytes ? ` · ${formatBytes(clip.video_bytes)}` : ""}`
-                : "—";
+                : (isSplitWarmup ? t("passCardPreviewReady") : "—");
+            const modeBannerHtml = tpModeText
+                ? `<div class="minimax-pass-mode-banner is-${escapeHTML(tpMode)}">${escapeHTML(tpModeText)}</div>`
+                : "";
             passCard.innerHTML = `
+                ${modeBannerHtml}
                 <div class="minimax-pass-card-grid">
                     <div class="minimax-pass-col is-p1">
                         <div class="minimax-pass-col-title">${escapeHTML(t("passCardP1Title"))}</div>
@@ -8065,9 +8118,10 @@ function setupClipBinPickerWidget(node) {
 
             {
                 const isUpgradeTarget = spec?.kind === "pass2_upgrade" && spec?.upgradeTargetClip?.clip_id === clip.clip_id;
+                const isSplit = !clip.has_pass2 && clip.two_pass_mode === "split_warmup";
                 const passBadge = document.createElement("div");
-                passBadge.className = "minimax-pass-badge " + (isUpgradeTarget ? "is-upgrading" : (clip.has_pass2 ? "is-pass2" : "is-pass1"));
-                passBadge.innerText = t(isUpgradeTarget ? "passBadgeUpgrading" : (clip.has_pass2 ? "passBadge2" : "passBadge1"));
+                passBadge.className = "minimax-pass-badge " + (isUpgradeTarget ? "is-upgrading" : (clip.has_pass2 ? "is-pass2" : (isSplit ? "is-split" : "is-pass1")));
+                passBadge.innerText = t(isUpgradeTarget ? "passBadgeUpgrading" : (clip.has_pass2 ? "passBadge2" : (isSplit ? "passBadgeSplit" : "passBadge1")));
                 passBadge.title = clipPassTooltip(clip);
                 thumbWrap.appendChild(passBadge);
                 if (isUpgradeTarget) {

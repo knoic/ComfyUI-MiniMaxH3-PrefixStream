@@ -260,6 +260,7 @@ def _get_single_project_clips_locked(project_name: str) -> Dict[str, Any]:
         enriched["pass1_latent_bytes"] = pass1_latent_bytes
         enriched["has_pass2_latent"] = has_pass2_latent
         enriched["pass2_latent_bytes"] = pass2_latent_bytes
+        enriched["two_pass_mode"] = enriched.get("two_pass_mode") or ("full_refine" if enriched.get("has_pass2") else None)
         enriched["has_pass1_video"] = has_pass1_video
         enriched["pass1_video_file"] = p1_video_file if has_pass1_video else ""
         enriched["pass1_video_url"] = _clip_asset_url(p_name, clip_id, p1_video_file, p1_video_disk_path) if has_pass1_video else ""
