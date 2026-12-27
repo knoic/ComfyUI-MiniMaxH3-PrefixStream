@@ -115,7 +115,7 @@ class TestClipBin(unittest.TestCase):
             )
 
             assert "result" in res_pick and "ui" in res_pick
-            out_latent, tail_frame, first_frame, prompt_str, loaded_id, lineage_json, clip_ctx = res_pick["result"]
+            out_latent, tail_frame, first_frame, prompt_str, loaded_id, lineage_json, clip_ctx, _ = res_pick["result"]
 
             assert loaded_id == clip_id
             assert prompt_str == "A spaceship descending through clouds"
@@ -183,7 +183,7 @@ class TestClipBin(unittest.TestCase):
                 filter_rating="All (1-5 ⭐)",
                 clip_selection=clip_id
             )
-            out_latent, tail_frame, first_frame, prompt_str, loaded_id, lineage_json, clip_ctx = res_pick["result"]
+            out_latent, tail_frame, first_frame, prompt_str, loaded_id, lineage_json, clip_ctx, _ = res_pick["result"]
             assert loaded_id == clip_id
             assert tail_frame.ndim == 4
             assert clip_ctx["project_name"] == "CyberCity"
@@ -602,7 +602,7 @@ class TestClipBin(unittest.TestCase):
                 clip_selection=root_id,
                 branch_cut_frames=73,
             )["result"]
-            cut_lat, _, _, _, picked_id, _, clip_ctx = res_pick
+            cut_lat, _, _, _, picked_id, _, clip_ctx, _ = res_pick
             self.assertEqual(picked_id, root_id)
             cut_v, cut_a = nodes._unpack_latent(cut_lat)
             self.assertEqual(cut_v.shape[2], 22)
@@ -686,7 +686,7 @@ class TestClipBin(unittest.TestCase):
                 clip_selection="initial",
                 scene_cut_after_id=c1_id,
             )["result"]
-            picked_lat, _, _, _, picked_id, cut_lineage, initial_ctx = cut_res
+            picked_lat, _, _, _, picked_id, cut_lineage, initial_ctx, _ = cut_res
             self.assertIsNone(picked_lat)
             self.assertEqual(picked_id, "[INITIAL_GENERATION]")
             self.assertEqual(initial_ctx["scene_cut_parent_id"], c1_id)
@@ -713,7 +713,7 @@ class TestClipBin(unittest.TestCase):
                 project_name="SceneCutProj",
                 clip_selection=c2_id,
             )["result"]
-            lat2_out, _, _, _, _, _, ctx2 = pick2
+            lat2_out, _, _, _, _, _, ctx2, _ = pick2
             self.assertEqual(ctx2["clip_id"], c2_id)
             self.assertNotIn(nodes.SINK_ANCHORS_KEY, lat2_out)
 

@@ -25,8 +25,10 @@ from typing import Dict, Any, List, Optional, Tuple
 
 import torch
 from .video_path_security import VIDEO_EXTENSIONS
-from .continuation_state import encode_state, decode_state
+from .continuation_state import PASS1_VIDEO_KEY, encode_state, decode_state
 from .clip_bin_storage import get_bin_root
+
+PASS2_LATENT_FILENAME = "pass2_latent.safetensors"
 try:
     import numpy as np
 except ImportError:
@@ -127,6 +129,121 @@ class ClipMeta:
     minimax_identity_refs_json: str = "[]"
     minimax_sink_anchors_json: str = "[]"
     import_info: Optional[Dict[str, Any]] = None
+    has_pass2: bool = False
+    pass1_resolution: Optional[List[int]] = None
+    pass2_resolution: Optional[List[int]] = None
+    pass1_video_file: Optional[str] = None
+
+
+_LAST_H3_VIDEO_VAE: Any = None
+_LAST_H3_AUDIO_VAE: Any = None
+
+
+def register_last_h3_vaes(video_vae: Any, audio_vae: Any = None) -> None:
+    """Cache the most recently used H3 Video/Audio VAEs for on-demand Pass-1 previews."""
+    global _LAST_H3_VIDEO_VAE, _LAST_H3_AUDIO_VAE
+    if video_vae is not None:
+        _LAST_H3_VIDEO_VAE = video_vae
+    if audio_vae is not None:
+        _LAST_H3_AUDIO_VAE = audio_vae
+
+
+def get_last_h3_vaes() -> Tuple[Any, Any]:
+    return _LAST_H3_VIDEO_VAE, _LAST_H3_AUDIO_VAE
+
+
+def _latent_pixel_resolution_from_shape(shape: Any) -> Optional[List[int]]:
+    if not shape or len(shape) != 5:
+        return None
+    try:
+        ch, h, w = int(shape[1]), int(shape[3]), int(shape[4])
+    except (TypeError, ValueError):
+        return None
+    if h <= 0 or w <= 0:
+        return None
+    scale = 16 if ch == 24 else 8
+    return [w * scale, h * scale]
+
+
+def _latent_pixel_resolution(tensor: torch.Tensor) -> List[int]:
+    if not torch.is_tensor(tensor) or tensor.ndim != 5:
+        return [0, 0]
+    res = _latent_pixel_resolution_from_shape(tuple(tensor.shape))
+    return res if res is not None else [0, 0]
+
+
+def _peek_video_shape_from_file(path: str) -> Optional[List[int]]:
+    if not path or not os.path.isfile(path):
+        return None
+    try:
+        with open(path, "rb") as fh:
+            hdr_len_bytes = fh.read(8)
+            if len(hdr_len_bytes) == 8:
+                hdr_len = int.from_bytes(hdr_len_bytes, "little", signed=False)
+                if 2 <= hdr_len <= 16 * 1024 * 1024:
+                    hdr = json.loads(fh.read(hdr_len).decode("utf-8"))
+                    vid_info = hdr.get("video") if isinstance(hdr, dict) else None
+                    shape = vid_info.get("shape") if isinstance(vid_info, dict) else None
+                    if isinstance(shape, list) and len(shape) == 5:
+                        return [int(x) for x in shape]
+    except Exception:
+        pass
+    try:
+        if st_load is not None:
+            tensors = st_load(path, device="cpu")
+        else:
+            tensors = torch.load(path, map_location="cpu")
+        vid = tensors.get("video") if isinstance(tensors, dict) else None
+        if torch.is_tensor(vid) and vid.ndim == 5:
+            return [int(x) for x in vid.shape]
+    except Exception:
+        pass
+    return None
+
+
+def _load_latent_file(path: str) -> Dict[str, Any]:
+    if st_load is not None:
+        return st_load(path, device="cpu")
+    try:
+        return torch.load(path, map_location="cpu")
+    except RuntimeError as exc:
+        if "safetensors is not installed" in str(exc):
+            with open(path, "rb") as f:
+                return torch.load(f, map_location="cpu")
+        raise
+
+
+def _save_latent_file(tensors: Dict[str, Any], path: str, metadata: Optional[Dict[str, str]] = None) -> None:
+    tmp_path = path + ".tmp"
+    try:
+        if st_save is not None:
+            st_save(tensors, tmp_path, metadata=metadata or {})
+        else:
+            torch.save(tensors, tmp_path)
+        os.replace(tmp_path, path)
+    finally:
+        if os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+
+
+def _sync_pass2_meta_fields(clip_dir: str, meta: Dict[str, Any]) -> Dict[str, Any]:
+    p1_shape = _peek_video_shape_from_file(os.path.join(clip_dir, "latent.safetensors"))
+    p2_path = os.path.join(clip_dir, PASS2_LATENT_FILENAME)
+    p2_shape = _peek_video_shape_from_file(p2_path) if os.path.isfile(p2_path) else None
+    if p1_shape is not None:
+        meta["pass1_resolution"] = _latent_pixel_resolution_from_shape(p1_shape)
+    elif meta.get("pass1_resolution") is None and meta.get("resolution"):
+        meta["pass1_resolution"] = list(meta["resolution"])
+    if p2_shape is not None:
+        meta["has_pass2"] = True
+        meta["pass2_resolution"] = _latent_pixel_resolution_from_shape(p2_shape)
+    else:
+        meta["has_pass2"] = False
+        meta["pass2_resolution"] = None
+    return meta
 
 
 def get_base_bin_dir() -> str:
@@ -239,10 +356,23 @@ def rebuild_project_index(project_name: str) -> Dict[str, Any]:
                                     break
                             if not meta.get("has_video"):
                                 for f_name in os.listdir(entry_path):
-                                    if f_name.lower().endswith(VIDEO_EXTENSIONS):
+                                    low_fn = f_name.lower()
+                                    if low_fn.startswith("video_pass1."):
+                                        continue
+                                    if low_fn.endswith(VIDEO_EXTENSIONS):
                                         meta["has_video"] = True
                                         meta["video_file"] = f_name
                                         break
+
+                        p1_vfile = str(meta.get("pass1_video_file") or "").strip()
+                        if not p1_vfile or not os.path.isfile(os.path.join(entry_path, p1_vfile)):
+                            p1_vfile = ""
+                            for ext in VIDEO_EXTENSIONS:
+                                cand = f"video_pass1{ext}"
+                                if os.path.isfile(os.path.join(entry_path, cand)):
+                                    p1_vfile = cand
+                                    break
+                        meta["pass1_video_file"] = p1_vfile or None
 
                         # Auto-heal: if no video in clip dir, try to restore from associated_video_path
                         if not meta.get("has_video") and meta.get("associated_video_path"):
@@ -261,6 +391,7 @@ def rebuild_project_index(project_name: str) -> Dict[str, Any]:
                                     except Exception:
                                         pass
 
+                        _sync_pass2_meta_fields(entry_path, meta)
                         meta["clip_id"] = entry
                         clips.append(meta)
                     except Exception:
@@ -568,6 +699,7 @@ def save_clip_asset(
     bridge_links: Optional[Dict[str, Any]] = None,
     import_info: Optional[Dict[str, Any]] = None,
     mask_original_clip_id: Optional[str] = None,
+    pass2_video_tensor: Optional[torch.Tensor] = None,
 ) -> Tuple[ClipMeta, str, Image.Image]:
     """Packages and persists a complete MiniMax Clip Bin asset.
     
@@ -643,7 +775,37 @@ def save_clip_asset(
         frame_count = latent_frame_count
     duration = round(frame_count / float(fps), 2)
 
-    tensors = {"video": video_cpu}
+    raw_p1 = (continuation_state or {}).get(PASS1_VIDEO_KEY)
+    has_explicit_pass2 = (
+        torch.is_tensor(pass2_video_tensor)
+        and pass2_video_tensor.ndim == 5
+        and int(pass2_video_tensor.shape[2]) == int(video_cpu.shape[2])
+    )
+    has_distinct_pass1 = (
+        not has_explicit_pass2
+        and torch.is_tensor(raw_p1)
+        and raw_p1.ndim == 5
+        and int(raw_p1.shape[2]) == int(video_cpu.shape[2])
+        and (
+            tuple(raw_p1.shape[3:]) != tuple(video_cpu.shape[3:])
+            or not torch.equal(raw_p1.detach().cpu(), video_cpu)
+        )
+    )
+    if has_explicit_pass2:
+        primary_video_cpu = video_cpu
+        pass2_video_cpu = pass2_video_tensor.detach().cpu().contiguous()
+        has_pass2 = True
+    elif has_distinct_pass1:
+        primary_video_cpu = raw_p1.detach().cpu().contiguous()
+        pass2_video_cpu = video_cpu
+        has_pass2 = True
+    else:
+        primary_video_cpu = video_cpu
+        pass2_video_cpu = None
+        has_pass2 = False
+    delivered_video_cpu = pass2_video_cpu if has_pass2 else primary_video_cpu
+
+    tensors = {"video": primary_video_cpu}
     if audio_cpu is not None:
         tensors["audio"] = audio_cpu
     state_tensors, state_metadata = encode_state(continuation_state or {})
@@ -660,6 +822,8 @@ def save_clip_asset(
         raw_pref_audio = state_metadata.get("minimax_prefix_audio_ticks")
     prefix_audio_ticks_val = int(raw_pref_audio) if raw_pref_audio is not None and str(raw_pref_audio).strip() != "" else None
 
+    p1_res = _latent_pixel_resolution(primary_video_cpu)
+    p2_res = _latent_pixel_resolution(pass2_video_cpu) if has_pass2 else None
     norm_link_type = "scene_cut" if (parent_clip_id and str(link_type or "").strip() == "scene_cut") else "continue"
     meta_obj = ClipMeta(
         clip_id=clip_id,
@@ -672,10 +836,10 @@ def save_clip_asset(
         latent_frames=latent_frame_count,
         duration_seconds=duration,
         resolution=([images.shape[2], images.shape[1]] if import_info else
-                    [video_cpu.shape[4] * 8, video_cpu.shape[3] * 8]),
+                    _latent_pixel_resolution(delivered_video_cpu)),
         import_info=import_info,
         fps=fps,
-        video_shape=list(video_cpu.shape),
+        video_shape=list(delivered_video_cpu.shape),
         audio_shape=list(audio_cpu.shape) if audio_cpu is not None else None,
         parent_clip_id=parent_clip_id if parent_clip_id else None,
         link_type=norm_link_type,
@@ -695,24 +859,37 @@ def save_clip_asset(
         bridge_rejoin_overlap_frames=bridge_links["bridge_rejoin_overlap_frames"] if bridge_links else None,
         minimax_identity_refs_json=state_metadata["minimax_identity_refs_json"],
         minimax_sink_anchors_json=state_metadata.get("minimax_sink_anchors_json", "[]"),
+        has_pass2=has_pass2,
+        pass1_resolution=p1_res,
+        pass2_resolution=p2_res,
     )
 
-    if st_save is not None:
-        st_save(
-            tensors,
-            latent_file,
+    _save_latent_file(
+        tensors,
+        latent_file,
+        metadata={
+            "clip_id": clip_id,
+            "project_name": project_name,
+            "shot_tag": shot_tag,
+            "frame_count": str(frame_count),
+            "latent_frame_count": str(latent_frame_count),
+            "created_at": time_display,
+            **state_metadata,
+        },
+    )
+
+    if has_pass2:
+        pass2_file = os.path.join(clip_dir, PASS2_LATENT_FILENAME)
+        _save_latent_file(
+            {"video": pass2_video_cpu},
+            pass2_file,
             metadata={
                 "clip_id": clip_id,
                 "project_name": project_name,
                 "shot_tag": shot_tag,
-                "frame_count": str(frame_count),
-                "latent_frame_count": str(latent_frame_count),
                 "created_at": time_display,
-                **state_metadata,
-            }
+            },
         )
-    else:
-        torch.save(tensors, latent_file)
 
     # 2. Extract and save First Frame & Tail Frame
     first_path = os.path.join(clip_dir, "first_frame.png")
@@ -794,13 +971,11 @@ def save_clip_asset(
 
 
 @project_locked
-def load_clip_asset(project_name: str, clip_id: str) -> Tuple[torch.Tensor, Optional[torch.Tensor], torch.Tensor, torch.Tensor, Dict[str, Any]]:
-    """Loads a clip asset completely from disk.
-    
-    Returns:
-        (video_tensor, audio_tensor, tail_frame_tensor, first_frame_tensor, meta_dict)
-    """
-    project_dir = get_project_dir(project_name)
+def load_clip_pass_pair(
+    project_name: str, clip_id: str
+) -> Tuple[torch.Tensor, Optional[torch.Tensor], Optional[torch.Tensor], torch.Tensor, torch.Tensor, Dict[str, Any]]:
+    """Loads Pass-1 video, optional Pass-2 video, audio, thumbnails, and metadata from disk."""
+    get_project_dir(project_name)
     clip_dir = get_clip_dir(project_name, clip_id)
     if not os.path.isdir(clip_dir):
         raise FileNotFoundError(f"[Clip Bin] Asset directory not found: '{clip_dir}'")
@@ -809,44 +984,30 @@ def load_clip_asset(project_name: str, clip_id: str) -> Tuple[torch.Tensor, Opti
     if not os.path.isfile(latent_file):
         raise FileNotFoundError(f"[Clip Bin] Latent file not found: '{latent_file}'")
 
-    if st_load is not None:
-        tensors = st_load(latent_file, device="cpu")
-    else:
-        try:
-            tensors = torch.load(latent_file, map_location="cpu")
-        except RuntimeError as exc:
-            if "safetensors is not installed" in str(exc):
-                with open(latent_file, "rb") as f:
-                    tensors = torch.load(f, map_location="cpu")
-            else:
-                raise
-
-
+    tensors = _load_latent_file(latent_file)
     if "video" not in tensors:
         raise ValueError(f"[Clip Bin] '{latent_file}' does not contain 'video' tensor.")
 
-    video = tensors["video"]
+    p1_video = tensors["video"]
     audio = tensors.get("audio", None)
+    p2_video: Optional[torch.Tensor] = None
 
-    # Load images
+    pass2_file = os.path.join(clip_dir, PASS2_LATENT_FILENAME)
+    if os.path.isfile(pass2_file):
+        p2_tensors = _load_latent_file(pass2_file)
+        p2_vid = p2_tensors.get("video") if isinstance(p2_tensors, dict) else None
+        if torch.is_tensor(p2_vid) and p2_vid.ndim == 5:
+            p2_video = p2_vid
+
     first_path = os.path.join(clip_dir, "first_frame.png")
     tail_path = os.path.join(clip_dir, "tail_frame.png")
-
-    if os.path.isfile(tail_path):
-        tail_pil = Image.open(tail_path)
-    else:
-        tail_pil = create_placeholder_card("Tail Frame", clip_id)
+    tail_pil = Image.open(tail_path) if os.path.isfile(tail_path) else create_placeholder_card("Tail Frame", clip_id)
     tail_tensor = pil_to_tensor(tail_pil)
-
-    if os.path.isfile(first_path):
-        first_pil = Image.open(first_path)
-    else:
-        first_pil = create_placeholder_card("First Frame", clip_id)
+    first_pil = Image.open(first_path) if os.path.isfile(first_path) else create_placeholder_card("First Frame", clip_id)
     first_tensor = pil_to_tensor(first_pil)
 
-    # Load meta
     meta_json_path = os.path.join(clip_dir, "meta.json")
-    meta_dict = {}
+    meta_dict: Dict[str, Any] = {}
     if os.path.isfile(meta_json_path):
         try:
             with open(meta_json_path, "r", encoding="utf-8") as f:
@@ -855,7 +1016,520 @@ def load_clip_asset(project_name: str, clip_id: str) -> Tuple[torch.Tensor, Opti
             pass
 
     meta_dict.update(decode_state(tensors, meta_dict))
+    has_p2 = p2_video is not None
+    meta_dict["has_pass2"] = has_p2
+    meta_dict["pass1_resolution"] = _latent_pixel_resolution(p1_video)
+    meta_dict["pass2_resolution"] = _latent_pixel_resolution(p2_video) if has_p2 else None
+    if has_p2:
+        meta_dict[PASS1_VIDEO_KEY] = p1_video
+    return p1_video, p2_video, audio, tail_tensor, first_tensor, meta_dict
+
+
+@project_locked
+def load_clip_asset(
+    project_name: str, clip_id: str, prefer_pass2: bool = True
+) -> Tuple[torch.Tensor, Optional[torch.Tensor], torch.Tensor, torch.Tensor, Dict[str, Any]]:
+    """Loads a clip asset completely from disk.
+
+    When ``prefer_pass2`` is True (default), returns Pass-2 High-Res video if present
+    while keeping Pass-1 exposed in ``meta_dict[PASS1_VIDEO_KEY]``.
+    """
+    p1_video, p2_video, audio, tail_tensor, first_tensor, meta_dict = load_clip_pass_pair(project_name, clip_id)
+    video = p2_video if (prefer_pass2 and p2_video is not None) else p1_video
     return video, audio, tail_tensor, first_tensor, meta_dict
+
+
+@project_locked
+def save_pass2_for_existing_clip(
+    project_name: str,
+    clip_id: str,
+    video_tensor: torch.Tensor,
+    audio_tensor: Optional[torch.Tensor] = None,
+    images: Optional[torch.Tensor] = None,
+    associated_video_path: Optional[str] = None,
+    raw_video_source: Any = None,
+    audio_dict: Optional[Dict[str, Any]] = None,
+    save_video: bool = True,
+    fps: float = 24.0,
+    prompt: Optional[str] = None,
+) -> Tuple[Dict[str, Any], str, Image.Image]:
+    """Upgrades an existing clip in place by writing pass2_latent.safetensors without altering Pass 1 or lineage."""
+    if not torch.is_tensor(video_tensor) or video_tensor.ndim != 5:
+        raise ValueError("save_pass2_for_existing_clip requires a 5D video tensor.")
+    clip_dir = get_clip_dir(project_name, clip_id, ensure=False)
+    if not os.path.isdir(clip_dir):
+        raise FileNotFoundError(f"[Clip Bin] Asset directory not found: '{clip_dir}'")
+    latent_file = os.path.join(clip_dir, "latent.safetensors")
+    if not os.path.isfile(latent_file):
+        raise FileNotFoundError(f"[Clip Bin] Pass-1 latent not found: '{latent_file}'")
+
+    p1_shape = _peek_video_shape_from_file(latent_file)
+    p2_cpu = video_tensor.detach().cpu().contiguous()
+    if p1_shape is not None and int(p1_shape[2]) != int(p2_cpu.shape[2]):
+        raise ValueError(
+            f"Pass-2 temporal length mismatch for '{clip_id}': pass1 T={p1_shape[2]}, pass2 T={p2_cpu.shape[2]}"
+        )
+
+    meta_json_path = os.path.join(clip_dir, "meta.json")
+    meta_dict: Dict[str, Any] = {}
+    if os.path.isfile(meta_json_path):
+        with open(meta_json_path, "r", encoding="utf-8") as f:
+            meta_dict = json.load(f)
+
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    pass2_file = os.path.join(clip_dir, PASS2_LATENT_FILENAME)
+    _save_latent_file(
+        {"video": p2_cpu},
+        pass2_file,
+        metadata={
+            "clip_id": clip_id,
+            "project_name": project_name,
+            "shot_tag": str(meta_dict.get("shot_tag") or ""),
+            "created_at": now_str,
+        },
+    )
+
+    first_path = os.path.join(clip_dir, "first_frame.png")
+    tail_path = os.path.join(clip_dir, "tail_frame.png")
+    preview_path = os.path.join(clip_dir, "preview.png")
+    if not meta_dict.get("has_pass2"):
+        existing_v = str(meta_dict.get("video_file") or "").strip()
+        if not existing_v or not os.path.isfile(os.path.join(clip_dir, existing_v)):
+            for cand in ("video.mp4", "video.webm", "video.mov", "video.mkv"):
+                if os.path.isfile(os.path.join(clip_dir, cand)):
+                    existing_v = cand
+                    break
+        if existing_v and os.path.isfile(os.path.join(clip_dir, existing_v)):
+            ext = os.path.splitext(existing_v)[1].lower()
+            p1_vname = f"video_pass1{ext}"
+            p1_vpath = os.path.join(clip_dir, p1_vname)
+            if not os.path.isfile(p1_vpath):
+                try:
+                    shutil.copy2(os.path.join(clip_dir, existing_v), p1_vpath)
+                except Exception as exc:
+                    logger.warning("[Clip Bin] Failed to back up Pass-1 video for '%s': %s", clip_id, exc)
+            if os.path.isfile(p1_vpath):
+                meta_dict["pass1_video_file"] = p1_vname
+        if meta_dict.get("has_video"):
+            for src_n, dst_n in (("first_frame.png", "pass1_first_frame.png"), ("tail_frame.png", "pass1_tail_frame.png")):
+                src_p = os.path.join(clip_dir, src_n)
+                dst_p = os.path.join(clip_dir, dst_n)
+                if os.path.isfile(src_p) and not os.path.isfile(dst_p):
+                    try:
+                        shutil.copy2(src_p, dst_p)
+                    except Exception:
+                        pass
+    if images is not None and isinstance(images, torch.Tensor) and images.ndim == 4 and len(images) > 0:
+        first_pil = tensor_to_pil(images[0])
+        tail_pil = tensor_to_pil(images[-1])
+        first_pil.save(first_path, "PNG")
+        tail_pil.save(tail_path, "PNG")
+        preview_pil = create_side_by_side_preview(first_pil, tail_pil)
+        preview_pil.save(preview_path, "PNG")
+    elif os.path.isfile(preview_path):
+        preview_pil = Image.open(preview_path).convert("RGB")
+    else:
+        preview_pil = create_placeholder_card(str(meta_dict.get("shot_tag") or clip_id), "Pass 2 HD")
+
+    if save_video:
+        video_saved = False
+        saved_video_filename = meta_dict.get("video_file")
+        video_src_input = raw_video_source if raw_video_source is not None and str(raw_video_source).strip() else associated_video_path
+        src_video = resolve_source_video_path(video_src_input)
+        if src_video and os.path.isfile(src_video):
+            ext = os.path.splitext(src_video)[1].lower()
+            if ext in VIDEO_EXTENSIONS:
+                dest_video = os.path.join(clip_dir, f"video{ext}")
+                try:
+                    shutil.copy2(src_video, dest_video)
+                    video_saved = True
+                    saved_video_filename = f"video{ext}"
+                    meta_dict["associated_video_path"] = os.path.basename(src_video)
+                except Exception as e:
+                    logger.warning("[Clip Bin] Failed to copy Pass-2 source video from '%s': %s", src_video, e)
+        if not video_saved and images is not None and isinstance(images, torch.Tensor) and images.ndim == 4 and len(images) > 0:
+            dest_video = os.path.join(clip_dir, "video.mp4")
+            if encode_images_to_mp4(images, dest_video, fps=float(meta_dict.get("fps") or fps), audio_dict=audio_dict):
+                video_saved = True
+                saved_video_filename = "video.mp4"
+        if video_saved:
+            meta_dict["has_video"] = True
+            meta_dict["video_file"] = saved_video_filename
+
+    p1_res = _latent_pixel_resolution_from_shape(p1_shape) if p1_shape is not None else meta_dict.get("pass1_resolution") or meta_dict.get("resolution")
+    p2_res = _latent_pixel_resolution(p2_cpu)
+    meta_dict["has_pass2"] = True
+    meta_dict["pass1_resolution"] = p1_res
+    meta_dict["pass2_resolution"] = p2_res
+    meta_dict["video_shape"] = list(p2_cpu.shape)
+    if not meta_dict.get("import_info"):
+        meta_dict["resolution"] = p2_res
+    if prompt is not None and str(prompt).strip() and not str(meta_dict.get("prompt") or "").strip():
+        meta_dict["prompt"] = str(prompt)
+    atomic_write_json(meta_json_path, meta_dict)
+
+    idx = load_project_index(project_name)
+    updated_clips = []
+    found = False
+    for c in idx.get("clips", []):
+        if c.get("clip_id") == clip_id:
+            updated_clips.append(dict(meta_dict))
+            found = True
+        else:
+            updated_clips.append(c)
+    if not found:
+        updated_clips.insert(0, dict(meta_dict))
+    idx["clips"] = updated_clips
+    idx["total_clips"] = len(updated_clips)
+    idx["last_updated"] = now_str
+    save_project_index(project_name, idx)
+
+    logger.info("[Clip Bin] Upgraded '%s' in '%s' with pass2_latent.safetensors (%s -> %s)", clip_id, project_name, p1_res, p2_res)
+    return meta_dict, clip_dir, preview_pil
+
+
+@project_locked
+def delete_pass2_for_clip(project_name: str, clip_id: str) -> Dict[str, Any]:
+    """Removes pass2_latent.safetensors for a clip and cleanly reverts its metadata back to Pass 1."""
+    clip_dir = get_clip_dir(project_name, clip_id, ensure=False)
+    if not os.path.isdir(clip_dir):
+        raise FileNotFoundError(f"[Clip Bin] Asset directory not found: '{clip_dir}'")
+    latent_file = os.path.join(clip_dir, "latent.safetensors")
+    if not os.path.isfile(latent_file):
+        raise FileNotFoundError(f"[Clip Bin] Pass-1 latent not found: '{latent_file}'")
+
+    pass2_file = os.path.join(clip_dir, PASS2_LATENT_FILENAME)
+    if os.path.isfile(pass2_file):
+        os.remove(pass2_file)
+
+    meta_json_path = os.path.join(clip_dir, "meta.json")
+    meta_dict: Dict[str, Any] = {}
+    if os.path.isfile(meta_json_path):
+        with open(meta_json_path, "r", encoding="utf-8") as f:
+            meta_dict = json.load(f)
+
+    p1_shape = _peek_video_shape_from_file(latent_file)
+    p1_res = _latent_pixel_resolution_from_shape(p1_shape) if p1_shape is not None else meta_dict.get("pass1_resolution") or meta_dict.get("resolution")
+    p1_vname = str(meta_dict.get("pass1_video_file") or "").strip()
+    if not p1_vname or not os.path.isfile(os.path.join(clip_dir, p1_vname)):
+        p1_vname = ""
+        for ext in VIDEO_EXTENSIONS:
+            cand = f"video_pass1{ext}"
+            if os.path.isfile(os.path.join(clip_dir, cand)):
+                p1_vname = cand
+                break
+    if p1_vname and os.path.isfile(os.path.join(clip_dir, p1_vname)):
+        ext = os.path.splitext(p1_vname)[1].lower()
+        restored_vname = f"video{ext}"
+        try:
+            shutil.copy2(os.path.join(clip_dir, p1_vname), os.path.join(clip_dir, restored_vname))
+            meta_dict["video_file"] = restored_vname
+            meta_dict["has_video"] = True
+        except Exception as exc:
+            logger.warning("[Clip Bin] Failed to restore Pass-1 video for '%s': %s", clip_id, exc)
+    p1_first = os.path.join(clip_dir, "pass1_first_frame.png")
+    p1_tail = os.path.join(clip_dir, "pass1_tail_frame.png")
+    if os.path.isfile(p1_first):
+        try:
+            shutil.copy2(p1_first, os.path.join(clip_dir, "first_frame.png"))
+        except Exception:
+            pass
+    if os.path.isfile(p1_tail):
+        try:
+            shutil.copy2(p1_tail, os.path.join(clip_dir, "tail_frame.png"))
+        except Exception:
+            pass
+    if os.path.isfile(p1_first) and os.path.isfile(p1_tail):
+        try:
+            with Image.open(p1_first) as fi, Image.open(p1_tail) as ti:
+                create_side_by_side_preview(fi.convert("RGB"), ti.convert("RGB")).save(
+                    os.path.join(clip_dir, "preview.png"), "PNG"
+                )
+        except Exception:
+            pass
+    meta_dict["has_pass2"] = False
+    meta_dict["pass2_resolution"] = None
+    meta_dict["pass1_resolution"] = p1_res
+    if p1_shape is not None:
+        meta_dict["video_shape"] = list(p1_shape)
+    if not meta_dict.get("import_info") and p1_res is not None:
+        meta_dict["resolution"] = list(p1_res)
+    atomic_write_json(meta_json_path, meta_dict)
+
+    idx = load_project_index(project_name)
+    idx["clips"] = [dict(meta_dict) if c.get("clip_id") == clip_id else c for c in idx.get("clips", [])]
+    idx["last_updated"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    save_project_index(project_name, idx)
+
+    logger.info("[Clip Bin] Removed pass2_latent.safetensors for '%s' in '%s'; reverted to Pass 1 (%s)", clip_id, project_name, p1_res)
+    return meta_dict
+
+
+def _mux_audio_into_mp4(video_mp4_path: str, audio_source_path: str) -> bool:
+    """Best-effort copy audio track from Pass-2 video into a silent Pass-1 preview MP4."""
+    if not video_mp4_path or not audio_source_path or not os.path.isfile(audio_source_path):
+        return False
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        from .timeline_session_manager import get_ffmpeg_path
+        ffmpeg_bin = get_ffmpeg_path()
+    if not ffmpeg_bin:
+        return False
+    tmp_path = video_mp4_path + ".mux.tmp.mp4"
+    cmd = [
+        ffmpeg_bin, "-y",
+        "-i", video_mp4_path,
+        "-i", audio_source_path,
+        "-map", "0:v:0",
+        "-map", "1:a:0?",
+        "-c:v", "copy",
+        "-c:a", "copy",
+        "-shortest",
+        "-movflags", "+faststart",
+        tmp_path,
+    ]
+    try:
+        res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+        if res.returncode == 0 and os.path.isfile(tmp_path) and os.path.getsize(tmp_path) > 0:
+            os.replace(tmp_path, video_mp4_path)
+            return True
+    except Exception as exc:
+        logger.debug("[Clip Bin] Audio mux skipped for Pass-1 preview: %s", exc)
+    if os.path.exists(tmp_path):
+        try:
+            os.remove(tmp_path)
+        except OSError:
+            pass
+    return False
+
+
+def _free_comfy_vram(unload_models: bool = False) -> None:
+    """Release cached ComfyUI models and CUDA allocator blocks (safe on CPU-only/tests)."""
+    import gc
+    gc.collect()
+    try:
+        import comfy.model_management as _mm
+        if unload_models and hasattr(_mm, "unload_all_models"):
+            _mm.unload_all_models()
+        if hasattr(_mm, "soft_empty_cache"):
+            _mm.soft_empty_cache()
+    except Exception:
+        pass
+    try:
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:
+        pass
+
+
+def _is_oom_error(exc: BaseException) -> bool:
+    oom_cls = getattr(torch.cuda, "OutOfMemoryError", ())
+    if oom_cls and isinstance(exc, oom_cls):
+        return True
+    return "out of memory" in str(exc).lower()
+
+
+class _TiledVAEProxy:
+    """Adapter forwarding .decode() to .decode_tiled() while preserving attribute lookup."""
+
+    def __init__(self, vae: Any, tile_x: int = 512, tile_y: int = 512, overlap: int = 64):
+        self._vae = vae
+        self._tile_x = tile_x
+        self._tile_y = tile_y
+        self._overlap = overlap
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._vae, name)
+
+    def decode(self, samples: Any) -> Any:
+        try:
+            return self._vae.decode_tiled(
+                samples,
+                tile_x=self._tile_x,
+                tile_y=self._tile_y,
+                overlap=self._overlap,
+            )
+        except TypeError:
+            return self._vae.decode_tiled(samples)
+
+
+def _decode_pass1_images_oom_safe(
+    decode_fn: Any,
+    video_vae: Any,
+    curr_p1_lat: Dict[str, Any],
+    audio_vae: Any,
+    prev_p1_lat: Optional[Dict[str, Any]],
+) -> Tuple[torch.Tensor, Optional[Dict[str, Any]], Dict[str, Any]]:
+    """Decode Pass-1 preview strictly under inference_mode with progressive OOM fallbacks."""
+    with torch.inference_mode():
+        try:
+            return decode_fn(
+                video_vae=video_vae,
+                curr_latent=curr_p1_lat,
+                audio_vae=audio_vae,
+                prev_latent=prev_p1_lat,
+            )
+        except Exception as exc:
+            if not _is_oom_error(exc):
+                raise
+            logger.warning("[Clip Bin] Pass-1 preview decode OOM; clearing VRAM and retrying without prev_latent.")
+            _free_comfy_vram(unload_models=True)
+            if prev_p1_lat is not None:
+                try:
+                    return decode_fn(
+                        video_vae=video_vae,
+                        curr_latent=curr_p1_lat,
+                        audio_vae=audio_vae,
+                        prev_latent=None,
+                    )
+                except Exception as exc2:
+                    if not _is_oom_error(exc2):
+                        raise
+                    logger.warning("[Clip Bin] Pass-1 preview retry still OOM; falling back to decode_tiled.")
+                    _free_comfy_vram(unload_models=True)
+            if hasattr(video_vae, "decode_tiled"):
+                tiled_proxy = _TiledVAEProxy(video_vae, tile_x=512, tile_y=512, overlap=64)
+                return decode_fn(
+                    video_vae=tiled_proxy,
+                    curr_latent=curr_p1_lat,
+                    audio_vae=audio_vae,
+                    prev_latent=None,
+                )
+            raise
+
+
+@project_locked
+def render_pass1_preview_for_clip(
+    project_name: str,
+    clip_id: str,
+    video_vae: Any = None,
+    audio_vae: Any = None,
+    vae_name: str = "",
+) -> Dict[str, Any]:
+    """Decode archived Pass-1 latent.safetensors on demand into video_pass1.mp4 and thumbnails."""
+    clip_dir = get_clip_dir(project_name, clip_id, ensure=False)
+    if not os.path.isdir(clip_dir):
+        raise FileNotFoundError(f"[Clip Bin] Asset directory not found: '{clip_dir}'")
+    meta_json_path = os.path.join(clip_dir, "meta.json")
+    meta_dict: Dict[str, Any] = {}
+    if os.path.isfile(meta_json_path):
+        with open(meta_json_path, "r", encoding="utf-8") as f:
+            meta_dict = json.load(f)
+
+    existing_p1 = str(meta_dict.get("pass1_video_file") or "").strip()
+    if not existing_p1 or not os.path.isfile(os.path.join(clip_dir, existing_p1)):
+        existing_p1 = ""
+        for ext in VIDEO_EXTENSIONS:
+            cand = f"video_pass1{ext}"
+            if os.path.isfile(os.path.join(clip_dir, cand)):
+                existing_p1 = cand
+                break
+    if existing_p1 and os.path.isfile(os.path.join(clip_dir, existing_p1)):
+        if meta_dict.get("pass1_video_file") != existing_p1:
+            meta_dict["pass1_video_file"] = existing_p1
+            atomic_write_json(meta_json_path, meta_dict)
+            idx = load_project_index(project_name)
+            idx["clips"] = [dict(meta_dict) if c.get("clip_id") == clip_id else c for c in idx.get("clips", [])]
+            idx["last_updated"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            save_project_index(project_name, idx)
+        return meta_dict
+
+    p1_video, _, audio, _, _, loaded_meta = load_clip_pass_pair(project_name, clip_id)
+    meta_dict = {**loaded_meta, **meta_dict}
+    meta_dict.pop(PASS1_VIDEO_KEY, None)
+
+    src_vfile = str(meta_dict.get("video_file") or "").strip()
+    src_vpath = os.path.join(clip_dir, src_vfile) if src_vfile else ""
+    has_mux_source = bool(src_vpath and os.path.isfile(src_vpath))
+
+    real_comfy_call = video_vae is None
+    loaded_temp_vae = False
+    v_vae = video_vae
+    a_vae = audio_vae
+    if v_vae is None:
+        _free_comfy_vram(unload_models=True)
+        cached_v, cached_a = get_last_h3_vaes()
+        v_vae = cached_v
+        if a_vae is None and not has_mux_source:
+            a_vae = cached_a
+    if has_mux_source:
+        # Reuse audio track from existing Pass-2 video via ffmpeg copy to avoid loading Audio VAE.
+        a_vae = None
+    if v_vae is None and vae_name:
+        import folder_paths as _fp
+        import comfy.sd as _comfy_sd
+        import comfy.utils as _comfy_utils
+        vae_path = _fp.get_full_path("vae", str(vae_name).strip())
+        if vae_path and os.path.isfile(vae_path):
+            sd = _comfy_utils.load_torch_file(vae_path)
+            v_vae = _comfy_sd.VAE(sd=sd)
+            loaded_temp_vae = True
+            register_last_h3_vaes(v_vae, a_vae)
+    if v_vae is None:
+        raise RuntimeError(
+            "未检测到已加载的 H3 视频 VAE，请先运行一次生成/解码，或在工作流中保留指向 H3 Video VAE 的 VAELoader。"
+        )
+
+    try:
+        from ..pipeline.latent_stitcher import decode_single_clip_with_context
+        from ..pipeline.continuation_orchestrator import pack_av_latent
+    except ImportError:
+        from pipeline.latent_stitcher import decode_single_clip_with_context
+        from pipeline.continuation_orchestrator import pack_av_latent
+    from .continuation_state import decode_state
+
+    curr_p1_lat = pack_av_latent(p1_video, audio)
+    state_dict = decode_state(meta_dict, meta_dict)
+    state_dict.pop(PASS1_VIDEO_KEY, None)
+    curr_p1_lat.update(state_dict)
+
+    prev_p1_lat = None
+    parent_id = str(meta_dict.get("parent_clip_id") or "").strip()
+    link_type = str(meta_dict.get("link_type") or "continue").strip()
+    if parent_id and link_type != "scene_cut":
+        try:
+            pv, _, pa, _, _, _ = load_clip_pass_pair(project_name, parent_id)
+            prev_p1_lat = pack_av_latent(pv, pa)
+        except Exception as exc:
+            logger.debug("[Clip Bin] Could not load parent Pass-1 '%s' for preview decode: %s", parent_id, exc)
+
+    images = None
+    audio_out = None
+    try:
+        images, audio_out, _ = _decode_pass1_images_oom_safe(
+            decode_single_clip_with_context,
+            v_vae,
+            curr_p1_lat,
+            a_vae,
+            prev_p1_lat,
+        )
+        if images is None or not isinstance(images, torch.Tensor) or images.ndim != 4 or len(images) == 0:
+            raise RuntimeError("Pass-1 preview decode returned empty image frames.")
+
+        tensor_to_pil(images[0]).save(os.path.join(clip_dir, "pass1_first_frame.png"), "PNG")
+        tensor_to_pil(images[-1]).save(os.path.join(clip_dir, "pass1_tail_frame.png"), "PNG")
+        dest_mp4 = os.path.join(clip_dir, "video_pass1.mp4")
+        fps = float(meta_dict.get("fps") or 24.0)
+        if not encode_images_to_mp4(images, dest_mp4, fps=fps, audio_dict=audio_out):
+            raise RuntimeError("Failed to encode video_pass1.mp4 (check ffmpeg availability).")
+        if audio_out is None and has_mux_source:
+            _mux_audio_into_mp4(dest_mp4, src_vpath)
+    finally:
+        del images, audio_out
+        if real_comfy_call:
+            _free_comfy_vram(unload_models=loaded_temp_vae)
+
+    meta_dict["pass1_video_file"] = "video_pass1.mp4"
+    meta_dict["pass1_resolution"] = _latent_pixel_resolution(p1_video)
+    atomic_write_json(meta_json_path, meta_dict)
+
+    idx = load_project_index(project_name)
+    idx["clips"] = [dict(meta_dict) if c.get("clip_id") == clip_id else c for c in idx.get("clips", [])]
+    idx["last_updated"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    save_project_index(project_name, idx)
+
+    logger.info("[Clip Bin] Rendered on-demand Pass-1 preview video_pass1.mp4 for '%s' in '%s'", clip_id, project_name)
+    return meta_dict
 
 
 def format_clip_label(meta: Dict[str, Any]) -> str:

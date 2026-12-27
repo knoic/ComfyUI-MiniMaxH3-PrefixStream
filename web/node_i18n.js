@@ -136,6 +136,22 @@ export const NODE_COMBO_OPTION_LABELS = {
     MiniMaxClipBinPicker: CLIP_BIN_COMBO_LABELS,
     PrefixStreamClipBinPicker: CLIP_BIN_COMBO_LABELS,
     MiniMaxClipBinTreePicker: CLIP_BIN_COMBO_LABELS,
+    MiniMaxSecondPassPrepare: {
+        audio_mode: {
+            "Auto (Recommended)": {
+                zh: "自动选择 (推荐)",
+                en: "Auto (Recommended)",
+            },
+            "Lock Pass 1 Audio (Video Refine Only)": {
+                zh: "锁定一采音频 (仅精修画面)",
+                en: "Lock Pass 1 Audio (Video Refine Only)",
+            },
+            "Continue Audio Denoise (Split / Joint Refine)": {
+                zh: "继续音频去噪 (分段/联合精修)",
+                en: "Continue Audio Denoise (Split / Joint Refine)",
+            },
+        },
+    },
     MiniMaxVideoChunkSlicer: {
         slice_mode: {
             "Auto Chunk Grid (网格切分)": {

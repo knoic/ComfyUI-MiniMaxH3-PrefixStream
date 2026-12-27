@@ -12,10 +12,14 @@ AV latent), leaving the protected audio prefix bit-exact and applying a smooth
 from __future__ import annotations
 
 import logging
-import math
 from typing import Any, Dict, Optional, Tuple
 
 import torch
+
+try:
+    from .subspace_ops import apply_outer_sample_stream, cosine_seam_ramp, extract_audio_tensor
+except (ImportError, ValueError):
+    from pipeline.subspace_ops import apply_outer_sample_stream, cosine_seam_ramp, extract_audio_tensor
 
 logger = logging.getLogger("minimax_prefix_stream")
 
@@ -31,15 +35,7 @@ DEFAULT_INLOOP_AUDIO_CORAL_MAX_RATIO = 1.15
 
 
 def _extract_audio_tensor(obj: Any) -> Optional[torch.Tensor]:
-    if torch.is_tensor(obj):
-        return obj
-    if isinstance(obj, dict) and "samples" in obj:
-        samples = obj["samples"]
-        if getattr(samples, "is_nested", False) and hasattr(samples, "unbind"):
-            parts = samples.unbind()
-            if len(parts) > 1 and torch.is_tensor(parts[1]):
-                return parts[1]
-    return None
+    return extract_audio_tensor(obj)
 
 
 def apply_audio_latent_anchor(
@@ -88,21 +84,18 @@ def apply_audio_latent_anchor(
     d_mu = (a_mu - r_mu).clamp(-0.25, 0.25)
     ab_new = ab - ms * d_mu
 
-    # 2. One-sided upper RMS cap per channel (never amplifies quiet passages)
+    # 2. One-sided upper RMS cap per channel centered on current mean (zero mean leak)
     if ss > 0.0:
+        cur_mu = ab_new.mean(dim=(0, 2, 3), keepdim=True)
         r_std = ra.std(dim=(0, 2, 3), keepdim=True).clamp_min(1e-4)
         a_std = ab_new.std(dim=(0, 2, 3), keepdim=True).clamp_min(1e-4)
         ratio = a_std / r_std
         target = ratio.clamp(max=float(max_std_ratio))
         scale = 1.0 + ss * ((target / ratio) - 1.0)
-        ab_new = r_mu + (ab_new - r_mu) * scale
+        ab_new = cur_mu + (ab_new - cur_mu) * scale
 
     t_len = int(ab_new.shape[-1])
-    rn = min(max(1, int(ramp_ticks)), t_len)
-    u = torch.linspace(0.0, 1.0, steps=rn + 1, device=dev, dtype=torch.float32)[1:]
-    w = 0.5 * (1.0 - torch.cos(math.pi * u))
-    if t_len > rn:
-        w = torch.cat([w, torch.ones(t_len - rn, device=dev, dtype=torch.float32)], dim=0)
+    w = cosine_seam_ramp(t_len, ramp_ticks, dev)
     delta = (ab_new - ab) * w.view(1, 1, 1, t_len)
     if not bool(torch.isfinite(delta).all()):
         return audio_latent, skip
@@ -149,22 +142,28 @@ def attach_audio_latent_anchor_wrapper(
     def _outer_wrapper(executor, *args, **kwargs):
         out = executor(*args, **kwargs)
         try:
-            shapes = kwargs.get("latent_shapes", None)
-            if shapes is not None and len(shapes) > 1:
-                import comfy.utils
-
-                parts = [p.clone() for p in comfy.utils.unpack_latents(out, shapes)]
-                parts[1], st = apply_audio_latent_anchor(
-                    parts[1],
+            from .two_pass import extract_sigmas_from_outer_args, is_final_sigma_grid
+        except (ImportError, ValueError):
+            from pipeline.two_pass import extract_sigmas_from_outer_args, is_final_sigma_grid
+        if not is_final_sigma_grid(extract_sigmas_from_outer_args(args, kwargs)):
+            logger.debug("[Audio Latent Anchor] Intermediate pass (sigma_end>0); skipping outer anchor")
+            return out
+        try:
+            out, st = apply_outer_sample_stream(
+                out,
+                kwargs,
+                stream_idx=1,
+                fn=lambda aud: apply_audio_latent_anchor(
+                    aud,
                     root_a_cpu,
                     prefix_audio_ticks=p_ticks,
                     mean_strength=ms,
                     std_strength=ss,
                     max_std_ratio=mr,
-                )
-                if st.get("applied"):
-                    logger.info("[Audio Latent Anchor] rms_delta=%.5f", st["rms_delta"])
-                out = comfy.utils.pack_latents(parts)[0]
+                ),
+            )
+            if st.get("applied"):
+                logger.info("[Audio Latent Anchor] rms_delta=%.5f", st["rms_delta"])
         except Exception as exc:
             logger.warning("[Audio Latent Anchor] OUTER_SAMPLE fallback: %s", exc)
         return out

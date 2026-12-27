@@ -7,11 +7,11 @@
 基于 Native Masked AV 逐段续写音视频；通过 Latent 连续解码与多层级防劣化锚定抑制长链变暗、纹理漂移和声音杂音，并在 2D Canvas 故事板中完成分叉、重拍、闭环与遮罩重绘。
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.9.0-blue.svg)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/tag/v2.9.0)
+[![Version](https://img.shields.io/badge/version-2.10.0-blue.svg)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/tag/v2.10.0)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-green.svg)]()
 [![Model](https://img.shields.io/badge/model-MiniMax--H3-orange.svg)]()
 
-[English](README_EN.md) · [节点指南](docs/USER_GUIDE_CN.md) · [提示词指南](docs/PROMPT_GUIDE_CN.md) · [防劣化架构与实测](docs/ANTI_DEGRADATION_V29_CN.md) · [更新日志](CHANGELOG.md)
+[English](README_EN.md) · [节点指南](docs/USER_GUIDE_CN.md) · [提示词指南](docs/PROMPT_GUIDE_CN.md) · [防劣化架构与实测](docs/ANTI_DEGRADATION_V210_CN.md) · [更新日志](CHANGELOG.md)
 
 [效果演示](#demo) · [快速开始](#installation) · [续写预设](#presets) · [故事板与编辑](#storyboard) · [文档与更新](#docs) · [致谢](#acknowledgements)
 
@@ -39,7 +39,7 @@ https://github.com/user-attachments/assets/c8e98a86-edb9-492b-bb87-0dc872cac9cd
 | `v2.8.0` | 17.21% | 140.22 | +0.0061 | 6.36 dB | 0.00183 | 0 |
 | **`v2.9.0`** | **15.91%** | **139.91** | **+0.0003** | **7.04 dB** | **0.00096** | **0** |
 
-在 3 分钟尾段（`S33 → S36`）因果 A/B 中，`v2.9.0` 默认原生 `Ref2A` 将 3–8kHz 杂声降低 `52.4%`、人声 `HNR` 提升至 `7.74 dB`（`S36` 达 `8.46 dB`），未见词回声。完整五方对比、消融与跨场景滚转数据见 [防劣化架构与实测总览](docs/ANTI_DEGRADATION_V29_CN.md)。
+在 **v2.10.0** 中，同首段/同提示词/同种子 50 秒口播（`Prod_v210r2_TH50`）进一步将 `corrD` 从 `0.0731` 降至 `0.0701`、`mean_L2` 从 `0.0473` 降至 `0.0465`、`seam_lat` 从 `1.0143` 收敛至 `1.0107`、`HNR` 升至 `7.28 dB`、`nf10` 降至 `0.00074`（`-22.9%`）、静音高频啸叫 `qTonHi` 下降 `95.0%`（`179.3 → 8.9`）；61.1 秒 12 镜 Steadicam 一镜到底（`Prod_v210r2_OneTake_60s`）`S2–S12` 均值 `LapPx` 从 `157.9` 升至 `179.6`（`+13.7%`；`S08 +48.0%`、`S10 +53.8%`）、完整导出 `qTonHi` 下降 `95.2%`（`449.6 → 21.8`）、说话镜均值 `qTonHi` 下降 `91.3%`（`2219.9 → 192.3`）。完整架构与实测见 [v2.10.0 防劣化架构与实测](docs/ANTI_DEGRADATION_V210_CN.md) 与 [v2.9.0 基准报告](docs/ANTI_DEGRADATION_V29_CN.md)。
 
 <details>
 <summary>展开更多演示：3 分钟 36 段关键帧时间轴与故事板树谱</summary>
@@ -72,6 +72,9 @@ pip install -r requirements.txt
 | 示例工作流 | 用途 |
 | :--- | :--- |
 | [`MiniMaxH3_PrefixStream_v1.0.json`](examples/MiniMaxH3_PrefixStream_v1.0.json) | 完整续写 + 一键连续导出（推荐） |
+| [`MiniMaxH3_PrefixStream_TwoPass.json`](examples/MiniMaxH3_PrefixStream_TwoPass.json) | 二采模式 1（默认推荐）：完整一采 `1→0` + 超分重加噪二采，自动落库干净一采，支持 3 阶段切换 |
+| [`MiniMaxH3_PrefixStream_TwoPass_TruncatedX0.json`](examples/MiniMaxH3_PrefixStream_TwoPass_TruncatedX0.json) | 二采模式 2（LBH / Spark-H3）：8 步 `SplitSigmas(4)` 取 `denoised_output` 超分 + `ManualSigmas (0.9035→0.0)` 联合精修 |
+| [`MiniMaxH3_PrefixStream_TwoPass_SplitWarmup.json`](examples/MiniMaxH3_PrefixStream_TwoPass_SplitWarmup.json) | 二采模式 3（连续切分 / Warmup 换模）：`SplitSigmas` + `DisableNoise` 同分 `1.0×` 续跑，支持 `pass2_model` 换模 |
 | [`MiniMaxH3_Mask_Edit_SAM31.json`](examples/MiniMaxH3_Mask_Edit_SAM31.json) | SAM 3.1 遮罩局部重绘 + 自动切回续写 |
 | [`MiniMaxH3_LatentChain_ContinuousDecode.json`](examples/MiniMaxH3_LatentChain_ContinuousDecode.json) | 独立全量导出（不加载 DiT） |
 
@@ -177,11 +180,11 @@ pip install -r requirements.txt
 
 ## 文档与更新
 
-### 最新版本（v2.9.0）
+### 最新版本（v2.10.0）
 
-- **视觉防劣化升级**：采样内/后新增 `InLoop CORAL-v4`、`SW-OT`、单边超额虚化保护、时空高频沸腾抑制及口播专用 `MidBlock-AttnSink`（FastStream 兼容）。
-- **原生音频防劣化**：口播模式引入首镜原生 `Ref2A` 根音色参考，搭配 Studio 宽带停顿降噪与 `2ms` Halo 微交叉淡化，降低长链沙哑与 3–8kHz 杂声。
-- **One-Take 双重门控**：新增第 2 镜构图核验与场景漂移门控，减少跨场景误触，完整历史见 [`CHANGELOG.md`](CHANGELOG.md) 与 [GitHub Releases](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases)。
+- **精确索引 Split-Anchor Joint-AV 注意力**：修复 `TokenRefiner` 引起的 `block_index +2` 偏移，分离同景 `Ref2V`（`dc_retain=1.0`）与外部 `char_sheet`（`dc_retain=0.0`），并接入分头尾段衰减、正文流形内 `V_tail → V_ref2v` 清洗及原生 `Ref2A` 注意力增强。
+- **v7 全轨迹流形闭环 + 双通道保中位数静音啸叫陷波**：`steps 1–5` 去重上界收缩仅做反坍缩托底，全链路改用精确伪逆 `pinv(F)`（`dY` 泄漏 `< 5e-10`）；新增 `45ms` 包络 `>800 Hz` 稳态陷波（`-33.6 ~ -34.5 dB`）与极强漂移载波钳位（语音内区与纯白噪声静音段误差 `0.0`）。
+- **One-Take 场景无关守护与二级滑行锚点**：新增无钳位中位特征值尺度不变 HF-21D + 二阶差分沸腾守护、中后层外观块（`22,26,30,31..47`）`char_sheet` 纯 AC 身份增强、语音门控 1.5s 原生 `Ref2A` 与二级滑行环境锚点。完整历史见 [`CHANGELOG.md`](CHANGELOG.md) 与 [GitHub Releases](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases)。
 
 ### 文档索引
 
@@ -189,6 +192,7 @@ pip install -r requirements.txt
 | :--- | :---: | :---: | :--- |
 | 节点与操作指南 | [USER_GUIDE_CN.md](docs/USER_GUIDE_CN.md) | [USER_GUIDE_EN.md](docs/USER_GUIDE_EN.md) | 续写、预设、导入、重拍、导出与完整接线 |
 | 接续提示词指南 | [PROMPT_GUIDE_CN.md](docs/PROMPT_GUIDE_CN.md) | [PROMPT_GUIDE_EN.md](docs/PROMPT_GUIDE_EN.md) | 时间轴偏移、台词预算、跨段/桥接/循环范例 |
+| 防劣化架构与实测（v2.10.0） | [ANTI_DEGRADATION_V210_CN.md](docs/ANTI_DEGRADATION_V210_CN.md) | [ANTI_DEGRADATION_V210_EN.md](docs/ANTI_DEGRADATION_V210_EN.md) | Split-Anchor、v7 闭环、啸叫陷波、One-Take 61s 与理论验证 |
 | 防劣化架构与实测（v2.9.0） | [ANTI_DEGRADATION_V29_CN.md](docs/ANTI_DEGRADATION_V29_CN.md) | [ANTI_DEGRADATION_V29_EN.md](docs/ANTI_DEGRADATION_V29_EN.md) | 四层管线、预设策略、50s / 3min 尾段与滚转实测 |
 | 3 分钟 36 段实测报告 | [TALK3MIN_V28_CN.md](docs/TALK3MIN_V28_CN.md) | [TALK3MIN_V28_EN.md](docs/TALK3MIN_V28_EN.md) | 分时段稳定性、36 段全部提示词与重生成修复 |
 | Ref2V-Latent 与闭环 21D | [REF2V_LATENT_REFRESH_CN.md](docs/REF2V_LATENT_REFRESH_CN.md) | [REF2V_LATENT_REFRESH_EN.md](docs/REF2V_LATENT_REFRESH_EN.md) | 早期消融与五方对照详情 |

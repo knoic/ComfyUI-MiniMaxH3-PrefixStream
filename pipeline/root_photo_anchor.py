@@ -20,9 +20,21 @@ from typing import Any, Dict, Optional, Tuple
 import torch
 
 try:
-    from .anchor_sink import _H3_LATENT_RGB_FACTORS, _H3_RGB_RIDGE_PINV
+    from .subspace_ops import (
+        apply_outer_sample_stream,
+        cosine_seam_ramp,
+        extract_video_tensor,
+        get_subspace_ops,
+        phase_means_21,
+    )
 except (ImportError, ValueError):
-    from pipeline.anchor_sink import _H3_LATENT_RGB_FACTORS, _H3_RGB_RIDGE_PINV
+    from pipeline.subspace_ops import (
+        apply_outer_sample_stream,
+        cosine_seam_ramp,
+        extract_video_tensor,
+        get_subspace_ops,
+        phase_means_21,
+    )
 
 logger = logging.getLogger("minimax_prefix_stream")
 
@@ -33,15 +45,7 @@ DEFAULT_SPATIAL_FIELD_STRENGTH = 0.75
 
 
 def _extract_video_tensor(obj: Any) -> Optional[torch.Tensor]:
-    if torch.is_tensor(obj):
-        return obj
-    if isinstance(obj, dict) and "samples" in obj:
-        samples = obj["samples"]
-        if torch.is_tensor(samples) and not getattr(samples, "is_nested", False):
-            return samples
-        if hasattr(samples, "unbind"):
-            return samples.unbind()[0]
-    return None
+    return extract_video_tensor(obj)
 
 
 def apply_pure_3d_rgb_photo_anchor(
@@ -84,8 +88,7 @@ def apply_pure_3d_rgb_photo_anchor(
         return video_latent, skip_stats
 
     body_t = int(v_body.shape[2])
-    f_mat = _H3_LATENT_RGB_FACTORS.to(device=device, dtype=torch.float32)  # [24, 3]
-    p_mat = _H3_RGB_RIDGE_PINV.to(device=device, dtype=torch.float32)  # [3, 24]
+    p21, _, f_mat, p_mat = get_subspace_ops(device)
 
     r_rgb = torch.einsum("bdthw,dc->bcthw", r_clean, f_mat)  # [1, 3, Tr, H, W]
     v_rgb = torch.einsum("bdthw,dc->bcthw", v_body, f_mat)  # [1, 3, Tb, H, W]
@@ -96,25 +99,12 @@ def apply_pure_3d_rgb_photo_anchor(
 
     # 21D scene-change guard matching closed_loop_21d_anchor so cross-scene transitions
     # with similar average luminance (e.g. corridor -> bamboo forest) never inherit root color casts.
-    u_rgb, _ = torch.linalg.qr(f_mat)
-    p21 = torch.eye(24, device=device, dtype=torch.float32) - u_rgb @ u_rgb.T
-
-    def _phase_means_21(x: torch.Tensor, offset: int) -> torch.Tensor:
-        vals = x.float().mean((-2, -1)).transpose(1, 2)
-        n = int(vals.shape[1]) // 5
-        if n < 1:
-            return torch.zeros((1, 5, 24), device=x.device, dtype=torch.float32)
-        cycles = vals[:, : 5 * n].reshape(vals.shape[0], n, 5, 24).roll(offset, 2)
-        center = cycles.median(1, keepdim=True).values
-        dist = (cycles - center).square().mean(-1, keepdim=True).sqrt()
-        w_m = (0.15 / dist.clamp_min(1e-6)).clamp_max(1.0) if n > 2 else torch.ones_like(dist)
-        return ((cycles * w_m).sum(1) / w_m.sum(1)) @ p21
-
     scene_guard = 1.0
+    d21_rms_cached: Optional[float] = None
     if not same_scene_verified and int(r_clean.shape[2]) >= 5 and body_t >= 5:
-        d21 = _phase_means_21(v_body, p_steps % 5) - _phase_means_21(r_clean, 0)
-        d21_rms = float(d21.square().mean().sqrt().item())
-        scene_guard = 1.0 if d21_rms <= 0.18 else max(0.0, 1.0 - (d21_rms - 0.18) / 0.20)
+        d21 = phase_means_21(v_body, p_steps % 5, p21) - phase_means_21(r_clean, 0, p21)
+        d21_rms_cached = float(d21.square().mean().sqrt().item())
+        scene_guard = 1.0 if d21_rms_cached <= 0.18 else max(0.0, 1.0 - (d21_rms_cached - 0.18) / 0.20)
         if scene_guard <= 1e-4:
             return video_latent, skip_stats
 
@@ -176,10 +166,8 @@ def apply_pure_3d_rgb_photo_anchor(
     sfs = float(spatial_field_strength or 0.0)
     if sfs > 0.0 and scene_guard > 1e-4 and int(v_rgb.shape[3]) >= 6 and int(v_rgb.shape[4]) >= 4:
         import torch.nn.functional as F
-        if not same_scene_verified and int(r_clean.shape[2]) >= 5 and body_t >= 5:
-            d21_f = _phase_means_21(v_body, p_steps % 5) - _phase_means_21(r_clean, 0)
-            d21_rms_f = float(d21_f.square().mean().sqrt().item())
-            sf_scene = 1.0 if d21_rms_f <= 0.14 else max(0.0, 1.0 - (d21_rms_f - 0.14) / 0.07)
+        if not same_scene_verified and d21_rms_cached is not None:
+            sf_scene = 1.0 if d21_rms_cached <= 0.14 else max(0.0, 1.0 - (d21_rms_cached - 0.14) / 0.07)
         else:
             sf_scene = scene_guard
         if sf_scene > 1e-4:
@@ -203,11 +191,7 @@ def apply_pure_3d_rgb_photo_anchor(
     if not applied_any:
         return video_latent, skip_stats
 
-    ramp_n = min(max(1, int(ramp_steps)), body_t)
-    u = torch.linspace(0.0, 1.0, steps=ramp_n + 1, device=device, dtype=torch.float32)[1:]
-    w = 0.5 * (1.0 - torch.cos(torch.pi * u))
-    if body_t > ramp_n:
-        w = torch.cat([w, torch.ones(body_t - ramp_n, device=device, dtype=torch.float32)], dim=0)
+    w = cosine_seam_ramp(body_t, ramp_steps, device)
     delta_rgb = delta_rgb * w.view(1, 1, body_t, 1, 1)
 
     delta_24 = torch.einsum("bcthw,cd->bdthw", delta_rgb, p_mat)
@@ -254,21 +238,25 @@ def attach_root_photo_anchor_wrapper(
     def _outer_wrapper(executor, *args, **kwargs):
         out = executor(*args, **kwargs)
         try:
-            shapes = kwargs.get("latent_shapes", None)
-            multi = shapes is not None and len(shapes) > 1
-            if multi:
-                import comfy.utils
-
-                parts = [p.clone() for p in comfy.utils.unpack_latents(out, shapes)]
-            else:
-                parts = [out.clone()]
-            parts[0], stats = apply_pure_3d_rgb_photo_anchor(
-                parts[0],
-                root_v_cpu,
-                prefix_steps=p_steps,
-                strength=p_str,
-                ramp_steps=p_ramp,
-                same_scene_verified=p_verified,
+            from .two_pass import extract_sigmas_from_outer_args, is_final_sigma_grid
+        except (ImportError, ValueError):
+            from pipeline.two_pass import extract_sigmas_from_outer_args, is_final_sigma_grid
+        if not is_final_sigma_grid(extract_sigmas_from_outer_args(args, kwargs)):
+            logger.debug("[Root Photo Anchor] Intermediate pass (sigma_end>0); skipping outer anchor")
+            return out
+        try:
+            out, stats = apply_outer_sample_stream(
+                out,
+                kwargs,
+                stream_idx=0,
+                fn=lambda vid: apply_pure_3d_rgb_photo_anchor(
+                    vid,
+                    root_v_cpu,
+                    prefix_steps=p_steps,
+                    strength=p_str,
+                    ramp_steps=p_ramp,
+                    same_scene_verified=p_verified,
+                ),
             )
             if stats.get("applied"):
                 logger.info(
@@ -278,12 +266,6 @@ def attach_root_photo_anchor_wrapper(
                 )
             else:
                 logger.debug("[Root Photo Anchor] Skipped (framing/scene-cut guard or incompatible shape)")
-            if multi:
-                import comfy.utils
-
-                out = comfy.utils.pack_latents(parts)[0]
-            else:
-                out = parts[0]
         except Exception as exc:
             logger.warning("[Root Photo Anchor] OUTER_SAMPLE fallback: %s", exc)
         return out

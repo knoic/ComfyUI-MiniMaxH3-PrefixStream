@@ -11,10 +11,24 @@ Addresses critical acoustic failure modes in long-sequence generative audio:
 4. Inter-Clip Energy Compounding: Smoothly anchors inter-clip RMS across long stitching chains.
 """
 
-from typing import Optional, Dict, Any
+from typing import Tuple
 import math
 import torch
 import torch.nn.functional as F
+
+
+def _stereo_linked_power(waveform: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor, Tuple[int, ...], int]:
+    """Reshape ``[..., C, T]`` to float32 ``[B, C, T]`` and compute channel-linked power ``[B, 1, T]``."""
+    orig_shape = waveform.shape
+    t_len = int(orig_shape[-1])
+    if waveform.ndim == 1:
+        w3 = waveform.view(1, 1, t_len).float()
+    elif waveform.ndim == 2:
+        w3 = waveform.view(1, int(orig_shape[0]), t_len).float()
+    else:
+        w3 = waveform.reshape(-1, int(orig_shape[-2]), t_len).float()
+    linked_pwr = w3.square().mean(dim=1, keepdim=True)
+    return w3, linked_pwr, orig_shape, t_len
 
 
 def remove_dc_offset(waveform: torch.Tensor) -> torch.Tensor:
@@ -44,14 +58,13 @@ def tame_high_frequency_screech(
         return waveform
 
     orig_dtype = waveform.dtype
-    w_float = waveform.float()
+    w3, _, orig_shape, _ = _stereo_linked_power(waveform)
 
-    # Real FFT
-    spec = torch.fft.rfft(w_float, dim=-1)
+    # Real FFT with stereo-linked HF power ratio so L/R receive identical filtering
+    spec = torch.fft.rfft(w3, dim=-1)
     freqs = torch.fft.rfftfreq(N, d=1.0 / float(sample_rate), device=waveform.device)
 
-    # Calculate high-frequency power ratio (> cutoff_hz)
-    power = spec.abs() ** 2
+    power = (spec.real ** 2 + spec.imag ** 2).mean(dim=1, keepdim=True)
     total_power = power.sum(dim=-1, keepdim=True).clamp_min(1e-8)
     hf_mask = freqs > cutoff_hz
     hf_power = (power * hf_mask).sum(dim=-1, keepdim=True)
@@ -76,7 +89,7 @@ def tame_high_frequency_screech(
     final_filter = (1.0 - strength) * 1.0 + strength * curve
     filtered_spec = spec * final_filter
     filtered_w = torch.fft.irfft(filtered_spec, n=N, dim=-1)
-    return filtered_w.to(dtype=orig_dtype)
+    return filtered_w.reshape(orig_shape).to(dtype=orig_dtype)
 
 
 def stabilize_dynamic_range(
@@ -97,49 +110,51 @@ def stabilize_dynamic_range(
     if T < 64:
         return waveform
 
-    w_flat = waveform.reshape(-1, T).float()
+    w3, linked_pwr, orig_shape, T = _stereo_linked_power(waveform)
     win_len = min(T, max(32, int(window_sec * sample_rate)))
     hop_len = max(16, min(win_len // 2, int(hop_sec * sample_rate)))
     pad_len = min(win_len // 2, max(0, T - 1))
 
-    w_padded = F.pad(w_flat.unsqueeze(1), (pad_len, pad_len), mode="reflect")
-    sq = w_padded ** 2
-    # Moving average of energy
-    rms = torch.sqrt(F.avg_pool1d(sq, kernel_size=win_len, stride=hop_len, count_include_pad=False).clamp_min(1e-8)).squeeze(1)
+    pwr_padded = F.pad(linked_pwr, (pad_len, pad_len), mode="reflect")
+    # Stereo-linked moving average energy preserves L/R panning balance
+    rms = torch.sqrt(
+        F.avg_pool1d(pwr_padded, kernel_size=win_len, stride=hop_len, count_include_pad=False).clamp_min(1e-8)
+    ).squeeze(1)
 
-    # Reference RMS: from earlier 40% duration or low-to-mid quantile of active sound
+    # Reference RMS: per batch item from earlier 40% duration or low-to-mid quantile of active sound
     early_frames = max(1, int(rms.shape[-1] * 0.4))
-    early_rms = rms[..., :early_frames]
-    active_early = early_rms > 0.005
-    if active_early.any():
-        ref_rms = torch.median(early_rms[active_early])
-    else:
-        active_all = rms > 0.005
-        if active_all.any():
-            ref_rms = torch.quantile(rms[active_all], 0.25)
+    gain_frames = torch.ones_like(rms)
+    changed = False
+    for bi in range(rms.shape[0]):
+        early_rms = rms[bi, :early_frames]
+        active_early = early_rms > 0.005
+        if active_early.any():
+            ref_rms = torch.median(early_rms[active_early])
         else:
-            ref_rms = torch.tensor(0.1, device=waveform.device, dtype=torch.float32)
+            active_all = rms[bi] > 0.005
+            if active_all.any():
+                ref_rms = torch.quantile(rms[bi][active_all], 0.25)
+            else:
+                ref_rms = torch.tensor(0.1, device=waveform.device, dtype=torch.float32)
 
-    threshold_rms = max(1e-4, float(ref_rms * max_escalation))
+        threshold_rms = max(1e-4, float(ref_rms * max_escalation))
+        over_mask = rms[bi] > threshold_rms
+        if bool(over_mask.any()):
+            gain_frames[bi, over_mask] = threshold_rms / rms[bi, over_mask]
+            changed = True
 
-    # Fast check: if no frames exceed threshold, no compression needed
-    over_mask = rms > threshold_rms
-    if not over_mask.any():
+    if not changed:
         return waveform
 
-    # Calculate gain factor per window frame
-    gain_frames = torch.ones_like(rms)
-    gain_frames[over_mask] = threshold_rms / rms[over_mask]
-
-    # Interpolate gain curve back to audio sample resolution
+    # Interpolate linked gain curve back to audio sample resolution
     gain_curve = F.interpolate(
         gain_frames.unsqueeze(1),
         size=T,
         mode="linear",
-        align_corners=False
-    ).squeeze(1)
+        align_corners=False,
+    )
 
-    stabilized = w_flat * gain_curve
+    stabilized = w3 * gain_curve
     return stabilized.reshape(orig_shape).to(dtype=waveform.dtype)
 
 
@@ -217,21 +232,21 @@ def suppress_quiet_pause_hiss(
     if t_len < 256 or (reduction <= 0.0 and broadband_expand <= 0.0):
         return waveform
     orig_dtype = waveform.dtype
-    w = waveform.reshape(-1, t_len).float()
+    w3, linked_pwr, orig_shape, t_len = _stereo_linked_power(waveform)
     win = max(16, min(t_len, int(0.15 * sample_rate)))
     hop = max(8, min(win // 2, int(0.03 * sample_rate)))
     rms_st = torch.sqrt(
-        F.avg_pool1d((w ** 2).unsqueeze(1), kernel_size=win, stride=hop, padding=win // 2).clamp_min(1e-10)
+        F.avg_pool1d(linked_pwr, kernel_size=win, stride=hop, padding=win // 2).clamp_min(1e-10)
     )
     if rms_st.shape[-1] >= 5:
         rms_st = F.avg_pool1d(F.pad(rms_st, (2, 2), mode="replicate"), kernel_size=5, stride=1)
-    env = F.interpolate(rms_st, size=t_len, mode="linear", align_corners=False).squeeze(1)
+    env = F.interpolate(rms_st, size=t_len, mode="linear", align_corners=False)  # [B, 1, T]
     u = ((float(quiet_hi) - env) / max(1e-6, float(quiet_hi) - float(quiet_lo))).clamp(0.0, 1.0)
     quiet_w = 0.5 * (1.0 - torch.cos(math.pi * u))
     if float(quiet_w.max().item()) <= 1e-4:
         return waveform
 
-    out = w
+    out = w3
     if float(broadband_expand) > 0.0:
         out = out * (1.0 - min(0.60, float(broadband_expand)) * quiet_w)
 
@@ -244,6 +259,123 @@ def suppress_quiet_pause_hiss(
         hf_mask[ab] = 0.5 * (1.0 - torch.cos(math.pi * ((freqs[ab] - float(hf_start_hz)) / span).clamp(0.0, 1.0)))
         w_hf = torch.fft.irfft(spec * hf_mask, n=t_len, dim=-1)
         out = out - float(reduction) * quiet_w * w_hf
+    return out.reshape(orig_shape).to(dtype=orig_dtype)
+
+
+def suppress_quiet_tonal_whine(
+    waveform: torch.Tensor,
+    sample_rate: int = 32000,
+    min_hz: float = 800.0,
+    quiet_lo: float = 0.005,
+    quiet_hi: float = 0.016,
+    peak_ratio_thresh: float = 8.0,
+    max_atten: float = 0.985,
+    n_fft: int = 2048,
+    hop_length: int = 512,
+) -> torch.Tensor:
+    """Zero-phase STFT persistent narrowband carrier notch active ONLY in quiet pauses.
+
+    Detects persistent narrowband tonal whine (>800 Hz, e.g. 2.1-5.1 kHz BigVGAN/DiT
+    long-chain sinusoidal carriers) from both frame-normalized and energy-weighted
+    quiet-pause PSDs, plus a median-preserving clamp for extreme drifting quiet-pause
+    carriers (>60x frame median), while leaving active speech and flat white noise
+    100% untouched.
+    """
+    orig_shape = waveform.shape
+    t_len = orig_shape[-1]
+    if t_len < n_fft or max_atten <= 0.0:
+        return waveform
+    orig_dtype = waveform.dtype
+    w3, linked_pwr, orig_shape, t_len = _stereo_linked_power(waveform)
+    b_cnt, c_cnt, _ = w3.shape
+    w = w3.reshape(b_cnt * c_cnt, t_len)
+    dev = w.device
+
+    win_e = max(16, min(t_len, int(0.045 * sample_rate)))
+    hop_e = max(8, min(win_e // 2, int(0.015 * sample_rate)))
+    rms_st = torch.sqrt(
+        F.avg_pool1d(linked_pwr, kernel_size=win_e, stride=hop_e, padding=win_e // 2).clamp_min(1e-10)
+    )
+    if rms_st.shape[-1] >= 3:
+        rms_st = F.avg_pool1d(F.pad(rms_st, (1, 1), mode="replicate"), kernel_size=3, stride=1)
+    env = F.interpolate(rms_st, size=t_len, mode="linear", align_corners=False).squeeze(1)  # [B, T]
+
+    env_p20 = torch.quantile(env, 0.20, dim=-1, keepdim=True)
+    env_p65 = torch.quantile(env, 0.65, dim=-1, keepdim=True)
+    hi_cap = torch.where(
+        (env_p20 > 0.014) & (env_p20 < env_p65 * 0.45),
+        torch.minimum(torch.full_like(env_p20, 0.024), env_p65 * 0.32),
+        torch.full_like(env_p20, float(quiet_hi)),
+    )
+    eff_hi = torch.minimum(
+        hi_cap,
+        torch.maximum(env_p20 * 1.85, torch.full_like(env_p20, 0.006)),
+    )
+    eff_hi = torch.minimum(eff_hi, env_p65 * 0.35).clamp_min(0.002)
+    eff_lo = torch.minimum(torch.full_like(env_p20, float(quiet_lo)), eff_hi * 0.55)
+    u = ((eff_hi - env) / (eff_hi - eff_lo).clamp_min(1e-6)).clamp(0.0, 1.0)
+    quiet_w_b = 0.5 * (1.0 - torch.cos(math.pi * u))  # [B, T]
+    if float(quiet_w_b.max().item()) <= 1e-4:
+        return waveform
+    # Link pause gating across stereo channels while keeping per-channel carrier notch independent
+    quiet_w = quiet_w_b.unsqueeze(1).expand(b_cnt, c_cnt, t_len).reshape(b_cnt * c_cnt, t_len)
+
+    window = torch.hann_window(n_fft, device=dev, dtype=torch.float32)
+    stft = torch.stft(w, n_fft=n_fft, hop_length=hop_length, window=window, return_complex=True)
+    power = stft.real ** 2 + stft.imag ** 2
+    n_f, n_fr = power.shape[1], power.shape[2]
+    freqs = torch.fft.rfftfreq(n_fft, d=1.0 / float(sample_rate), device=dev)
+    hi_mask = (freqs >= float(min_hz)).view(1, n_f)
+    if not bool(hi_mask.any()):
+        return waveform
+
+    qw_fr = F.interpolate(quiet_w.unsqueeze(1), size=n_fr, mode="linear", align_corners=False).squeeze(1)
+    qw_sum = qw_fr.sum(dim=-1, keepdim=True).clamp_min(1e-6)
+    power_norm = power / power.sum(dim=1, keepdim=True).clamp_min(1e-14)
+    q_psd_norm = (power_norm * qw_fr.unsqueeze(1)).sum(dim=-1) / qw_sum
+    q_psd_raw = (power * qw_fr.unsqueeze(1)).sum(dim=-1) / qw_sum
+
+    k_med = min(45, max(3, (n_f // 4) | 1))
+    pad_f = k_med // 2
+
+    def _psd_ratio(q_psd: torch.Tensor) -> torch.Tensor:
+        q_pad = F.pad(q_psd.unsqueeze(1), (pad_f, pad_f), mode="reflect").squeeze(1)
+        local_med = q_pad.unfold(1, k_med, 1).median(dim=-1).values.clamp_min(1e-14)
+        hi_vals = q_psd[:, freqs >= float(min_hz)]
+        broad_med = hi_vals.median(dim=-1, keepdim=True).values.clamp_min(1e-14)
+        ref_floor = torch.minimum(local_med, broad_med * 2.5)
+        return q_psd / ref_floor
+
+    ratio_global = torch.maximum(_psd_ratio(q_psd_norm), _psd_ratio(q_psd_raw))
+
+    brd_med_tf = power[:, freqs >= float(min_hz), :].median(dim=1, keepdim=True).values.clamp_min(1e-14)
+    ratio_tf = (power / brd_med_tf) * (qw_fr.unsqueeze(1) > 0.25).float()
+    excess_g = (ratio_global > float(peak_ratio_thresh)) & hi_mask
+    excess_tf = (ratio_tf > 60.0) & hi_mask.unsqueeze(-1)
+    if not bool(excess_g.any()) and not bool(excess_tf.any()):
+        return waveform
+
+    target_floor = min(2.2, float(peak_ratio_thresh))
+    g_global = torch.sqrt((target_floor / ratio_global.clamp_min(1e-12)).clamp(max=1.0))
+    g_global = g_global.clamp(min=1.0 - float(max_atten), max=1.0)
+    raw_d_g = torch.where(excess_g, 1.0 - g_global, torch.zeros_like(g_global))
+    avg3_g = F.avg_pool1d(F.pad(raw_d_g.unsqueeze(1), (1, 1), mode="replicate"), kernel_size=3, stride=1).squeeze(1)
+    notch_g = torch.maximum(avg3_g, raw_d_g).unsqueeze(-1)
+
+    if bool(excess_tf.any()):
+        # Clamp extreme drifting pause carriers (>60x frame median; P(white noise) < 1e-18)
+        # strictly down to 4.0 * broad_med_tf without lowering the noise-floor median.
+        g_tf = torch.sqrt((4.0 / ratio_tf.clamp_min(1e-12)).clamp(max=1.0))
+        g_tf = g_tf.clamp(min=1.0 - float(max_atten), max=1.0)
+        notch_tf = torch.where(excess_tf, 1.0 - g_tf, torch.zeros_like(g_tf))
+        notch_d = torch.maximum(notch_g, notch_tf)
+    else:
+        notch_d = notch_g
+
+    # Apply full notch in w_clean, then mix strictly by sample-level quiet_w (speech stays 100% bit-exact)
+    gain = (1.0 - notch_d).clamp(min=1.0 - float(max_atten), max=1.0)
+    w_clean = torch.istft(stft * gain, n_fft=n_fft, hop_length=hop_length, window=window, length=t_len)
+    out = w * (1.0 - quiet_w) + w_clean * quiet_w
     return out.reshape(orig_shape).to(dtype=orig_dtype)
 
 
@@ -268,20 +400,20 @@ def level_long_window_rms(
     if t_len < max(256, win):
         return waveform
     orig_dtype = waveform.dtype
-    w = waveform.reshape(-1, t_len).float()
+    w3, linked_pwr, orig_shape, t_len = _stereo_linked_power(waveform)
     hop = max(64, min(win // 2, int(hop_sec * sample_rate)))
     l_rms = torch.sqrt(
-        F.avg_pool1d((w ** 2).unsqueeze(1), kernel_size=win, stride=hop, padding=win // 2).clamp_min(1e-8)
-    ).squeeze(1)
-    out = w.clone()
-    for ch in range(w.shape[0]):
-        active = l_rms[ch] > float(active_thresh)
+        F.avg_pool1d(linked_pwr, kernel_size=win, stride=hop, padding=win // 2).clamp_min(1e-8)
+    ).squeeze(1)  # [B, frames]
+    out = w3.clone()
+    for bi in range(w3.shape[0]):
+        active = l_rms[bi] > float(active_thresh)
         if not bool(active.any()):
             continue
-        target = float(torch.median(l_rms[ch][active]).item())
-        gain = ((target / l_rms[ch].clamp_min(0.03)) ** float(exponent)).clamp(float(min_gain), float(max_gain))
-        g_s = F.interpolate(gain.view(1, 1, -1), size=t_len, mode="linear", align_corners=False).view(-1)
-        out[ch] = w[ch] * g_s
+        target = float(torch.median(l_rms[bi][active]).item())
+        gain = ((target / l_rms[bi].clamp_min(0.03)) ** float(exponent)).clamp(float(min_gain), float(max_gain))
+        g_s = F.interpolate(gain.view(1, 1, -1), size=t_len, mode="linear", align_corners=False).view(1, t_len)
+        out[bi] = w3[bi] * g_s
     return out.reshape(orig_shape).to(dtype=orig_dtype)
 
 
@@ -357,6 +489,7 @@ def stabilize_audio_waveform(
 
     if suppress_pause_hiss:
         out = suppress_quiet_pause_hiss(out, sample_rate=sample_rate)
+        out = suppress_quiet_tonal_whine(out, sample_rate=sample_rate)
 
     if prevent_runaway:
         out = stabilize_dynamic_range(out, sample_rate=sample_rate)

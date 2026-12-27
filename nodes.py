@@ -43,6 +43,7 @@ try:
         ANCHOR_KEY,
         SINK_ANCHORS_KEY,
         ROOT_SPECTRAL_BASELINE_KEY,
+        PASS1_VIDEO_KEY,
     )
     from .engine.h3_grid import (
         KVCacheConfig,
@@ -78,7 +79,24 @@ try:
         attach_anchor_sink_wrapper,
         attach_bridge_anchor_wrapper,
         attach_fixed_shot_keystone_wrapper,
+        clear_anchor_sink_patches,
         match_keystone_spatial,
+    )
+    from .pipeline.two_pass import (
+        PASS2_AUDIO_MODES,
+        TWO_PASS_CTX_KEY,
+        attach_pass_tracker_wrapper,
+        get_model_two_pass_ctx,
+        resize_video_latent,
+        set_model_two_pass_ctx,
+    )
+    from .pipeline.continuation_orchestrator import (
+        attach_native_av_continuation_wrappers as _orch_attach_native_av_continuation_wrappers,
+        clear_all_continuation_wrappers as _clear_all_continuation_wrappers,
+        pack_av_latent,
+        pack_nested_streams as _pack_nested_streams,
+        prepare_second_pass_from_ctx as _orch_prepare_second_pass_from_ctx,
+        resize_sink_bank as _resize_sink_bank,
     )
     from .pipeline.ref2v_latent_inject import (
         ROOT_REF2V_TAG,
@@ -87,7 +105,11 @@ try:
         has_external_video_reference,
         is_root_ref2v_enabled,
     )
-    from .pipeline.root_ref2a import append_root_audio_ref
+    from .pipeline.root_ref2a import append_root_audio_ref, has_active_speech
+    from .pipeline.one_take_guard import (
+        attach_onetake_invariant_guard_wrapper,
+        attach_onetake_seam_identity_attn_wrapper,
+    )
     from .pipeline.audio_sync import attach_audio_rope_phase_wrapper
     from .pipeline.root_photo_anchor import (
         DEFAULT_ROOT_PHOTO_STRENGTH,
@@ -142,6 +164,9 @@ try:
     from .engine.clip_bin_manager import (
         save_clip_asset,
         load_clip_asset,
+        load_clip_pass_pair,
+        save_pass2_for_existing_clip,
+        register_last_h3_vaes,
         get_clip_dir,
         get_project_dir,
         list_projects,
@@ -167,6 +192,7 @@ except (ImportError, ValueError):
         ANCHOR_KEY,
         SINK_ANCHORS_KEY,
         ROOT_SPECTRAL_BASELINE_KEY,
+        PASS1_VIDEO_KEY,
     )
     from engine.h3_grid import (
         KVCacheConfig,
@@ -202,7 +228,24 @@ except (ImportError, ValueError):
         attach_anchor_sink_wrapper,
         attach_bridge_anchor_wrapper,
         attach_fixed_shot_keystone_wrapper,
+        clear_anchor_sink_patches,
         match_keystone_spatial,
+    )
+    from pipeline.two_pass import (
+        PASS2_AUDIO_MODES,
+        TWO_PASS_CTX_KEY,
+        attach_pass_tracker_wrapper,
+        get_model_two_pass_ctx,
+        resize_video_latent,
+        set_model_two_pass_ctx,
+    )
+    from pipeline.continuation_orchestrator import (
+        attach_native_av_continuation_wrappers as _orch_attach_native_av_continuation_wrappers,
+        clear_all_continuation_wrappers as _clear_all_continuation_wrappers,
+        pack_av_latent,
+        pack_nested_streams as _pack_nested_streams,
+        prepare_second_pass_from_ctx as _orch_prepare_second_pass_from_ctx,
+        resize_sink_bank as _resize_sink_bank,
     )
     from pipeline.ref2v_latent_inject import (
         ROOT_REF2V_TAG,
@@ -211,7 +254,11 @@ except (ImportError, ValueError):
         has_external_video_reference,
         is_root_ref2v_enabled,
     )
-    from pipeline.root_ref2a import append_root_audio_ref
+    from pipeline.root_ref2a import append_root_audio_ref, has_active_speech
+    from pipeline.one_take_guard import (
+        attach_onetake_invariant_guard_wrapper,
+        attach_onetake_seam_identity_attn_wrapper,
+    )
     from pipeline.audio_sync import attach_audio_rope_phase_wrapper
     from pipeline.root_photo_anchor import (
         DEFAULT_ROOT_PHOTO_STRENGTH,
@@ -266,6 +313,9 @@ except (ImportError, ValueError):
     from engine.clip_bin_manager import (
         save_clip_asset,
         load_clip_asset,
+        load_clip_pass_pair,
+        save_pass2_for_existing_clip,
+        register_last_h3_vaes,
         get_clip_dir,
         get_project_dir,
         list_projects,
@@ -503,32 +553,173 @@ def _talking_head_root_audio(context, audio):
     return None
 
 
-def pack_av_latent(
-    video: torch.Tensor,
-    audio: Optional[torch.Tensor] = None,
-    original_dict: Optional[Dict[str, Any]] = None
+def _talking_head_root_pass1(context, target_hw):
+    """Return the scene root's cached native Pass-1 video latent when it matches target_hw."""
+    if not isinstance(context, dict):
+        return None
+    src = context.get("minimax_clip_source") or {}
+    project, key = src.get("project"), src.get("clip_id")
+    if not project or not key:
+        return None
+    clips = {item["clip_id"]: item for item in load_project_index(project)["clips"]}
+    seen = set()
+    limit = None
+    while key in clips and key not in seen:
+        seen.add(key)
+        item = clips[key]
+        if not item.get("parent_clip_id") or item.get("link_type") == "scene_cut":
+            if item.get("minimax_video_start_step") or item.get("minimax_prefix_frames"):
+                return None
+            if key == src["clip_id"]:
+                p1 = context.get(PASS1_VIDEO_KEY)
+            else:
+                _, _, _, _, root_meta = load_clip_asset(project, key)
+                p1 = root_meta.get(PASS1_VIDEO_KEY)
+            if not torch.is_tensor(p1) or p1.ndim != 5 or tuple(p1.shape[3:]) != tuple(target_hw):
+                return None
+            length = min(int(limit), p1.shape[2]) if limit is not None else p1.shape[2]
+            length -= (length - 2) % 5
+            return p1[:, :, :length] if length >= 7 else None
+        if item.get("link_type") not in (None, "", "continue"):
+            return None
+        key = item["parent_clip_id"]
+        limit = item.get("parent_end_steps")
+        if not limit and item.get("parent_end_frames"):
+            frames = int(item["parent_end_frames"])
+            limit = pixel_frames_to_latent_steps(frames)
+            if latent_steps_to_pixel_frames(limit) > frames:
+                limit -= 1
+    return None
+
+
+def _load_clip_pass1_video(project, clip_id, expected_t=None, target_hw=None):
+    """Best-effort loader for a Clip Bin entry's cached native Pass-1 video latent."""
+    if not project or not clip_id:
+        return None
+    try:
+        _, _, _, _, meta = load_clip_asset(project, clip_id)
+        p1 = meta.get(PASS1_VIDEO_KEY)
+        if not torch.is_tensor(p1) or p1.ndim != 5:
+            return None
+        if expected_t is not None and int(p1.shape[2]) != int(expected_t):
+            return None
+        if target_hw is not None and tuple(p1.shape[3:]) != tuple(target_hw):
+            return None
+        return p1
+    except Exception:
+        return None
+
+
+def _load_clip_pass2_video(project, clip_id, expected_t=None, max_steps=None):
+    """Best-effort loader for a Clip Bin entry's optional Pass-2 High-Res video latent."""
+    if not project or not clip_id:
+        return None
+    try:
+        _, p2, _, _, _, _ = load_clip_pass_pair(project, clip_id)
+        if not torch.is_tensor(p2) or p2.ndim != 5:
+            return None
+        if max_steps is not None and int(p2.shape[2]) > int(max_steps):
+            p2 = p2[:, :, :int(max_steps)].contiguous()
+        if expected_t is not None and int(p2.shape[2]) != int(expected_t):
+            return None
+        return p2
+    except Exception:
+        return None
+
+
+def _build_pass2_ctx_from_clip(
+    project_name: str,
+    clip_id: str,
+    p1_video: torch.Tensor,
+    meta_dict: Dict[str, Any],
+    cfg: Optional[KVCacheConfig] = None,
 ) -> Dict[str, Any]:
-    """Packs video and audio tensors back into an H3 latent dict matching ComfyUI conventions."""
-    out = dict(original_dict) if original_dict is not None else {}
-    if audio is None:
-        out["samples"] = video
-        return out
+    """Build Two-Pass runtime context from an archived Pass-1 clip and its parent High-Res chain."""
+    eff_cfg = cfg if cfg is not None else KVCacheConfig()
+    two_pass_ctx: Dict[str, Any] = {
+        "is_initial": True,
+        "is_bridge": False,
+        "project_name": project_name,
+        "runtime": {"sigma_start": None, "sigma_end": None, "steps": 0, "ended_clean": True},
+        "audio_rope_shift": 0.0,
+        "cfg": eff_cfg,
+    }
+    upg_parent = str(meta_dict.get("parent_clip_id") or "").strip()
+    upg_link = str(meta_dict.get("link_type") or "continue").strip()
+    upg_pref_f = int(meta_dict.get("minimax_prefix_frames") or 0)
+    if upg_parent and upg_link != "scene_cut" and upg_pref_f > 0:
+        try:
+            p_v_hi, _, _, _, p_meta = load_clip_asset(project_name, upg_parent, prefer_pass2=True)
+            p_end = meta_dict.get("parent_end_steps")
+            if p_end is not None and 0 < int(p_end) <= int(p_v_hi.shape[2]):
+                p_v_hi = p_v_hi[:, :, :int(p_end)].contiguous()
+            p_steps = min(int(p1_video.shape[2]), int(p_v_hi.shape[2]), pixel_frames_to_latent_steps(upg_pref_f))
+            if p_steps > 0:
+                tail_hi = p_v_hi[:, :, -p_steps:].detach().cpu().contiguous().clone()
+                pt5_hi = p_v_hi[:, :, -min(5, int(p_v_hi.shape[2])):].detach().cpu().contiguous().clone()
+                p_start_step = int(p_meta.get("minimax_video_start_step", 0))
+                sink_hi = meta_dict.get(SINK_ANCHORS_KEY) or extract_sink_anchors(p_v_hi, max_anchors=4, source_start_step=p_start_step)
+                spec_hi = meta_dict.get(ROOT_SPECTRAL_BASELINE_KEY) or extract_root_spectral_baseline(p_v_hi, source_start_step=p_start_step)
+                sr_hi = None
+                try:
+                    chain = resolve_branch_chain(project_name, upg_parent, load_project_index)
+                    if chain:
+                        sr_hi, _, _, _, _ = load_clip_asset(project_name, chain[0]["clip_id"], prefer_pass2=True)
+                        sr_hi = sr_hi.detach().cpu().contiguous().clone()
+                except Exception:
+                    sr_hi = None
+                two_pass_ctx = {
+                    "is_initial": False,
+                    "is_bridge": False,
+                    "project_name": project_name,
+                    "runtime": {"sigma_start": None, "sigma_end": None, "steps": 0, "ended_clean": True},
+                    "parent_hw": (int(p_v_hi.shape[3]), int(p_v_hi.shape[4])),
+                    "prefix_steps": p_steps,
+                    "prefix_frames": upg_pref_f,
+                    "audio_steps": int(meta_dict.get("minimax_prefix_audio_ticks") or 0),
+                    "audio_feather_ticks": 0,
+                    "audio_mode": "Masked Prefix",
+                    "audio_rope_shift": 0.0,
+                    "curr_global_origin": int(meta_dict.get("minimax_global_origin_frame") or 0),
+                    "global_audio_start_tick": int(meta_dict.get("minimax_global_audio_start_tick") or 0),
+                    "source_video_tail_hi": tail_hi,
+                    "parent_tail5_hi": pt5_hi,
+                    "scene_root_hi": sr_hi,
+                    "sink_bank_hi": sink_hi,
+                    "root_spectral_hi": spec_hi,
+                    "cfg": eff_cfg,
+                }
+        except Exception as exc:
+            logger.warning("[Pass2 Upgrade] Parent context unavailable for '%s' (clip='%s'): %s", upg_parent, clip_id, exc)
+    return two_pass_ctx
 
-    try:
-        import comfy.nested_tensor
-        out["samples"] = comfy.nested_tensor.NestedTensor([video, audio])
-    except (ImportError, AttributeError):
-        out["samples"] = (video, audio)
-    return out
+
+def _wrapper_hooks() -> Dict[str, Any]:
+    return {
+        "attach_audio_rope_phase_wrapper": attach_audio_rope_phase_wrapper,
+        "attach_fixed_shot_keystone_wrapper": attach_fixed_shot_keystone_wrapper,
+        "attach_anchor_sink_wrapper": attach_anchor_sink_wrapper,
+        "attach_uni21d_spectral_anchor_wrapper": attach_uni21d_spectral_anchor_wrapper,
+        "attach_closed_loop_21d_anchor_wrapper": attach_closed_loop_21d_anchor_wrapper,
+        "attach_inloop_cl21d_wrapper": attach_inloop_cl21d_wrapper,
+        "attach_root_photo_anchor_wrapper": attach_root_photo_anchor_wrapper,
+        "attach_audio_latent_anchor_wrapper": attach_audio_latent_anchor_wrapper,
+        "attach_inloop_audio_anchor_wrapper": attach_inloop_audio_anchor_wrapper,
+        "attach_midblock_attn_sink_wrapper": attach_midblock_attn_sink_wrapper,
+        "attach_onetake_invariant_guard_wrapper": attach_onetake_invariant_guard_wrapper,
+        "attach_onetake_seam_identity_attn_wrapper": attach_onetake_seam_identity_attn_wrapper,
+        "RefreshV2": RefreshV2,
+    }
 
 
-def _pack_nested_streams(video: torch.Tensor, audio: torch.Tensor):
-    """Pack two H3 streams without importing ComfyUI during standalone tests."""
-    try:
-        import comfy.nested_tensor
-        return comfy.nested_tensor.NestedTensor((video, audio))
-    except (ImportError, AttributeError):
-        return (video, audio)
+def _attach_native_av_continuation_wrappers(*args, **kwargs):
+    kwargs.setdefault("hooks", _wrapper_hooks())
+    return _orch_attach_native_av_continuation_wrappers(*args, **kwargs)
+
+
+def _prepare_second_pass_from_ctx(*args, **kwargs):
+    kwargs.setdefault("hooks", _wrapper_hooks())
+    return _orch_prepare_second_pass_from_ctx(*args, **kwargs)
 
 
 def _has_audio_reference(conditioning: Any) -> bool:
@@ -673,7 +864,7 @@ def _check_edit_metadata(latent, input_name, graph=None, node_id=None, clip_cont
             if isinstance(types, (tuple, list)) and 0 <= edge[1] < len(types):
                 if str(types[edge[1]]) in ("LATENT", "*"):
                     pending.append(edge)
-            elif port in ("samples", "latent", "latent_image", "video_latent", "curr_latent", "input_latent"):
+            elif port in ("samples", "latent", "latent_image", "video_latent", "curr_latent", "input_latent", "first_pass_latent"):
                 pending.append(edge)
     previous = clip_context.get("prev_latent") if isinstance(clip_context, dict) else None
     if (not found_applier and isinstance(previous, dict) and previous.get("minimax_mask_requested")
@@ -832,6 +1023,33 @@ class MiniMaxPrefixCacheApplierNode:
                                  mask, anchor, continuation_model)
         if (ctx_target or {}).get("minimax_mask_requested"):
             raise ValueError("已选择遮罩重绘，请连接应用器的重绘遮罩，或切换到自动续写。")
+        upg = (ctx_target or {}).get("minimax_pass2_upgrade")
+        if isinstance(upg, dict) and upg.get("clip_id"):
+            if v_ctx is None:
+                raise ValueError("补跑二采需要选中镜头的有效一采 Latent。")
+            out_latent = dict(ctx_target)
+            out_latent.pop("noise_mask", None)
+            out_latent.pop("minimax_pass2_upgrade", None)
+            out_latent["minimax_pass2_upgrade_clip_id"] = str(upg["clip_id"])
+            out_latent["minimax_pass2_upgrade_project"] = str(upg.get("project") or "")
+            upg_meta = dict(out_latent)
+            upg_meta["parent_clip_id"] = str(upg.get("parent_clip_id") or "").strip()
+            upg_meta["link_type"] = str(upg.get("link_type") or "continue").strip()
+            upg_meta["parent_end_steps"] = upg.get("parent_end_steps")
+            upg_meta["minimax_prefix_frames"] = int(upg.get("prefix_frames") or 0)
+            upg_meta["minimax_prefix_audio_ticks"] = int(upg.get("prefix_audio_ticks") or 0)
+            upg_meta["minimax_global_origin_frame"] = int(upg.get("global_origin_frame") or 0)
+            upg_meta["minimax_global_audio_start_tick"] = upg.get("global_audio_start_tick")
+            two_pass_ctx = _build_pass2_ctx_from_clip(
+                str(upg.get("project") or ""),
+                str(upg["clip_id"]),
+                v_ctx,
+                upg_meta,
+                cfg=cfg,
+            )
+            model = set_model_two_pass_ctx(model, two_pass_ctx)
+            logger.info("[Pass2 Upgrade] Prepared clip '%s' for in-place Pass-2 HD refinement (is_initial=%s).", upg["clip_id"], two_pass_ctx["is_initial"])
+            return (model, conditioning, sess, out_latent)
         if v_ctx is not None and continuation_model is not None:
             model = continuation_model
         conditioning, reference_state = prepare_identity_references(conditioning, ctx_target, anchor)
@@ -939,8 +1157,45 @@ class MiniMaxPrefixCacheApplierNode:
                 body_steps = bridge["keep_steps"] - lead_steps
                 body_ticks = bridge["keep_ticks"] - lead_ticks
                 resolved_bridge = bridge
+            target_hw = (int(target_v.shape[3]), int(target_v.shape[4]))
+            left_v_hi = left_v.detach().cpu().contiguous().clone() if (left_v is not None and torch.is_tensor(left_v)) else None
+            if left_v_hi is not None and bridge.get("mode") == "tail_connect" and resolved_bridge.get("left_clip_id"):
+                _b_src = (ctx_target or {}).get("minimax_clip_source") or {}
+                _b_p2 = _load_clip_pass2_video(_b_src.get("project"), _b_src.get("clip_id"), max_steps=int(v_ctx.shape[2]) if v_ctx is not None else None)
+                if _b_p2 is not None and int(_b_p2.shape[2]) >= int(resolved_bridge.get("left_end_steps", 0)) >= lead_steps > 0:
+                    _le = int(resolved_bridge.get("left_end_steps"))
+                    left_v_hi = _b_p2[:, :, _le - lead_steps:_le].detach().cpu().contiguous().clone()
+            right_v_raw = resolved_bridge["right_video"]
+            right_v_hi = right_v_raw.detach().cpu().contiguous().clone() if (right_v_raw is not None and torch.is_tensor(right_v_raw)) else None
+            left_v_p1 = left_v
+            if left_v is not None and tuple(left_v.shape[3:]) != target_hw:
+                cached_left_p1 = None
+                if bridge.get("mode") == "tail_connect" and v_ctx is not None:
+                    p1_ctx = ctx_target.get(PASS1_VIDEO_KEY)
+                    if torch.is_tensor(p1_ctx) and p1_ctx.ndim == 5 and int(p1_ctx.shape[2]) == int(v_ctx.shape[2]) and tuple(p1_ctx.shape[3:]) == target_hw:
+                        l_end_s = int(resolved_bridge.get("left_end_steps", 0))
+                        cached_left_p1 = p1_ctx[:, :, max(0, l_end_s - lead_steps):l_end_s].clone()
+                elif resolved_bridge.get("left_clip_id"):
+                    l_full_p1 = _load_clip_pass1_video(resolved_bridge.get("project"), resolved_bridge.get("left_clip_id"), target_hw=target_hw)
+                    if l_full_p1 is not None:
+                        l_end_s = int(resolved_bridge.get("left_end_steps") or l_full_p1.shape[2])
+                        if l_end_s >= lead_steps and l_end_s <= int(l_full_p1.shape[2]):
+                            cached_left_p1 = l_full_p1[:, :, l_end_s - lead_steps:l_end_s].clone()
+                left_v_p1 = cached_left_p1 if cached_left_p1 is not None else resize_video_latent(left_v, target_hw[0], target_hw[1])
+            right_v_p1 = right_v_raw
+            if right_v_raw is not None and tuple(right_v_raw.shape[3:]) != target_hw:
+                cached_right_p1 = None
+                rejoin_cid = resolved_bridge.get("rejoin_clip_id")
+                if rejoin_cid:
+                    r_full_p1 = _load_clip_pass1_video(resolved_bridge.get("project"), rejoin_cid, target_hw=target_hw)
+                    if r_full_p1 is not None:
+                        r_skip = int(resolved_bridge.get("right_skip_steps", 0) or 0)
+                        r_len = int(right_v_raw.shape[2])
+                        if r_skip + r_len <= int(r_full_p1.shape[2]):
+                            cached_right_p1 = r_full_p1[:, :, r_skip:r_skip + r_len].clone()
+                right_v_p1 = cached_right_p1 if cached_right_p1 is not None else resize_video_latent(right_v_raw, target_hw[0], target_hw[1])
             out_v, out_a, vm, am = apply_native_masked_bridge(
-                target_v, target_a, left_v, left_a, resolved_bridge["right_video"], resolved_bridge["right_audio"],
+                target_v, target_a, left_v_p1, left_a, right_v_p1, resolved_bridge["right_audio"],
                 body_steps, body_ticks,
             )
             # Guides outside the generated interval would compete with the frozen context.
@@ -963,27 +1218,37 @@ class MiniMaxPrefixCacheApplierNode:
             spectral_clamp = max(0.0, min(1.0, float(getattr(cfg, "spectral_clamp_strength", 0.0) or 0.0)))
             feature_guard = max(0.0, min(1.0, float(getattr(cfg, "dit_feature_guard", 0.0) or 0.0)))
             ref_balance = max(1.0, min(2.5, float(getattr(cfg, "ref_lighting_balance", 1.0) or 1.0)))
-            root_spectral = None
-            right_v_ctx = resolved_bridge.get("right_video")
-            if right_v_ctx is not None and torch.is_tensor(right_v_ctx) and right_v_ctx.ndim == 5 and right_v_ctx.shape[2] >= 2:
-                root_spectral = extract_root_spectral_baseline(
-                    right_v_ctx,
+            root_spectral_hi = None
+            if right_v_hi is not None and torch.is_tensor(right_v_hi) and right_v_hi.ndim == 5 and right_v_hi.shape[2] >= 2:
+                root_spectral_hi = extract_root_spectral_baseline(
+                    right_v_hi,
                     source_start_step=int(resolved_bridge.get("right_phase", 0)),
                 )
-            if not root_spectral:
-                root_spectral = ctx_target.get(ROOT_SPECTRAL_BASELINE_KEY)
-            if not root_spectral and v_ctx is not None:
-                root_spectral = extract_root_spectral_baseline(
+            if not root_spectral_hi:
+                root_spectral_hi = ctx_target.get(ROOT_SPECTRAL_BASELINE_KEY)
+            if not root_spectral_hi and v_ctx is not None:
+                root_spectral_hi = extract_root_spectral_baseline(
                     v_ctx,
                     source_start_step=int(ctx_target.get("minimax_video_start_step", 0)),
                 )
-            if root_spectral:
-                masked[ROOT_SPECTRAL_BASELINE_KEY] = root_spectral
+            if root_spectral_hi:
+                masked[ROOT_SPECTRAL_BASELINE_KEY] = root_spectral_hi
+            bridge_cross_res = (right_v_hi is not None and tuple(right_v_hi.shape[3:]) != target_hw)
+            root_spectral_p1 = (
+                extract_root_spectral_baseline(right_v_p1, source_start_step=int(resolved_bridge.get("right_phase", 0)))
+                if (bridge_cross_res and right_v_p1 is not None and right_v_p1.shape[2] >= 2)
+                else root_spectral_hi
+            )
             sink_mode_bridge = str(getattr(cfg, "anchor_sink_mode", "Off (Default)") or "Off (Default)")
+            scene_root_bridge_hi = _talking_head_root(ctx_target, v_ctx)
             if is_root_ref2v_enabled(sink_mode_bridge) and not _has_video_reference(out_cond):
-                scene_root_bridge = _talking_head_root(ctx_target, v_ctx)
-                if scene_root_bridge is not None:
-                    out_cond, ref2v_info = append_root_video_ref(out_cond, scene_root_bridge, target_video=out_v)
+                if scene_root_bridge_hi is not None:
+                    scene_root_bridge_p1 = (
+                        resize_video_latent(scene_root_bridge_hi, target_hw[0], target_hw[1])
+                        if tuple(scene_root_bridge_hi.shape[3:]) != target_hw
+                        else scene_root_bridge_hi
+                    )
+                    out_cond, ref2v_info = append_root_video_ref(out_cond, scene_root_bridge_p1, target_video=out_v)
                     if ref2v_info is not None:
                         logger.info(
                             "[Bridge Ref2V-Latent] Appended tail scene-root video ref [%d:%d] (%d steps) for mode=%s",
@@ -999,7 +1264,7 @@ class MiniMaxPrefixCacheApplierNode:
                     lead_steps=lead_steps,
                     keep_steps=keep_steps_val,
                     tail_noise_aug=tail_aug,
-                    root_spectral_baseline=root_spectral,
+                    root_spectral_baseline=root_spectral_p1,
                     spectral_clamp_strength=spectral_clamp,
                     dit_feature_guard=feature_guard,
                     ref_lighting_balance=ref_balance,
@@ -1016,6 +1281,34 @@ class MiniMaxPrefixCacheApplierNode:
                     ref_balance,
                 )
 
+            runtime_state = {"sigma_start": None, "sigma_end": None, "steps": 0, "ended_clean": None}
+            model = attach_pass_tracker_wrapper(model, runtime_state)
+            parent_hw_bridge = (
+                (int(right_v_hi.shape[3]), int(right_v_hi.shape[4]))
+                if right_v_hi is not None
+                else ((int(left_v_hi.shape[3]), int(left_v_hi.shape[4])) if left_v_hi is not None else target_hw)
+            )
+            model = set_model_two_pass_ctx(model, {
+                "is_initial": False,
+                "is_bridge": True,
+                "runtime": runtime_state,
+                "parent_hw": parent_hw_bridge,
+                "left_video_hi": left_v_hi,
+                "right_video_hi": right_v_hi,
+                "lead_steps": lead_steps,
+                "keep_steps": keep_steps_val,
+                "lead_ticks": lead_ticks,
+                "keep_ticks": int(resolved_bridge["keep_ticks"]),
+                "prefix_steps": lead_steps,
+                "prefix_frames": int(resolved_bridge["prefix_frames"]),
+                "audio_steps": lead_ticks,
+                "audio_feather_ticks": 0,
+                "audio_rope_shift": 0.0,
+                "root_spectral_hi": root_spectral_hi,
+                "scene_root_hi": scene_root_bridge_hi.detach().cpu().contiguous().clone() if scene_root_bridge_hi is not None else None,
+                "cfg": cfg,
+            })
+
             sess.last_rolling_steps = lead_steps
             sess.last_rolling_frames = resolved_bridge["prefix_frames"]
             sess.is_current_clip_trimmed = False
@@ -1030,7 +1323,17 @@ class MiniMaxPrefixCacheApplierNode:
                 model = attach_audio_latent_anchor_wrapper(model, None, 0, enabled=False)
                 model = attach_inloop_audio_anchor_wrapper(model, None, 0, enabled=False)
                 model = attach_midblock_attn_sink_wrapper(model, 0, enabled=False)
+                model = attach_onetake_invariant_guard_wrapper(model, None, 0, enabled=False)
+                model = attach_onetake_seam_identity_attn_wrapper(model, 0, enabled=False)
                 model = attach_root_photo_anchor_wrapper(model, None, 0, 0.0)
+                runtime_state = {"sigma_start": None, "sigma_end": None, "steps": 0, "ended_clean": None}
+                model = attach_pass_tracker_wrapper(model, runtime_state)
+                model = set_model_two_pass_ctx(model, {
+                    "is_initial": True,
+                    "runtime": runtime_state,
+                    "audio_rope_shift": 0.0,
+                    "cfg": cfg,
+                })
                 sess.last_rolling_steps = 0
                 sess.last_rolling_frames = 0
                 sess.is_current_clip_trimmed = False
@@ -1069,11 +1372,54 @@ class MiniMaxPrefixCacheApplierNode:
             else:
                 effective_audio_mode = raw_audio_mode
                 effective_audio_feather = int(cfg.audio_feather_ticks)
+
+            _src_meta_p1 = ctx_target.get("minimax_clip_source") or {}
+            _ctx_p2_hi = _load_clip_pass2_video(
+                _src_meta_p1.get("project"),
+                _src_meta_p1.get("clip_id"),
+                expected_t=int(v_ctx.shape[2]),
+            )
+            target_hw = (int(target_video.shape[3]), int(target_video.shape[4]))
+            if _ctx_p2_hi is not None:
+                v_ctx_hi = _ctx_p2_hi
+                ctx_hw = (int(v_ctx_hi.shape[3]), int(v_ctx_hi.shape[4]))
+                cross_res_p1 = ctx_hw != target_hw
+                v_ctx_p1 = (
+                    v_ctx
+                    if (int(v_ctx.shape[3]), int(v_ctx.shape[4])) == target_hw
+                    else resize_video_latent(v_ctx, target_hw[0], target_hw[1])
+                )
+            else:
+                v_ctx_hi = v_ctx
+                ctx_hw = (int(v_ctx_hi.shape[3]), int(v_ctx_hi.shape[4]))
+                cross_res_p1 = ctx_hw != target_hw
+                if cross_res_p1:
+                    cached_p1 = ctx_target.get(PASS1_VIDEO_KEY)
+                    if (
+                        torch.is_tensor(cached_p1)
+                        and cached_p1.ndim == 5
+                        and int(cached_p1.shape[2]) == int(v_ctx_hi.shape[2])
+                        and (int(cached_p1.shape[3]), int(cached_p1.shape[4])) == target_hw
+                    ):
+                        v_ctx_p1 = cached_p1
+                        logger.info(
+                            "[Two-Pass] Using cached native Pass-1 context latent %dx%d (parent High-Res %dx%d).",
+                            target_hw[1] * 16, target_hw[0] * 16, ctx_hw[1] * 16, ctx_hw[0] * 16,
+                        )
+                    else:
+                        v_ctx_p1 = resize_video_latent(v_ctx_hi, target_hw[0], target_hw[1])
+                        logger.info(
+                            "[Two-Pass] Resized parent context %dx%d -> %dx%d for Pass-1 sampling (High-Res tail preserved for Pass-2).",
+                            ctx_hw[1] * 16, ctx_hw[0] * 16, target_hw[1] * 16, target_hw[0] * 16,
+                        )
+                else:
+                    v_ctx_p1 = v_ctx_hi
+
             try:
                 out_v, out_a, video_mask, audio_mask, plan = apply_native_masked_av(
                     target_video=target_video,
                     target_audio=target_audio,
-                    source_video=v_ctx,
+                    source_video=v_ctx_p1,
                     source_audio=a_ctx_from_latent,
                     context_frames=cfg.rolling_frames,
                     audio_tail_carryover=cfg.audio_tail_carryover,
@@ -1096,8 +1442,6 @@ class MiniMaxPrefixCacheApplierNode:
                 raise
             out_cond = _keep_window_keyframes(conditioning, int(plan["actual_context_frames"]))
             if effective_audio_mode == "Native Audio Guide":
-                # Use the same native condition consumed by MiniMaxH3AddGuide.
-                # Freeze only video: audio rows keep their stream timestep.
                 guide = a_ctx_from_latent[..., plan["audio_start_tick"]:plan["audio_end_tick"]].clone()
                 if out_a.shape[-1] != target_audio.shape[-1]:
                     out_a = target_audio.new_zeros((*target_audio.shape[:-1], int(plan["target_audio_ticks"])))
@@ -1124,31 +1468,44 @@ class MiniMaxPrefixCacheApplierNode:
 
             # Always carry Segment 1's clean anchor bank, spectral baseline & true global origin frame forward
             src_start_step = int(ctx_target.get("minimax_video_start_step", 0))
-            sink_bank = ctx_target.get(SINK_ANCHORS_KEY)
-            if not sink_bank:
-                sink_bank = extract_sink_anchors(
-                    v_ctx,
+            sink_bank_hi = ctx_target.get(SINK_ANCHORS_KEY)
+            if not sink_bank_hi:
+                sink_bank_hi = extract_sink_anchors(
+                    v_ctx_hi,
                     max_anchors=4,
                     source_start_step=src_start_step,
                 )
-            root_spectral = ctx_target.get(ROOT_SPECTRAL_BASELINE_KEY)
-            if not root_spectral:
-                root_spectral = extract_root_spectral_baseline(
-                    v_ctx,
+            root_spectral_hi = ctx_target.get(ROOT_SPECTRAL_BASELINE_KEY)
+            if not root_spectral_hi:
+                root_spectral_hi = extract_root_spectral_baseline(
+                    v_ctx_hi,
                     source_start_step=src_start_step,
                 )
+            sink_bank_p1 = _resize_sink_bank(sink_bank_hi, target_hw)
+            root_spectral_p1 = (
+                extract_root_spectral_baseline(v_ctx_p1, source_start_step=src_start_step)
+                if cross_res_p1
+                else root_spectral_hi
+            )
+            source_video_tail_hi = v_ctx_hi[:, :, plan["start_t"]:plan["end_t"]].detach().cpu().contiguous().clone()
+            end_t = int(plan["end_t"])
+            parent_tail5_hi = (
+                v_ctx_hi[:, :, max(0, end_t - 5):end_t].detach().cpu().contiguous().clone()
+                if end_t >= 5
+                else None
+            )
+
             prev_global_origin = int(ctx_target.get("minimax_global_origin_frame", 0) or 0)
             curr_global_origin = prev_global_origin + int(plan["source_start_frame"])
             masked_latent["minimax_global_origin_frame"] = curr_global_origin
             masked_latent["minimax_global_audio_start_tick"] = int(plan["global_audio_start_tick"])
             masked_latent["minimax_prefix_audio_ticks"] = int(plan["audio_steps"])
-            if sink_bank:
-                masked_latent[SINK_ANCHORS_KEY] = sink_bank
-            if root_spectral:
-                masked_latent[ROOT_SPECTRAL_BASELINE_KEY] = root_spectral
+            if sink_bank_hi:
+                masked_latent[SINK_ANCHORS_KEY] = sink_bank_hi
+            if root_spectral_hi:
+                masked_latent[ROOT_SPECTRAL_BASELINE_KEY] = root_spectral_hi
 
             audio_rope_shift = float(plan.get("audio_rope_shift", 0.0) or 0.0)
-            model = attach_audio_rope_phase_wrapper(model, audio_rope_shift)
             if abs(audio_rope_shift) > 1e-6 or int(out_a.shape[-1]) != int(target_audio.shape[-1]):
                 logger.info(
                     "[Audio Sync Grid] global_frame=%d global_audio_start=%d target_audio_t=%d (was %d) prefix_audio=%d rope_shift=%+.4f",
@@ -1160,23 +1517,21 @@ class MiniMaxPrefixCacheApplierNode:
                     audio_rope_shift,
                 )
 
-            tail_aug = max(0.0, min(0.25, float(getattr(cfg, "tail_noise_aug", 0.0) or 0.0)))
-            spectral_clamp = max(0.0, min(1.0, float(getattr(cfg, "spectral_clamp_strength", 0.0) or 0.0)))
-            feature_guard = max(0.0, min(1.0, float(getattr(cfg, "dit_feature_guard", 0.0) or 0.0)))
-            ref_balance = max(1.0, min(2.5, float(getattr(cfg, "ref_lighting_balance", 1.0) or 1.0)))
-
-            scene_root = None
+            scene_root_hi = None
             rolling_promoted = False
+            gliding_root_hi = None
+            rolled_root_id = None
+            gliding_root_id = None
+            src_info = ctx_target.get("minimax_clip_source") or {}
+            src_proj, src_cid = src_info.get("project"), src_info.get("clip_id")
             try:
-                scene_root = _talking_head_root(ctx_target, v_ctx)
+                scene_root_hi = _talking_head_root(ctx_target, v_ctx_hi)
                 if (
                     sink_mode == ONE_TAKE_MODE
-                    and scene_root is not None
+                    and scene_root_hi is not None
                     and not _has_video_reference(out_cond)
                     and int(plan["context_steps"]) >= 7
                 ):
-                    src_info = ctx_target.get("minimax_clip_source") or {}
-                    src_proj, src_cid = src_info.get("project"), src_info.get("clip_id")
                     if src_proj and src_cid:
                         chain = resolve_branch_chain(src_proj, src_cid, load_project_index)
                         if chain:
@@ -1185,8 +1540,11 @@ class MiniMaxPrefixCacheApplierNode:
                                 lambda cid: load_clip_asset(src_proj, cid)[0],
                                 tail_steps=int(plan["context_steps"]),
                             )
+                            gliding_root_hi = roll_info.get("gliding_root")
+                            gliding_root_id = roll_info.get("gliding_root_id")
                             if rolled_root is not None and roll_info.get("promoted"):
-                                scene_root = rolled_root
+                                scene_root_hi = rolled_root
+                                rolled_root_id = roll_info.get("active_root_id")
                                 rolling_promoted = True
                                 logger.info(
                                     "[One-Take Rolling] Active root=%s (initial=%s, promotions=%d)",
@@ -1194,122 +1552,23 @@ class MiniMaxPrefixCacheApplierNode:
                                     roll_info["initial_root_id"],
                                     roll_info["promotions"],
                                 )
+                            elif gliding_root_hi is not None:
+                                logger.info(
+                                    "[One-Take Gliding] Local moving-scene reference=%s",
+                                    gliding_root_id,
+                                )
             except (KeyError, IndexError, TypeError, ValueError, OSError, RuntimeError) as exc:
                 logger.warning("[Refresh] Could not load scene root: %s", exc)
-                scene_root = None
+                scene_root_hi = None
                 rolling_promoted = False
+                gliding_root_hi = None
+                rolled_root_id = None
+                gliding_root_id = None
 
-            use_clean_root_stack = (
-                is_root_ref2v_enabled(sink_mode)
-                and scene_root is not None
-                and not _has_video_reference(out_cond)
-                and spectral_clamp <= 0.0
-                and not is_fixed_shot_keystone_mode(sink_mode)
-            )
-            eff_feature_guard = 0.0 if use_clean_root_stack else feature_guard
-
-            if is_fixed_shot_keystone_mode(sink_mode) and sink_bank:
-                original_slot0 = out_v[:, :, 0:1].clone()
-                keystone_lat = match_keystone_spatial(sink_bank[0]["latent"], out_v)
-                out_v[:, :, 0:1] = keystone_lat.to(device=out_v.device, dtype=out_v.dtype)
-                video_mask[:, :, 0:1] = 0.0
-                masked_latent = pack_av_latent(out_v, out_a, target_latent)
-                masked_latent["noise_mask"] = _pack_nested_streams(video_mask, audio_mask)
-                masked_latent["minimax_prefix_frames"] = int(plan["actual_context_frames"])
-                masked_latent["minimax_global_origin_frame"] = curr_global_origin
-                masked_latent["minimax_global_audio_start_tick"] = int(plan["global_audio_start_tick"])
-                masked_latent["minimax_prefix_audio_ticks"] = int(plan["audio_steps"])
-                masked_latent[SINK_ANCHORS_KEY] = sink_bank
-                if root_spectral:
-                    masked_latent[ROOT_SPECTRAL_BASELINE_KEY] = root_spectral
-
-                end_t = int(plan["end_t"])
-                parent_tail5 = v_ctx[:, :, max(0, end_t - 5):end_t].detach().cpu().contiguous().clone() if end_t >= 5 else None
-                eff_tail_aug = tail_aug if tail_aug > 0.0 else DEFAULT_KEYSTONE_TAIL_AUG
-                model = attach_fixed_shot_keystone_wrapper(
-                    model,
-                    clean_video_prefix=out_v,
-                    original_slot0=original_slot0,
-                    parent_tail5=parent_tail5,
-                    prefix_steps=int(plan["context_steps"]),
-                    tail_noise_aug=eff_tail_aug,
-                    keystone_balance=DEFAULT_KEYSTONE_BALANCE,
-                    tail_capstone_latent=keystone_lat,
-                    late_lock_ratio=DEFAULT_LATE_LOCK_RATIO,
-                    root_spectral_baseline=root_spectral,
-                    spectral_clamp_strength=spectral_clamp,
-                    dit_feature_guard=feature_guard,
-                    ref_lighting_balance=ref_balance,
-                )
-                logger.info(
-                    "[Fixed Shot Keystone] Replaced slot 0 with Segment 1 frame 0 | prefix_steps=%d | skip_first_tail_aug=%.3f | lighting_balance=x%.1f | join_match=%s | late_lock_capstone=%.2f | spectral_clamp=%.2f | dit_guard=%.2f | ref_light=x%.1f",
-                    int(plan["context_steps"]),
-                    eff_tail_aug,
-                    DEFAULT_KEYSTONE_BALANCE,
-                    parent_tail5 is not None,
-                    DEFAULT_LATE_LOCK_RATIO,
-                    spectral_clamp,
-                    feature_guard,
-                    ref_balance,
-                )
-            else:
-                anchor_count = parse_anchor_sink_count(sink_mode)
-                deep_sink = is_deep_sink_mode(sink_mode)
-                effective_origin = 0
-                active_anchors = []
-                if anchor_count > 0 and sink_bank:
-                    if _has_video_reference(out_cond):
-                        logger.info(
-                            "[Anchor Sink%s] External ref_video detected; skipping FL2VA cond anchor injection "
-                            "to avoid end-frame pose snapping while keeping spectral clamp / DiT guard / tail aug active.",
-                            " Deep60s+" if deep_sink else "",
-                        )
-                    else:
-                        target_frames = latent_steps_to_pixel_frames(int(target_video.shape[2]))
-                        ctx_steps = int(plan["context_steps"])
-                        seam_ref = out_v[:, :, max(0, ctx_steps - 1):ctx_steps] if (deep_sink and ctx_steps > 0) else None
-                        active_anchors, effective_origin = select_active_sink_anchors(
-                            sink_bank,
-                            anchor_count=anchor_count,
-                            global_origin_frame=curr_global_origin,
-                            target_frames=target_frames,
-                            relative_gap_frames=(DEEP_SINK_GAP_FRAMES if deep_sink else None),
-                            reference_latent=seam_ref,
-                        )
-                        if active_anchors:
-                            out_cond = inject_sink_anchor_keyframes(out_cond, active_anchors)
-                if effective_origin > 0 or tail_aug > 0.0 or spectral_clamp > 0.0 or eff_feature_guard > 0.0 or ref_balance > 1.0 + 1e-4:
-                    model = attach_anchor_sink_wrapper(
-                        model,
-                        clean_video_prefix=out_v,
-                        prefix_steps=int(plan["context_steps"]),
-                        effective_origin_frame=effective_origin,
-                        tail_noise_aug=tail_aug,
-                        root_spectral_baseline=root_spectral,
-                        spectral_clamp_strength=spectral_clamp,
-                        dit_feature_guard=eff_feature_guard,
-                        ref_lighting_balance=ref_balance,
-                    )
-                    logger.info(
-                        "[Anchor Sink%s] Active=%d root anchor(s) at frames=%s (src=%s) | global_origin=%df (effective=%df) | tail_noise_aug=%.3f | spectral_clamp=%.2f | dit_guard=%.2f | ref_light=x%.1f",
-                        " Deep60s+" if deep_sink else "",
-                        len(active_anchors),
-                        [a["frame_index"] for a in active_anchors],
-                        [a.get("source_frame_index", a["frame_index"]) for a in active_anchors],
-                        curr_global_origin,
-                        effective_origin,
-                        tail_aug,
-                        spectral_clamp,
-                        eff_feature_guard,
-                        ref_balance,
-                    )
-
-            will_use_uni21d = (
-                is_root_ref2v_enabled(sink_mode)
-                and scene_root is not None
-                and not _has_video_reference(out_cond)
-                and not (tail_aug or spectral_clamp or cfg.video_context_denoise)
-            )
+            if scene_root_hi is not None:
+                scene_root_hi = scene_root_hi.detach().cpu().contiguous().clone()
+            if gliding_root_hi is not None:
+                gliding_root_hi = gliding_root_hi.detach().cpu().contiguous().clone()
 
             has_ext_ref_video = _has_video_reference(out_cond)
             one_take_same_framing = True
@@ -1317,130 +1576,26 @@ class MiniMaxPrefixCacheApplierNode:
             one_take_drift = None
             if (
                 sink_mode == ONE_TAKE_MODE
-                and scene_root is not None
+                and scene_root_hi is not None
                 and not has_ext_ref_video
                 and int(plan["context_steps"]) >= 7
             ):
-                ot_hist = out_v[:, :, :int(plan["context_steps"])]
-                ot_scores = history_scores(scene_root, ot_hist)
+                ot_hist = source_video_tail_hi[:, :, :int(plan["context_steps"])]
+                sr_for_score = scene_root_hi
+                if tuple(sr_for_score.shape[3:]) != tuple(ot_hist.shape[3:]):
+                    sr_for_score = resize_video_latent(sr_for_score, int(ot_hist.shape[3]), int(ot_hist.shape[4]))
+                ot_scores = history_scores(sr_for_score, ot_hist)
                 if ot_scores is not None:
                     one_take_drift = float(ot_scores[0])
                     one_take_framing = float(ot_scores[2])
                     ref_framing = one_take_framing
                     if one_take_drift < 1e-4:
-                        interior_f = root_interior_framing_score(scene_root, ot_hist)
+                        interior_f = root_interior_framing_score(sr_for_score, ot_hist)
                         if interior_f is not None:
                             ref_framing = min(ref_framing, interior_f)
                     one_take_same_framing = ref_framing >= 0.90
             verified_same_rolled = bool(rolling_promoted and one_take_same_framing)
-            th_root_audio = None
 
-            if sink_mode in (TALKING_HEAD_MODE, ONE_TAKE_MODE):
-                one_take = sink_mode == ONE_TAKE_MODE
-                if tail_aug or spectral_clamp or cfg.video_context_denoise:
-                    logger.warning("[Refresh] Skipped: turn off tail noise, clamp and context denoise")
-                elif one_take and (has_ext_ref_video or int(plan["context_steps"]) < 7):
-                    logger.info("[One-Take] Keeping native history for video references or short overlaps")
-                else:
-                    if scene_root is None:
-                        logger.warning("[Refresh] No usable Clip Bin scene root; keeping native history")
-                    elif (
-                        not one_take
-                        or (verified_same_rolled and int(plan["context_steps"]) >= 12)
-                        or should_refresh(scene_root, out_v[:, :, :int(plan["context_steps"])])
-                    ):
-                        quiet_start = None
-                        if sink_mode == TALKING_HEAD_MODE:
-                            try:
-                                th_root_audio = _talking_head_root_audio(ctx_target, a_ctx_from_latent)
-                                span_q = min(int(plan["context_steps"]), int(scene_root.shape[2])) - 2
-                                quiet_start = select_quiet_window(scene_root, th_root_audio, span=span_q)
-                                if quiet_start is not None:
-                                    logger.info("[Refresh] Selected quieter phase-0 root window start=%d (span=%d)", quiet_start, span_q)
-                            except (KeyError, IndexError, TypeError, ValueError, OSError, RuntimeError) as exc:
-                                logger.debug("[Refresh] Quiet window selection skipped: %s", exc)
-                                quiet_start = None
-                        model, = RefreshV2().patch(
-                            model,
-                            masked_latent,
-                            {"samples": scene_root},
-                            2,
-                            0,
-                            False,
-                            "0",
-                            root_start=quiet_start if quiet_start is not None else -1,
-                            phase_drift="Off" if (one_take or will_use_uni21d) else "C",
-                        )
-
-            if is_root_ref2v_enabled(sink_mode) and scene_root is not None:
-                if has_ext_ref_video:
-                    logger.info("[Ref2V-Latent] External ref_video detected; skipping implicit scene-root video ref.")
-                    model = attach_uni21d_spectral_anchor_wrapper(model, None, 0, 0.0)
-                elif sink_mode == ONE_TAKE_MODE and not one_take_same_framing:
-                    logger.info(
-                        "[One-Take] Framing changed (framing=%.3f < 0.90); skipping Ref2V-Latent and Uni21D to prevent pullback.",
-                        one_take_framing,
-                    )
-                    model = attach_uni21d_spectral_anchor_wrapper(model, None, 0, 0.0)
-                else:
-                    if sink_mode == TALKING_HEAD_MODE:
-                        out_cond, mk_info = append_root_multikey_ref(out_cond, scene_root, target_video=out_v)
-                        if mk_info is not None:
-                            logger.info(
-                                "[Ref2V-MultiKey] Appended cycle [%d:%d] + p0 keys=%s (%d ref steps) for mode=%s",
-                                mk_info.get("video_start", mk_info.get("start_step", 0)),
-                                mk_info.get("video_start", mk_info.get("start_step", 0))
-                                + mk_info.get("video_steps", mk_info.get("ref_steps", 0)),
-                                mk_info.get("p0_keys", []),
-                                mk_info.get("total_ref_steps", mk_info.get("ref_steps", 0)),
-                                sink_mode,
-                            )
-                        if th_root_audio is None:
-                            try:
-                                th_root_audio = _talking_head_root_audio(ctx_target, a_ctx_from_latent)
-                            except Exception:
-                                th_root_audio = None
-                        if th_root_audio is not None:
-                            out_cond, r2a_info = append_root_audio_ref(out_cond, th_root_audio)
-                            if r2a_info is not None:
-                                logger.info(
-                                    "[Ref2A-Latent] Appended native scene-root audio ref [%d:%d] (%d ticks) for mode=%s",
-                                    r2a_info["start_tick"],
-                                    r2a_info["end_tick"],
-                                    r2a_info["ref_ticks"],
-                                    sink_mode,
-                                )
-                    elif rolling_promoted:
-                        # Rolled One-Take scenes rely on zero-overhead RefreshV2 + Uni21D + CL21D + RootPhoto.
-                        logger.info("[One-Take Rolling] Skipping Ref2V-Latent on promoted scene root.")
-                    else:
-                        out_cond, ref2v_info = append_root_video_ref(out_cond, scene_root, target_video=out_v)
-                        if ref2v_info is not None:
-                            logger.info(
-                                "[Ref2V-Latent] Appended tail scene-root video ref [%d:%d] (%d steps) for mode=%s",
-                                ref2v_info["start_step"],
-                                ref2v_info["end_step"],
-                                ref2v_info["ref_steps"],
-                                sink_mode,
-                            )
-                    if will_use_uni21d:
-                        model = attach_uni21d_spectral_anchor_wrapper(
-                            model,
-                            scene_root,
-                            prefix_steps=int(plan["context_steps"]),
-                            gain=DEFAULT_UNI21D_GAIN,
-                            same_scene_verified=verified_same_rolled,
-                        )
-                    else:
-                        model = attach_uni21d_spectral_anchor_wrapper(model, None, 0, 0.0)
-            else:
-                model = attach_uni21d_spectral_anchor_wrapper(model, None, 0, 0.0)
-
-            # Zero-cost OUTER_SAMPLE anchors run across all modes (including Off) whenever a clean scene root exists.
-            # In One-Take, bypass Shot-1 OUTER_SAMPLE anchors once framing leaves the scene (< 0.65)
-            # OR when 21D scene-channel drift is large (> 0.35 with framing < 0.85, e.g. bamboo woods
-            # accidentally sharing a dark-left/bright-center/dark-right layout with an indoor doorway),
-            # while keeping full coverage on static/head-turn shots (3-min TH drift <= 0.25, framing >= 0.66).
             one_take_scene_match = not (
                 sink_mode == ONE_TAKE_MODE
                 and (
@@ -1452,79 +1607,100 @@ class MiniMaxPrefixCacheApplierNode:
                     )
                 )
             )
-            if scene_root is not None and not has_ext_ref_video and spectral_clamp <= 0.0 and one_take_scene_match:
-                if not is_fixed_shot_keystone_mode(sink_mode):
-                    model = attach_closed_loop_21d_anchor_wrapper(
-                        model,
-                        scene_root,
-                        prefix_steps=int(plan["context_steps"]),
-                        enabled=True,
-                        same_scene_verified=verified_same_rolled,
-                    )
-                    model = attach_inloop_cl21d_wrapper(
-                        model,
-                        scene_root,
-                        prefix_steps=int(plan["context_steps"]),
-                        enabled=True,
-                        same_scene_verified=verified_same_rolled,
-                    )
-                    model = attach_root_photo_anchor_wrapper(
-                        model,
-                        scene_root,
-                        prefix_steps=int(plan["context_steps"]),
-                        strength=1.0,
-                        ramp_steps=4,
-                        same_scene_verified=verified_same_rolled,
-                    )
-                    # Keep 32D BigVGAN audio latent strictly on-manifold (post-hoc/InLoop 32D
-                    # audio latent edits degraded vocal HNR -1.5 dB & induced hoarseness/buzz).
-                    # Audio stability is handled natively by audio_rope_phase + clean waveform DSP.
-                    model = attach_audio_latent_anchor_wrapper(model, None, 0, enabled=False)
-                    model = attach_inloop_audio_anchor_wrapper(model, None, 0, enabled=False)
-                elif is_root_ref2v_enabled(sink_mode):
-                    model = attach_closed_loop_21d_anchor_wrapper(model, None, 0, enabled=False)
-                    model = attach_inloop_cl21d_wrapper(model, None, 0, enabled=False)
-                    model = attach_audio_latent_anchor_wrapper(model, None, 0, enabled=False)
-                    model = attach_inloop_audio_anchor_wrapper(model, None, 0, enabled=False)
-                    model = attach_root_photo_anchor_wrapper(
-                        model,
-                        scene_root,
-                        prefix_steps=int(plan["context_steps"]),
-                        strength=DEFAULT_ROOT_PHOTO_STRENGTH,
-                    )
+
+            th_root_audio = None
+            if sink_mode == TALKING_HEAD_MODE:
+                try:
+                    th_root_audio = _talking_head_root_audio(ctx_target, a_ctx_from_latent)
+                except Exception:
+                    th_root_audio = None
+
+            # Derive Pass-1 resolution scene_root & gliding_root (prefer cached native Pass-1 latents)
+            scene_root_p1 = scene_root_hi
+            if scene_root_hi is not None and tuple(scene_root_hi.shape[3:]) != target_hw:
+                cached_sr_p1 = None
+                if rolling_promoted and src_proj and rolled_root_id:
+                    cand = _load_clip_pass1_video(src_proj, rolled_root_id, target_hw=target_hw)
+                    if cand is not None and int(cand.shape[2]) >= int(scene_root_hi.shape[2]):
+                        cached_sr_p1 = cand[:, :, :int(scene_root_hi.shape[2])].contiguous()
+                elif not rolling_promoted:
+                    cand = _talking_head_root_pass1(ctx_target, target_hw)
+                    if cand is not None and int(cand.shape[2]) == int(scene_root_hi.shape[2]):
+                        cached_sr_p1 = cand
+                scene_root_p1 = cached_sr_p1 if cached_sr_p1 is not None else resize_video_latent(scene_root_hi, target_hw[0], target_hw[1])
+
+            gliding_root_p1 = gliding_root_hi
+            if gliding_root_hi is not None and tuple(gliding_root_hi.shape[3:]) != target_hw:
+                cached_gl_p1 = _load_clip_pass1_video(src_proj, gliding_root_id, target_hw=target_hw) if (src_proj and gliding_root_id) else None
+                if cached_gl_p1 is not None and int(cached_gl_p1.shape[2]) >= int(gliding_root_hi.shape[2]):
+                    gliding_root_p1 = cached_gl_p1[:, :, :int(gliding_root_hi.shape[2])].contiguous()
                 else:
-                    model = attach_closed_loop_21d_anchor_wrapper(model, None, 0, enabled=False)
-                    model = attach_inloop_cl21d_wrapper(model, None, 0, enabled=False)
-                    model = attach_audio_latent_anchor_wrapper(model, None, 0, enabled=False)
-                    model = attach_inloop_audio_anchor_wrapper(model, None, 0, enabled=False)
-                    model = attach_root_photo_anchor_wrapper(model, None, 0, 0.0)
-            else:
-                if sink_mode == ONE_TAKE_MODE and not one_take_scene_match:
-                    logger.info(
-                        "[One-Take] Scene changed (framing=%.3f < 0.65); skipping ClosedLoop21D and RootPhoto.",
-                        one_take_framing,
-                    )
-                model = attach_closed_loop_21d_anchor_wrapper(model, None, 0, enabled=False)
-                model = attach_inloop_cl21d_wrapper(model, None, 0, enabled=False)
-                model = attach_audio_latent_anchor_wrapper(model, None, 0, enabled=False)
-                model = attach_inloop_audio_anchor_wrapper(model, None, 0, enabled=False)
-                model = attach_midblock_attn_sink_wrapper(model, 0, enabled=False)
-                model = attach_root_photo_anchor_wrapper(model, None, 0, 0.0)
-            # MidBlock-AttnSink (tail_scale=0.70 + ref_img AC boost) is strictly for locked-camera
-            # Talking Head mode. In One-Take mode (including Shot 2 where framing==1.0 trivially),
-            # keep 100% native DiT attention to the trailing prefix so moving shots never hard-cut.
-            model = attach_midblock_attn_sink_wrapper(
-                model,
+                    gliding_root_p1 = resize_video_latent(gliding_root_hi, target_hw[0], target_hw[1])
+
+            model, out_cond, masked_latent, out_v, video_mask = _attach_native_av_continuation_wrappers(
+                model=model,
+                out_cond=out_cond,
+                masked_latent=masked_latent,
+                out_v=out_v,
+                out_a=out_a,
+                video_mask=video_mask,
+                audio_mask=audio_mask,
+                target_latent=target_latent,
+                cfg=cfg,
                 prefix_steps=int(plan["context_steps"]),
-                audio_tail_scale=1.0,
-                enabled=(
-                    sink_mode == TALKING_HEAD_MODE
-                    and not is_fixed_shot_keystone_mode(sink_mode)
-                    and not has_ext_ref_video
-                    and ref_balance > 1.0 + 1e-4
-                    and int(plan["context_steps"]) >= 4
-                ),
+                prefix_frames=int(plan["actual_context_frames"]),
+                curr_global_origin=curr_global_origin,
+                global_audio_start_tick=int(plan["global_audio_start_tick"]),
+                prefix_audio_ticks=int(plan["audio_steps"]),
+                audio_rope_shift=audio_rope_shift,
+                sink_bank=sink_bank_p1,
+                root_spectral=root_spectral_p1,
+                scene_root=scene_root_p1,
+                gliding_root=gliding_root_p1,
+                rolling_promoted=rolling_promoted,
+                verified_same_rolled=verified_same_rolled,
+                one_take_scene_match=one_take_scene_match,
+                one_take_same_framing=one_take_same_framing,
+                one_take_framing=one_take_framing,
+                th_root_audio=th_root_audio,
+                parent_tail5=parent_tail5_hi if not cross_res_p1 else v_ctx_p1[:, :, max(0, end_t - 5):end_t],
+                sink_bank_persist=sink_bank_hi,
+                root_spectral_persist=root_spectral_hi,
+                allow_refresh_v2=True,
+                log_prefix="",
             )
+
+            runtime_state = {"sigma_start": None, "sigma_end": None, "steps": 0, "ended_clean": None}
+            model = attach_pass_tracker_wrapper(model, runtime_state)
+            model = set_model_two_pass_ctx(model, {
+                "is_initial": False,
+                "is_bridge": False,
+                "runtime": runtime_state,
+                "parent_hw": ctx_hw,
+                "prefix_steps": int(plan["context_steps"]),
+                "prefix_frames": int(plan["actual_context_frames"]),
+                "audio_steps": int(plan["audio_steps"]),
+                "audio_feather_ticks": int(plan["audio_feather_ticks"]),
+                "audio_mode": effective_audio_mode,
+                "audio_rope_shift": audio_rope_shift,
+                "curr_global_origin": curr_global_origin,
+                "global_audio_start_tick": int(plan["global_audio_start_tick"]),
+                "source_video_tail_hi": source_video_tail_hi,
+                "parent_tail5_hi": parent_tail5_hi,
+                "scene_root_hi": scene_root_hi,
+                "gliding_root_hi": gliding_root_hi,
+                "rolling_promoted": rolling_promoted,
+                "verified_same_rolled": verified_same_rolled,
+                "one_take_scene_match": one_take_scene_match,
+                "one_take_same_framing": one_take_same_framing,
+                "one_take_framing": one_take_framing,
+                "one_take_drift": one_take_drift,
+                "th_root_audio": th_root_audio,
+                "sink_bank_hi": sink_bank_hi,
+                "root_spectral_hi": root_spectral_hi,
+                "cfg": cfg,
+            })
+
             sess.last_rolling_steps = int(plan["context_steps"])
             sess.last_rolling_frames = int(plan["actual_context_frames"])
             logger.info(
@@ -1540,6 +1716,316 @@ class MiniMaxPrefixCacheApplierNode:
 
         # Safe Native fallback: inject grid-aligned keyframe conditioning only.
         return safe_native_result()
+
+
+_PASS1_CHECKPOINT_CACHE: Dict[Tuple[str, int, Tuple[int, ...], str], str] = {}
+_PASS1_CHECKPOINT_CACHE_MAX = 32
+
+
+def _resolve_archive_lineage(
+    clip_context: Optional[Dict[str, Any]],
+    latent: Dict[str, Any],
+    project_name: str,
+    parent_clip_id: str = "",
+) -> Tuple[str, str, str, Optional[int], Optional[int], Optional[Dict[str, Any]], torch.Tensor, Optional[torch.Tensor], Dict[str, Any]]:
+    """Resolve archive project, lineage, bridge crop, and tensors from clip_context + latent."""
+    parent_end_steps: Optional[int] = None
+    parent_end_frames: Optional[int] = None
+    link_type = "continue"
+    ctx_proj = ""
+    if isinstance(clip_context, dict):
+        ctx_proj = str(clip_context.get("project_name", "") or "").strip()
+        if ctx_proj:
+            project_name = ctx_proj
+        ctx_parent = str(clip_context.get("clip_id", "") or "").strip()
+        ctx_cut_parent = str(clip_context.get("scene_cut_parent_id", "") or "").strip()
+        if not (parent_clip_id or "").strip():
+            if ctx_parent and ctx_parent != "[INITIAL_GENERATION]":
+                parent_clip_id = ctx_parent
+            elif ctx_cut_parent and ctx_cut_parent != "[INITIAL_GENERATION]":
+                parent_clip_id = ctx_cut_parent
+                link_type = "scene_cut"
+        resolved_parent = (parent_clip_id or "").strip()
+        if resolved_parent and resolved_parent == ctx_parent:
+            raw_pes = clip_context.get("parent_end_steps")
+            raw_pef = clip_context.get("parent_end_frames")
+            if raw_pes is not None and int(raw_pes) > 0:
+                parent_end_steps = int(raw_pes)
+            if raw_pef is not None and int(raw_pef) > 0:
+                parent_end_frames = int(raw_pef)
+
+    edit = latent.get("minimax_edit_provenance")
+    if edit is not None and edit.source:
+        src = edit.source
+        if isinstance(clip_context, dict) and (
+                clip_context.get("project_name") != src["project"] or
+                clip_context.get("clip_id") != src["clip_id"]):
+            raise ValueError("Connect the edited Picker's clip_context to Clip Bin Saver.")
+        project_name = src["project"]
+        parent_clip_id = src["parent_clip_id"]
+        link_type = src["link_type"]
+        parent_end_steps = src["parent_end_steps"]
+        parent_end_frames = src["parent_end_frames"]
+
+    video, audio_lat = _unpack_latent(latent)
+    merged_state = latent
+    if edit is not None:
+        edit.validate_archive(video, audio_lat)
+    if video is None:
+        raise ValueError("MiniMaxClipBinSaver: latent contains no video samples.")
+
+    bridge = merged_state.get("minimax_bridge")
+    if isinstance(clip_context, dict) and clip_context.get("bridge_requested") and not bridge:
+        raise ValueError("Pass the two-sided masked latent through the sampler to Clip Bin Saver.")
+    if bridge:
+        has_left_bridge = bool(bridge.get("left_clip_id"))
+        if ((has_left_bridge and parent_clip_id and parent_clip_id != bridge["left_clip_id"])
+                or (clip_context and ctx_proj and project_name != bridge["project"])):
+            raise ValueError("The saver project and parent must match the two-sided regeneration source.")
+        if (audio_lat is None or video.shape[2] <= bridge["keep_steps"]
+                or audio_lat.shape[-1] <= bridge["keep_ticks"]):
+            raise ValueError("The sampled latent is missing the protected right-side context.")
+        project_name = bridge["project"]
+        if has_left_bridge:
+            parent_clip_id = bridge["left_clip_id"]
+            parent_end_steps, parent_end_frames = bridge["left_end_steps"], bridge["left_end_frames"]
+        else:
+            parent_end_steps, parent_end_frames = None, None
+        video = video[:, :, :bridge["keep_steps"]].contiguous()
+        audio_lat = audio_lat[..., :bridge["keep_ticks"]].contiguous()
+        p1_vid = merged_state.get(PASS1_VIDEO_KEY)
+        if torch.is_tensor(p1_vid) and p1_vid.ndim == 5 and int(p1_vid.shape[2]) > int(bridge["keep_steps"]):
+            merged_state = dict(merged_state)
+            merged_state[PASS1_VIDEO_KEY] = p1_vid[:, :, :int(bridge["keep_steps"])].contiguous()
+
+    return (
+        project_name,
+        parent_clip_id,
+        link_type,
+        parent_end_steps,
+        parent_end_frames,
+        bridge,
+        video,
+        audio_lat,
+        merged_state,
+    )
+
+
+class MiniMaxSecondPassPrepareNode:
+    """Prepares a Pass-1 MiniMax H3 AV latent, conditioning, and model for High-Res / Refine Pass 2.
+
+    Single-Bus + Single-Saver flow:
+    - Connects directly to Picker's clip_context and forwards an enriched clip_context to Decode/Saver.
+    - Auto-checkpoints Pass-1 latent.safetensors in Clip Bin on two_pass runs (deduplicated per tensor).
+    - Loads Pass-1 from Clip Bin automatically on pass2_only runs (no Pass-1 sampler needed).
+    - Restores original High-Res parent prefix / bridge anchors and auto-locks clean audio.
+    - Optional pass2_model swap while transferring all continuation wrappers.
+    """
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "model": ("MODEL",),
+                "conditioning": ("CONDITIONING",),
+            },
+            "optional": {
+                "first_pass_latent": ("LATENT", {"tooltip": "连接一采采样器输出的 LATENT（补跑2采模式由系统自动跳过一采并从媒体库读取）。"}),
+                "clip_context": ("MINIMAX_CLIP_CONTEXT", {"tooltip": "推荐：连接媒体库的上下文总线。自动落库一采草稿、支持原地补跑2采，并把上下文透传给解码与归档器。"}),
+                "upscale_model": ("LATENT_UPSCALE_MODEL", {"tooltip": "可选：连接 Load Latent Upscale Model（例如 minimax_h3_latent_upscaler_3d_conv_v1_bf16）。未连接且需要放大时自动使用双线性缩放。"}),
+                "pass2_model": ("MODEL", {"tooltip": "可选：二采换用不同模型/LoRA 时连接；留空则复用 model。"}),
+                "upscale_factor": ("FLOAT", {
+                    "default": 1.5, "min": 1.0, "max": 4.0, "step": 0.05,
+                    "tooltip": "当 width/height 为 0 时的默认放大倍率；1.0 表示同分辨率二采；续写段会自动匹配父段高清分辨率。"
+                }),
+                "width": ("INT", {
+                    "default": 0, "min": 0, "max": 8192, "step": 32,
+                    "tooltip": "可选：显式指定二采宽度（像素，自动对齐 32）。0 = 按倍率或自动跟随父段高清分辨率。"
+                }),
+                "height": ("INT", {
+                    "default": 0, "min": 0, "max": 8192, "step": 32,
+                    "tooltip": "可选：显式指定二采高度（像素，自动对齐 32）。0 = 按倍率或自动跟随父段高清分辨率。"
+                }),
+                "audio_mode": (list(PASS2_AUDIO_MODES), {
+                    "default": PASS2_AUDIO_MODES[0],
+                    "tooltip": "Auto（推荐）：一采已收尾到 sigma=0 时自动锁定全部一采音频，二采专注细化画面；SplitSigmas 中段分拆时继续音画联合去噪。"
+                }),
+            },
+        }
+
+    RETURN_TYPES = ("MODEL", "CONDITIONING", "LATENT", "MINIMAX_CLIP_CONTEXT")
+    RETURN_NAMES = ("model", "conditioning", "latent", "clip_context")
+    FUNCTION = "prepare"
+    CATEGORY = "MiniMaxH3/PrefixStream"
+
+    def prepare(
+        self,
+        model: Any,
+        conditioning: Any,
+        first_pass_latent: Optional[Dict[str, Any]] = None,
+        clip_context: Optional[Dict[str, Any]] = None,
+        upscale_model: Optional[Any] = None,
+        pass2_model: Optional[Any] = None,
+        upscale_factor: float = 1.5,
+        width: int = 0,
+        height: int = 0,
+        audio_mode: str = PASS2_AUDIO_MODES[0],
+    ) -> Tuple[Any, Any, Dict[str, Any], Optional[Dict[str, Any]]]:
+        upg_cid = str(
+            (clip_context.get("pass2_upgrade_clip_id") if isinstance(clip_context, dict) else "") or ""
+        ).strip()
+        if upg_cid and upg_cid != "[INITIAL_GENERATION]":
+            upg_proj = str(
+                (clip_context.get("pass2_upgrade_project") if isinstance(clip_context, dict) else "")
+                or (clip_context.get("project_name") if isinstance(clip_context, dict) else "")
+                or "Default_Project"
+            ).strip() or "Default_Project"
+            p1_video, _, audio, _, _, meta_dict = load_clip_pass_pair(upg_proj, upg_cid)
+            state_dict = decode_state(meta_dict, meta_dict)
+            state_dict.pop(PASS1_VIDEO_KEY, None)
+            if first_pass_latent is None:
+                loaded_lat = pack_av_latent(p1_video, audio)
+                loaded_lat.update(state_dict)
+                first_pass_latent = loaded_lat
+            if not get_model_two_pass_ctx(model):
+                ctx = _build_pass2_ctx_from_clip(upg_proj, upg_cid, p1_video, meta_dict)
+                model = set_model_two_pass_ctx(model, ctx)
+            out_clip_context = dict(clip_context)
+            out_clip_context["pass2_upgrade_clip_id"] = upg_cid
+            out_clip_context["pass2_upgrade_project"] = upg_proj
+            parent_id = str(meta_dict.get("parent_clip_id") or "").strip()
+            link_type = str(meta_dict.get("link_type") or "continue").strip()
+            if parent_id and link_type != "scene_cut":
+                try:
+                    p_vid, p_aud, _, _, _ = load_clip_asset(upg_proj, parent_id, prefer_pass2=True)
+                    out_clip_context["prev_latent"] = pack_av_latent(p_vid, p_aud)
+                    out_clip_context["clip_id"] = parent_id
+                except Exception as exc:
+                    logger.warning("[Second Pass] Could not load parent '%s' for decode context: %s", parent_id, exc)
+                    out_clip_context["prev_latent"] = None
+                    out_clip_context["clip_id"] = "[INITIAL_GENERATION]"
+            else:
+                out_clip_context["prev_latent"] = None
+                out_clip_context["clip_id"] = "[INITIAL_GENERATION]"
+            logger.info(
+                "[Second Pass] Loaded Pass-1 checkpoint '%s' from project '%s' (%dx%d).",
+                upg_cid, upg_proj, int(p1_video.shape[4]) * 16, int(p1_video.shape[3]) * 16,
+            )
+            out_model, out_cond, out_latent = _prepare_second_pass_from_ctx(
+                model=model,
+                conditioning=conditioning,
+                first_pass_latent=first_pass_latent,
+                upscale_model=upscale_model,
+                pass2_model=pass2_model,
+                upscale_factor=upscale_factor,
+                width=width,
+                height=height,
+                audio_mode=audio_mode,
+            )
+            out_latent["minimax_pass2_upgrade_clip_id"] = upg_cid
+            out_latent["minimax_pass2_upgrade_project"] = upg_proj
+            return (out_model, out_cond, out_latent, out_clip_context)
+
+        if first_pass_latent is None:
+            raise ValueError("MiniMaxSecondPassPrepare requires 'first_pass_latent' (or a pass2_only clip_context).")
+
+        rt_info = (get_model_two_pass_ctx(model) or first_pass_latent.get(TWO_PASS_CTX_KEY) or {}).get("runtime") or {}
+        pass1_ended_clean = bool(rt_info["ended_clean"]) if rt_info.get("ended_clean") is not None else True
+
+        out_clip_context = clip_context
+        saved_cid = ""
+        saved_proj = ""
+        if (
+            pass1_ended_clean
+            and isinstance(clip_context, dict)
+            and first_pass_latent.get("minimax_edit") is None
+            and first_pass_latent.get("minimax_edit_provenance") is None
+        ):
+            v1_peek, _ = _unpack_latent(first_pass_latent)
+            if v1_peek is not None and v1_peek.ndim == 5:
+                (
+                    proj,
+                    parent_id,
+                    link_type,
+                    parent_end_steps,
+                    parent_end_frames,
+                    bridge,
+                    v1_save,
+                    a1_save,
+                    state_save,
+                ) = _resolve_archive_lineage(
+                    clip_context,
+                    first_pass_latent,
+                    str(clip_context.get("project_name") or "Default_Project").strip() or "Default_Project",
+                )
+                cache_key = (proj, int(v1_peek.data_ptr()), tuple(int(x) for x in v1_peek.shape), parent_id)
+                cached_cid = _PASS1_CHECKPOINT_CACHE.get(cache_key, "")
+                if cached_cid and os.path.isdir(get_clip_dir(proj, cached_cid, ensure=False)):
+                    saved_cid = cached_cid
+                    logger.info("[Second Pass] Reusing Pass-1 checkpoint '%s' in '%s'.", saved_cid, proj)
+                else:
+                    idx = load_project_index(proj)
+                    shot_tag = f"Shot {len(idx.get('clips', [])) + 1}"
+                    meta_obj, _, _ = save_clip_asset(
+                        video_tensor=v1_save,
+                        audio_tensor=a1_save,
+                        images=None,
+                        project_name=proj,
+                        shot_tag=shot_tag,
+                        prompt="",
+                        rating=3,
+                        parent_clip_id=parent_id,
+                        save_video=False,
+                        continuation_state=state_save,
+                        parent_end_steps=parent_end_steps,
+                        parent_end_frames=parent_end_frames,
+                        link_type=link_type,
+                        bridge_links=bridge,
+                    )
+                    saved_cid = meta_obj.clip_id
+                    if len(_PASS1_CHECKPOINT_CACHE) >= _PASS1_CHECKPOINT_CACHE_MAX:
+                        _PASS1_CHECKPOINT_CACHE.pop(next(iter(_PASS1_CHECKPOINT_CACHE)))
+                    _PASS1_CHECKPOINT_CACHE[cache_key] = saved_cid
+                    logger.info("[Second Pass] Auto-checkpointed Pass-1 '%s' (%s) in '%s'.", saved_cid, shot_tag, proj)
+                saved_proj = proj
+                out_clip_context = dict(clip_context)
+                out_clip_context["pass2_upgrade_clip_id"] = saved_cid
+                out_clip_context["pass2_upgrade_project"] = saved_proj
+                if not get_model_two_pass_ctx(model):
+                    _, _, _, _, _, ckpt_meta = load_clip_pass_pair(saved_proj, saved_cid)
+                    model = set_model_two_pass_ctx(
+                        model, _build_pass2_ctx_from_clip(saved_proj, saved_cid, v1_save, ckpt_meta)
+                    )
+
+        out_model, out_cond, out_latent = _prepare_second_pass_from_ctx(
+            model=model,
+            conditioning=conditioning,
+            first_pass_latent=first_pass_latent,
+            upscale_model=upscale_model,
+            pass2_model=pass2_model,
+            upscale_factor=upscale_factor,
+            width=width,
+            height=height,
+            audio_mode=audio_mode,
+        )
+        if saved_cid:
+            out_latent["minimax_pass2_upgrade_clip_id"] = saved_cid
+            out_latent["minimax_pass2_upgrade_project"] = saved_proj
+        elif not pass1_ended_clean and isinstance(clip_context, dict):
+            out_clip_context = dict(clip_context)
+            out_clip_context.pop("pass2_upgrade_clip_id", None)
+            out_clip_context.pop("pass2_upgrade_project", None)
+            p1_target_hw = out_latent.get("minimax_pass1_target_hw")
+            if isinstance(p1_target_hw, (list, tuple)) and len(p1_target_hw) == 2:
+                out_clip_context["pass1_target_hw"] = [int(p1_target_hw[0]), int(p1_target_hw[1])]
+                logger.info(
+                    "[Second Pass] Truncated Pass-1 x0 detected (ended_clean=False); deferring clean low-res (%dx%d) + HD save to final Saver.",
+                    int(p1_target_hw[1]) * 16, int(p1_target_hw[0]) * 16,
+                )
+            else:
+                out_clip_context.pop("pass1_target_hw", None)
+                logger.info("[Second Pass] Continuous SplitSigmas Pass-1 detected (ended_clean=False); skipping Pass-1 checkpoint.")
+        return (out_model, out_cond, out_latent, out_clip_context)
 
 
 class MiniMaxTrimPrefixLatentNode:
@@ -1849,7 +2335,7 @@ def _stat_path_sig(path: str) -> str:
 def _stat_clip_files_sig(
     project_name: str,
     clip_id: str,
-    filenames: Tuple[str, ...] = ("latent.safetensors", "meta.json"),
+    filenames: Tuple[str, ...] = ("latent.safetensors", "pass2_latent.safetensors", "meta.json"),
 ) -> str:
     try:
         folder = get_clip_dir(project_name, clip_id, ensure=False)
@@ -2133,7 +2619,7 @@ class MiniMaxClipBinSaverNode:
                 }),
             },
             "optional": {
-                "clip_context": ("MINIMAX_CLIP_CONTEXT", {"tooltip": "【上下文总线（推荐）】直接连接媒体库选择器的 clip_context 输出，自动同步当前项目名与父镜头 ID。"}),
+                "clip_context": ("MINIMAX_CLIP_CONTEXT", {"tooltip": "【上下文总线（推荐）】直接连接媒体库选择器或二采准备节点的 clip_context 输出，自动同步当前项目名、父镜头血缘与原地补写目标。"}),
                 "images": ("IMAGE", {"tooltip": "【渲染像素画面】连接当前片段解码后的画面，用于生成首尾帧缩略图。"}),
                 "video_file_name": (any_type, {"forceInput": True, "tooltip": "【关联合成视频名】连接 VHS_VideoCombine 的 Filenames 输出，直接归档带音轨的 MP4。"}),
                 "prompt": ("STRING", {"forceInput": True, "tooltip": "【本段正向提示词】连接提示词文本，自动记录到镜头详情中。"}),
@@ -2171,90 +2657,25 @@ class MiniMaxClipBinSaverNode:
         _check_edit_metadata(latent, "latent", kwargs.get("graph"), kwargs.get("node_id"), clip_context)
         latent = _restore_edit(latent)
 
-        parent_end_steps: Optional[int] = None
-        parent_end_frames: Optional[int] = None
-        link_type = "continue"
-        if isinstance(clip_context, dict):
-            ctx_proj = str(clip_context.get("project_name", "") or "").strip()
-            if ctx_proj:
-                project_name = ctx_proj
-            ctx_parent = str(clip_context.get("clip_id", "") or "").strip()
-            ctx_cut_parent = str(clip_context.get("scene_cut_parent_id", "") or "").strip()
-            if not (parent_clip_id or "").strip():
-                if ctx_parent and ctx_parent != "[INITIAL_GENERATION]":
-                    parent_clip_id = ctx_parent
-                elif ctx_cut_parent and ctx_cut_parent != "[INITIAL_GENERATION]":
-                    parent_clip_id = ctx_cut_parent
-                    link_type = "scene_cut"
-            resolved_parent = (parent_clip_id or "").strip()
-            if resolved_parent and resolved_parent == ctx_parent:
-                raw_pes = clip_context.get("parent_end_steps")
-                raw_pef = clip_context.get("parent_end_frames")
-                if raw_pes is not None and int(raw_pes) > 0:
-                    parent_end_steps = int(raw_pes)
-                if raw_pef is not None and int(raw_pef) > 0:
-                    parent_end_frames = int(raw_pef)
-
-        edit = latent.get("minimax_edit_provenance")
-        if edit is not None and edit.source:
-            src = edit.source
-            if isinstance(clip_context, dict) and (
-                    clip_context.get("project_name") != src["project"] or
-                    clip_context.get("clip_id") != src["clip_id"]):
-                raise ValueError("Connect the edited Picker's clip_context to Clip Bin Saver.")
-            project_name = src["project"]
-            parent_clip_id = src["parent_clip_id"]
-            link_type = src["link_type"]
-            parent_end_steps = src["parent_end_steps"]
-            parent_end_frames = src["parent_end_frames"]
-        video, audio_lat = _unpack_latent(latent)
-        if edit is not None:
-            edit.validate_archive(video, audio_lat)
-        if video is None:
-            raise ValueError("MiniMaxClipBinSaver: latent contains no video samples.")
-
-        bridge = latent.get("minimax_bridge")
-        if isinstance(clip_context, dict) and clip_context.get("bridge_requested") and not bridge:
-            raise ValueError("Pass the two-sided masked latent through the sampler to Clip Bin Saver.")
-        if bridge:
-            has_left_bridge = bool(bridge.get("left_clip_id"))
-            if ((has_left_bridge and parent_clip_id and parent_clip_id != bridge["left_clip_id"])
-                    or (clip_context and ctx_proj and project_name != bridge["project"])):
-                raise ValueError("The saver project and parent must match the two-sided regeneration source.")
-            if (audio_lat is None or video.shape[2] <= bridge["keep_steps"]
-                    or audio_lat.shape[-1] <= bridge["keep_ticks"]):
-                raise ValueError("The sampled latent is missing the protected right-side context.")
-            project_name = bridge["project"]
-            if has_left_bridge:
-                parent_clip_id = bridge["left_clip_id"]
-                parent_end_steps, parent_end_frames = bridge["left_end_steps"], bridge["left_end_frames"]
-            else:
-                parent_end_steps, parent_end_frames = None, None
-            video = video[:, :, :bridge["keep_steps"]].contiguous()
-            audio_lat = audio_lat[..., :bridge["keep_ticks"]].contiguous()
-
-        images = _standardize_image_tensor(images)
-        audio = _standardize_audio_dict(audio)
-        if latent.get("minimax_import_tail_frames") is not None and images is not None:
-            full = latent_steps_to_pixel_frames(video.shape[2])
-            extra = int(latent.get("minimax_prefix_frames") or 0) + latent["minimax_import_tail_frames"]
-            if extra and len(images) == full:
-                # A plain VAE decode still includes both context regions.
-                images, audio = crop_import_window(images, audio, latent, full)
-                video_file_name = ""
-
-        actual_shot = (shot_tag or "").strip()
-        if actual_shot.startswith("Auto") or not actual_shot:
-            idx = load_project_index(project_name)
-            actual_shot = f"Shot {len(idx.get('clips', [])) + 1}"
+        upgrade_clip_id = str(
+            ((clip_context or {}).get("pass2_upgrade_clip_id") if isinstance(clip_context, dict) else "")
+            or latent.get("minimax_pass2_upgrade_clip_id")
+            or ""
+        ).strip()
+        if upgrade_clip_id == "[INITIAL_GENERATION]":
+            upgrade_clip_id = ""
+        upgrade_proj = str(
+            ((clip_context or {}).get("pass2_upgrade_project") if isinstance(clip_context, dict) else "")
+            or latent.get("minimax_pass2_upgrade_project")
+            or (clip_context.get("project_name") if isinstance(clip_context, dict) else "")
+            or project_name
+        ).strip() or project_name
 
         # Handle video_file_name if passed as list/tuple from VHS_VideoCombine Filenames
-        resolved_video_name = ""
         def _extract_filename(val: Any) -> str:
             if isinstance(val, (list, tuple)):
                 if not val:
                     return ""
-                # Prioritize video extensions in list/tuple
                 for item in val:
                     if isinstance(item, (list, tuple)):
                         extracted = _extract_filename(item)
@@ -2266,9 +2687,112 @@ class MiniMaxClipBinSaverNode:
             s = str(val).strip()
             return s if s.lower() not in ("true", "false", "none") else ""
 
+        def _build_saver_ui(clip_dir_path: str, cid: str):
+            try:
+                import folder_paths
+                base_dir = folder_paths.get_output_directory()
+                image_type = "output"
+                try:
+                    subfolder = os.path.relpath(clip_dir_path, base_dir)
+                except ValueError:
+                    subfolder = ""
+                if not subfolder or subfolder == "." or subfolder.startswith("..") or os.path.isabs(subfolder):
+                    import shutil as _shutil
+                    temp_dir = folder_paths.get_temp_directory()
+                    preview_sub = os.path.join("minimax_h3_previews", cid)
+                    preview_dst_dir = os.path.join(temp_dir, preview_sub)
+                    os.makedirs(preview_dst_dir, exist_ok=True)
+                    _shutil.copy2(os.path.join(clip_dir_path, "preview.png"), os.path.join(preview_dst_dir, "preview.png"))
+                    subfolder = preview_sub
+                    image_type = "temp"
+                return [{"filename": "preview.png", "subfolder": subfolder, "type": image_type}]
+            except Exception:
+                return []
+
+        if upgrade_clip_id:
+            v2_upg, a2_upg = _unpack_latent(latent)
+            if v2_upg is None:
+                raise ValueError("MiniMaxClipBinSaver: Pass-2 upgrade latent contains no video samples.")
+            bridge_upg = latent.get("minimax_bridge")
+            if bridge_upg and int(v2_upg.shape[2]) > int(bridge_upg["keep_steps"]):
+                v2_upg = v2_upg[:, :, :int(bridge_upg["keep_steps"])].contiguous()
+                if a2_upg is not None and int(a2_upg.shape[-1]) > int(bridge_upg["keep_ticks"]):
+                    a2_upg = a2_upg[..., :int(bridge_upg["keep_ticks"])].contiguous()
+            images_upg = _standardize_image_tensor(images)
+            audio_upg = _standardize_audio_dict(audio)
+            resolved_vname_upg = _extract_filename(video_file_name) if video_file_name is not None else ""
+            if resolved_vname_upg:
+                resolved_vname_upg = os.path.basename(resolved_vname_upg)
+            upg_meta, clip_dir, preview_pil = save_pass2_for_existing_clip(
+                project_name=upgrade_proj,
+                clip_id=upgrade_clip_id,
+                video_tensor=v2_upg,
+                audio_tensor=a2_upg,
+                images=images_upg,
+                associated_video_path=resolved_vname_upg,
+                raw_video_source=video_file_name,
+                audio_dict=audio_upg,
+                save_video=save_video,
+                prompt=prompt if isinstance(prompt, str) else str(prompt or ""),
+            )
+            logger.info("[Clip Bin Saver] Upgraded clip '%s' in '%s' with Pass-2 HD (%s -> %s)",
+                        upgrade_clip_id, upgrade_proj, upg_meta.get("pass1_resolution"), upg_meta.get("pass2_resolution"))
+            return {
+                "ui": {"images": _build_saver_ui(clip_dir, upgrade_clip_id)},
+                "result": (upgrade_clip_id, pil_to_tensor(preview_pil), clip_dir),
+            }
+
+        (
+            project_name,
+            parent_clip_id,
+            link_type,
+            parent_end_steps,
+            parent_end_frames,
+            bridge,
+            video,
+            audio_lat,
+            merged_state,
+        ) = _resolve_archive_lineage(clip_context, latent, project_name, parent_clip_id)
+        edit = latent.get("minimax_edit_provenance")
+        p1_target_hw = (
+            (clip_context.get("pass1_target_hw") if isinstance(clip_context, dict) else None)
+            or merged_state.get("minimax_pass1_target_hw")
+        )
+        if (
+            isinstance(p1_target_hw, (list, tuple))
+            and len(p1_target_hw) == 2
+            and PASS1_VIDEO_KEY not in merged_state
+            and int(p1_target_hw[0]) > 0
+            and int(p1_target_hw[1]) > 0
+            and (int(p1_target_hw[0]), int(p1_target_hw[1])) != (int(video.shape[3]), int(video.shape[4]))
+        ):
+            clean_p1_video = resize_video_latent(video, int(p1_target_hw[0]), int(p1_target_hw[1]))
+            merged_state = dict(merged_state)
+            merged_state[PASS1_VIDEO_KEY] = clean_p1_video.detach().cpu().contiguous()
+            logger.info(
+                "[Clip Bin Saver] Mode-2 truncated x0: derived clean converged low-res Pass-1 (%dx%d) alongside HD Pass-2 (%dx%d).",
+                int(p1_target_hw[1]) * 16, int(p1_target_hw[0]) * 16,
+                int(video.shape[4]) * 16, int(video.shape[3]) * 16,
+            )
+
+        images = _standardize_image_tensor(images)
+        audio = _standardize_audio_dict(audio)
+        if merged_state.get("minimax_import_tail_frames") is not None and images is not None:
+            full = latent_steps_to_pixel_frames(video.shape[2])
+            extra = int(merged_state.get("minimax_prefix_frames") or 0) + merged_state["minimax_import_tail_frames"]
+            if extra and len(images) == full:
+                # A plain VAE decode still includes both context regions.
+                images, audio = crop_import_window(images, audio, merged_state, full)
+                video_file_name = ""
+
+        actual_shot = (shot_tag or "").strip()
+        if actual_shot.startswith("Auto") or not actual_shot:
+            idx = load_project_index(project_name)
+            actual_shot = f"Shot {len(idx.get('clips', [])) + 1}"
+
+        resolved_video_name = ""
         if video_file_name is not None:
             resolved_video_name = _extract_filename(video_file_name)
-            # If it's a full path, keep basename for friendly display
             if resolved_video_name:
                 resolved_video_name = os.path.basename(resolved_video_name)
 
@@ -2285,7 +2809,7 @@ class MiniMaxClipBinSaverNode:
             raw_video_source=video_file_name,
             audio_dict=audio,
             save_video=save_video,
-            continuation_state=latent,
+            continuation_state=merged_state,
             parent_end_steps=parent_end_steps,
             parent_end_frames=parent_end_frames,
             link_type=link_type,
@@ -2294,38 +2818,10 @@ class MiniMaxClipBinSaverNode:
         )
 
         preview_tensor = pil_to_tensor(preview_pil)
+        ui_images = _build_saver_ui(clip_dir, meta_obj.clip_id)
 
-        ui_images = []
-        try:
-            import folder_paths
-            base_dir = folder_paths.get_output_directory()
-            image_type = "output"
-            try:
-                subfolder = os.path.relpath(clip_dir, base_dir)
-            except ValueError:
-                subfolder = ""
-            if not subfolder or subfolder == "." or subfolder.startswith("..") or os.path.isabs(subfolder):
-                # The media library lives outside ComfyUI's output directory.
-                # Mirror only the small preview PNG into the temp directory so
-                # the node's standard UI preview keeps working via /view.
-                import shutil as _shutil
-                temp_dir = folder_paths.get_temp_directory()
-                preview_sub = os.path.join("minimax_h3_previews", meta_obj.clip_id)
-                preview_dst_dir = os.path.join(temp_dir, preview_sub)
-                os.makedirs(preview_dst_dir, exist_ok=True)
-                _shutil.copy2(os.path.join(clip_dir, "preview.png"), os.path.join(preview_dst_dir, "preview.png"))
-                subfolder = preview_sub
-                image_type = "temp"
-            ui_images = [{
-                "filename": "preview.png",
-                "subfolder": subfolder,
-                "type": image_type
-            }]
-        except Exception:
-            ui_images = []
-
-        logger.info("[Clip Bin Saver] Stored clip '%s' in '%s' (%s frames | ⭐%s | tag: %s | video: '%s')",
-                    meta_obj.clip_id, project_name, meta_obj.frames, meta_obj.rating, actual_shot, resolved_video_name)
+        logger.info("[Clip Bin Saver] Stored clip '%s' in '%s' (%s frames | ⭐%s | tag: %s | video: '%s' | pass2: %s)",
+                    meta_obj.clip_id, project_name, meta_obj.frames, meta_obj.rating, actual_shot, resolved_video_name, meta_obj.has_pass2)
 
         return {
             "ui": {"images": ui_images},
@@ -2433,11 +2929,15 @@ class MiniMaxClipBinPickerNode:
                     "tooltip": "双端重生成设置，由媒体库的片段详情填写。",
                 }),
                 "mask_locks": ("STRING", {"default": "", "tooltip": "由重绘卡片的锁前和锁后按钮设置。"}),
+                "sampling_stage": (["two_pass", "pass1_only", "pass2_only"], {
+                    "default": "two_pass",
+                    "tooltip": "【采样阶段】two_pass=一采+二采高清；pass1_only=仅一采草稿；pass2_only=跳过一采，为当前选中草稿补跑二采高清（由媒体库左侧面板切换）。"
+                }),
             }
         }
 
-    RETURN_TYPES = ("LATENT", "IMAGE", "IMAGE", "STRING", "STRING", "STRING", "MINIMAX_CLIP_CONTEXT")
-    RETURN_NAMES = ("latent", "tail_frame", "first_frame", "prompt", "clip_id", "lineage", "clip_context")
+    RETURN_TYPES = ("LATENT", "IMAGE", "IMAGE", "STRING", "STRING", "STRING", "MINIMAX_CLIP_CONTEXT", "LATENT")
+    RETURN_NAMES = ("latent", "tail_frame", "first_frame", "prompt", "clip_id", "lineage", "clip_context", "pass2_latent")
     FUNCTION = "pick_clip"
     CATEGORY = "MiniMaxH3/ClipBin"
 
@@ -2469,6 +2969,7 @@ class MiniMaxClipBinPickerNode:
             str(export_replacement or ""),
             str(bridge_selection or ""),
             str(kwargs.get("mask_locks") or ""),
+            str(kwargs.get("sampling_stage") or "two_pass"),
         ]
         try:
             proj_dir = get_project_dir(p_name, ensure=False)
@@ -2486,7 +2987,7 @@ class MiniMaxClipBinPickerNode:
                     sig_parts.append("invalid_neighbor")
                     locks = {}
                     break
-                for filename in ("latent.safetensors", "meta.json"):
+                for filename in ("latent.safetensors", "pass2_latent.safetensors", "meta.json"):
                     try:
                         st = os.stat(os.path.join(folder, filename), follow_symlinks=False)
                         sig_parts.append(f"{neighbor}/{filename}:{st.st_mtime_ns}:{st.st_size}")
@@ -2605,12 +3106,13 @@ class MiniMaxClipBinPickerNode:
                                 dir_entries.append((
                                     entry.name,
                                     _stat_path_sig(os.path.join(entry.path, "latent.safetensors")),
+                                    _stat_path_sig(os.path.join(entry.path, "pass2_latent.safetensors")),
                                     _stat_path_sig(os.path.join(entry.path, "meta.json")),
                                 ))
                     sig_parts.append(str(sorted(dir_entries)))
             if custom_p:
                 if os.path.isdir(custom_p):
-                    for fn in ("latent.safetensors", "meta.json", "first_frame.png", "tail_frame.png"):
+                    for fn in ("latent.safetensors", "pass2_latent.safetensors", "meta.json", "first_frame.png", "tail_frame.png"):
                         sig_parts.append(f"custom_dir:{fn}={_stat_path_sig(os.path.join(custom_p, fn))}")
                 elif os.path.isfile(custom_p):
                     sig_parts.append(f"custom_file:{_stat_path_sig(custom_p)}")
@@ -2634,10 +3136,14 @@ class MiniMaxClipBinPickerNode:
         scene_cut_after_id: str = "",
         export_replacement: str = "",
         bridge_selection: str = "",
+        sampling_stage: str = "two_pass",
         **kwargs
     ) -> Dict[str, Any]:
         p_name = (project_name or "Default_Project").strip()
         custom_p = (custom_clip_path or "").strip().strip('"').strip("'")
+        eff_stage = str(sampling_stage or "two_pass").strip()
+        if eff_stage not in ("two_pass", "pass1_only", "pass2_only"):
+            eff_stage = "two_pass"
 
         bridge_req_preview = None
         if bridge_selection:
@@ -2695,6 +3201,8 @@ class MiniMaxClipBinPickerNode:
             )
 
             if is_initial_mode:
+                if eff_stage == "pass2_only":
+                    raise ValueError("补跑二采需要先在媒体库中选中一个已有镜头。")
                 initial_bridge_latent = None
                 initial_bridge_requested = False
                 if bridge_selection:
@@ -2744,7 +3252,7 @@ class MiniMaxClipBinPickerNode:
                         initial_ctx["bridge_requested"] = True
                     return {
                         "ui": {"images": []},
-                        "result": (initial_bridge_latent, placeholder_tensor, placeholder_tensor, "", "[INITIAL_GENERATION]", cut_lineage, initial_ctx),
+                        "result": (initial_bridge_latent, placeholder_tensor, placeholder_tensor, "", "[INITIAL_GENERATION]", cut_lineage, initial_ctx, initial_bridge_latent),
                     }
                 logger.info("[Clip Bin Picker] Operating in Initial Generation mode for project '%s' (Zero prior context).", p_name)
                 card = create_placeholder_card("✨ Initial Clip Mode", f"Project: {p_name} | Ready for First Clip (No Context)")
@@ -2759,7 +3267,7 @@ class MiniMaxClipBinPickerNode:
                     initial_ctx["bridge_requested"] = True
                 return {
                     "ui": {"images": []},
-                    "result": (initial_bridge_latent, placeholder_tensor, placeholder_tensor, "", "[INITIAL_GENERATION]", "", initial_ctx)
+                    "result": (initial_bridge_latent, placeholder_tensor, placeholder_tensor, "", "[INITIAL_GENERATION]", "", initial_ctx, initial_bridge_latent)
                 }
 
             if not clips:
@@ -2796,25 +3304,33 @@ class MiniMaxClipBinPickerNode:
                     target_clip_id = sel
 
         video, audio, tail_tensor, first_tensor, meta_dict = load_clip_asset(p_name, target_clip_id)
-        original_steps = int(video.shape[2])
+        delivered_video = video
+        raw_p1_meta = meta_dict.get(PASS1_VIDEO_KEY)
+        has_p2_meta = bool(meta_dict.get("has_pass2")) or (torch.is_tensor(raw_p1_meta) and raw_p1_meta.ndim == 5)
+        p2_video = delivered_video if has_p2_meta else None
+        p1_video = raw_p1_meta if (torch.is_tensor(raw_p1_meta) and raw_p1_meta.ndim == 5) else delivered_video
+        original_steps = int(delivered_video.shape[2])
 
         parent_end_steps: Optional[int] = None
         parent_end_frames: Optional[int] = None
-        req_cut = int(branch_cut_frames or 0)
+        req_cut = 0 if eff_stage == "pass2_only" else int(branch_cut_frames or 0)
         if meta_dict.get("minimax_import_tail_frames") is not None and req_cut >= int(meta_dict["frames"]):
             req_cut = 0
         if req_cut > 0:
             start_step = int(meta_dict.get("minimax_video_start_step", 0))
             prefix_frames = int(meta_dict.get("minimax_prefix_frames") or 0)
             snapped = snap_branch_cut(
-                int(video.shape[2]),
+                int(delivered_video.shape[2]),
                 req_cut,
                 prefix_frames=prefix_frames,
                 start_step=start_step,
             )
             if snapped is not None:
                 cut_body_frames, cut_steps, cut_full_frames = snapped
-                video = video[:, :, :cut_steps].contiguous()
+                p1_video = p1_video[:, :, :cut_steps].contiguous()
+                if p2_video is not None:
+                    p2_video = p2_video[:, :, :cut_steps].contiguous()
+                delivered_video = p2_video if p2_video is not None else p1_video
                 if audio is not None:
                     raw_g_audio = meta_dict.get("minimax_global_audio_start_tick")
                     if raw_g_audio is not None:
@@ -2848,27 +3364,42 @@ class MiniMaxClipBinPickerNode:
                     cut_steps,
                 )
 
-        out_latent = pack_av_latent(video, audio)
-        out_latent.update(decode_state(meta_dict, meta_dict))
-        if meta_dict.get("minimax_import_tail_frames") is not None:
-            out_latent["minimax_prefix_frames"] = int(meta_dict.get("minimax_prefix_frames") or 0)
-            out_latent["minimax_import_tail_frames"] = max(
-                0, latent_steps_to_pixel_frames(video.shape[2])
-                - out_latent["minimax_prefix_frames"] - int(meta_dict["frames"]))
-        if mode == MASK_MODE:
-            out_latent["minimax_mask_requested"] = True
-        out_latent["minimax_clip_source"] = {
+        state_dict = decode_state(meta_dict, meta_dict)
+        state_dict.pop(PASS1_VIDEO_KEY, None)
+        clip_source_info = {
             "project": p_name, "clip_id": target_clip_id,
             "original_steps": original_steps, "video_file": meta_dict.get("video_file"),
             "import_tail": int(meta_dict.get("minimax_import_tail_frames") or 0),
-            "edit_tail": out_latent.get("minimax_import_tail_frames", 0),
+            "edit_tail": max(
+                0, latent_steps_to_pixel_frames(delivered_video.shape[2])
+                - int(meta_dict.get("minimax_prefix_frames") or 0) - int(meta_dict["frames"]))
+            if meta_dict.get("minimax_import_tail_frames") is not None else 0,
             "mask_locks": kwargs.get("mask_locks", ""),
             "prefix": int(meta_dict.get("minimax_prefix_frames") or 0),
             "parent_clip_id": meta_dict.get("parent_clip_id") or "",
             "link_type": meta_dict.get("link_type") or "continue",
             "parent_end_steps": meta_dict.get("parent_end_steps"),
             "parent_end_frames": meta_dict.get("parent_end_frames"),
+            "has_pass2": bool(p2_video is not None),
         }
+
+        def _make_out_latent(vid_t):
+            lat = pack_av_latent(vid_t, audio)
+            lat.update(state_dict)
+            if meta_dict.get("minimax_import_tail_frames") is not None:
+                lat["minimax_prefix_frames"] = int(meta_dict.get("minimax_prefix_frames") or 0)
+                lat["minimax_import_tail_frames"] = clip_source_info["edit_tail"]
+            lat["minimax_clip_source"] = dict(clip_source_info)
+            return lat
+
+        out_p1_latent = _make_out_latent(p1_video)
+        out_p2_latent = _make_out_latent(delivered_video) if p2_video is not None else out_p1_latent
+        if mode == MASK_MODE:
+            out_latent = out_p2_latent
+            out_latent["minimax_mask_requested"] = True
+        else:
+            out_latent = out_p1_latent
+        video = delivered_video if mode == MASK_MODE else p1_video
 
         # Legacy Clip Bin backfill: if this continuation clip predates 4-point framing-matched sink anchors
         # or v2.2 spectral/photometric baseline persistence, walk parent_clip_id back to Segment 1.
@@ -2949,12 +3480,41 @@ class MiniMaxClipBinPickerNode:
                 elif route.get("merge_clip_id"):
                     lineage.update(merge_clip_id=route["merge_clip_id"], replacement_clip_id=route["replacement_clip_id"])
         lineage_payload = _json.dumps(lineage, ensure_ascii=False)
+        ctx_prev_latent = out_p1_latent if eff_stage == "pass1_only" else out_p2_latent
+        if eff_stage == "pass2_only" and mode != MASK_MODE:
+            upg_parent_id = str(meta_dict.get("parent_clip_id") or "").strip()
+            upg_link_type = str(meta_dict.get("link_type") or "continue").strip()
+            out_latent["minimax_pass2_upgrade"] = {
+                "project": p_name,
+                "clip_id": target_clip_id,
+                "parent_clip_id": upg_parent_id,
+                "link_type": upg_link_type,
+                "parent_end_steps": meta_dict.get("parent_end_steps"),
+                "prefix_frames": int(meta_dict.get("minimax_prefix_frames") or 0),
+                "prefix_audio_ticks": int(meta_dict.get("minimax_prefix_audio_ticks") or 0),
+                "global_origin_frame": int(meta_dict.get("minimax_global_origin_frame") or 0),
+                "global_audio_start_tick": meta_dict.get("minimax_global_audio_start_tick"),
+            }
+            ctx_prev_latent = None
+            if upg_parent_id and upg_link_type != "scene_cut":
+                try:
+                    pv, pa, _, _, pmeta = load_clip_asset(p_name, upg_parent_id, prefer_pass2=True)
+                    pes = meta_dict.get("parent_end_steps")
+                    if pes is not None and 0 < int(pes) <= int(pv.shape[2]):
+                        pv = pv[:, :, :int(pes)].contiguous()
+                    ctx_prev_latent = pack_av_latent(pv, pa)
+                    ctx_prev_latent.update(decode_state(pmeta, pmeta))
+                except Exception as exc:
+                    logger.warning("[Clip Bin Picker] Could not load parent prev_latent for Pass-2 upgrade: %s", exc)
         clip_context = {
             "project_name": p_name,
             "clip_id": target_clip_id,
-            "prev_latent": out_latent,
+            "prev_latent": ctx_prev_latent,
             "lineage": lineage_payload,
         }
+        if eff_stage == "pass2_only" and mode != MASK_MODE:
+            clip_context["pass2_upgrade_clip_id"] = target_clip_id
+            clip_context["pass2_upgrade_project"] = p_name
         if bridge_selection:
             request = _json.loads(bridge_selection)
             if request.get("mode") == "tail_connect":
@@ -2962,7 +3522,7 @@ class MiniMaxClipBinPickerNode:
                     raise ValueError("Tail-context continuation source changed. Re-select the tail target clip.")
                 bridge = load_tail_connect_context(
                     p_name,
-                    out_latent,
+                    out_p2_latent,
                     request["rejoin_clip_id"],
                     target_clip_id,
                     left_end_steps=parent_end_steps,
@@ -2972,7 +3532,7 @@ class MiniMaxClipBinPickerNode:
                 if request["project"] != p_name or request["left_clip_id"] != target_clip_id:
                     raise ValueError("Two-sided regeneration source changed. Reopen the original clip to set it again.")
                 bridge = load_bridge_context(
-                    p_name, out_latent, request["original_clip_id"], request["rejoin_clip_id"], target_clip_id,
+                    p_name, out_p2_latent, request["original_clip_id"], request["rejoin_clip_id"], target_clip_id,
                 )
             out_latent["minimax_bridge_context"] = bridge
             clip_context["bridge_requested"] = True
@@ -2982,7 +3542,7 @@ class MiniMaxClipBinPickerNode:
 
         return {
             "ui": {"images": []},
-            "result": (out_latent, tail_tensor, first_tensor, prompt_str, target_clip_id, lineage_payload, clip_context)
+            "result": (out_latent, tail_tensor, first_tensor, prompt_str, target_clip_id, lineage_payload, clip_context, out_p2_latent)
         }
 
 
@@ -2995,8 +3555,8 @@ class MiniMaxClipBinTreePickerNode(MiniMaxClipBinPickerNode):
     an interactive branching DAG tree view for exploring non-linear story branches.
     """
 
-    RETURN_TYPES = MiniMaxClipBinPickerNode.RETURN_TYPES + ("IMAGE",)
-    RETURN_NAMES = MiniMaxClipBinPickerNode.RETURN_NAMES + ("video_frames",)
+    RETURN_TYPES = ("LATENT", "IMAGE", "IMAGE", "STRING", "STRING", "STRING", "MINIMAX_CLIP_CONTEXT", "IMAGE", "LATENT")
+    RETURN_NAMES = ("latent", "tail_frame", "first_frame", "prompt", "clip_id", "lineage", "clip_context", "video_frames", "pass2_latent")
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -3017,11 +3577,15 @@ class MiniMaxClipBinTreePickerNode(MiniMaxClipBinPickerNode):
         return types
 
     def pick_clip(self, *args, **kwargs):
+        if kwargs.get("video_vae") is not None or kwargs.get("audio_vae") is not None:
+            register_last_h3_vaes(kwargs.get("video_vae"), kwargs.get("audio_vae"))
         output = super().pick_clip(*args, **kwargs)
         result = output["result"]
+        out_p2_latent = result[7]
+        base_7 = result[:7]
         frames = None
         if kwargs.get("frames_requested"):
-            latent = result[0]
+            latent = out_p2_latent if out_p2_latent is not None else result[0]
             source = (latent or {}).get("minimax_clip_source")
             if not source:
                 raise ValueError("视频帧输出需要选中已有镜头。请检查是否有独立预览在读取 video_frames。")
@@ -3033,8 +3597,8 @@ class MiniMaxClipBinTreePickerNode(MiniMaxClipBinPickerNode):
             frames = visible_frames(path, video, bounds[-1], source["prefix"], bounds[video.shape[2]],
                                     kwargs.get("video_vae"), decode_video_continuous, source["import_tail"])
             if video.shape[2] < source["original_steps"]:
-                result = (latent, frames[-1:].clone(), *result[2:])
-        output["result"] = (*result, frames)
+                base_7 = (base_7[0], frames[-1:].clone(), *base_7[2:])
+        output["result"] = (*base_7, frames, out_p2_latent)
         return output
 
     CATEGORY = "MiniMaxH3/ClipBin"
@@ -3698,6 +4262,7 @@ class MiniMaxClipBinLineageDecodeNode:
         if not end_clip_id or end_clip_id == "[INITIAL_GENERATION]":
             raise ValueError("MiniMaxClipBinLineageDecode: 未找到有效的末端 clip_id")
 
+        register_last_h3_vaes(video_vae, audio_vae)
         images, audio_out, info = decode_clip_bin_lineage_range(
             project_name=project_name,
             end_clip_id=end_clip_id,
@@ -3780,6 +4345,7 @@ class MiniMaxContextAVVAEDecodeNode:
         if (edit is not None and edit.source) or curr_latent is prev_latent:
             prev_latent = None
         prev_latent = _restore_edit(prev_latent)
+        register_last_h3_vaes(video_vae, audio_vae)
         images, audio_out, info = decode_single_clip_with_context(
             video_vae=video_vae,
             curr_latent=curr_latent,
@@ -3815,6 +4381,7 @@ NODE_CLASS_MAPPINGS = {
     "MiniMaxDiskVideoStream": MiniMaxDiskVideoStreamNode,
     "MiniMaxPrefixCacheConfig": MiniMaxPrefixCacheConfigNode,
     "MiniMaxPrefixCacheApplier": MiniMaxPrefixCacheApplierNode,
+    "MiniMaxSecondPassPrepare": MiniMaxSecondPassPrepareNode,
     "MiniMaxTrimPrefix": MiniMaxTrimPrefixLatentNode,
     "MiniMaxTrimPrefixLatent": MiniMaxTrimPrefixLatentNode,
     "MiniMaxLongVideoStitcher": MiniMaxLongVideoStitcherNode,
@@ -3839,6 +4406,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "MiniMaxDiskVideoStream": "MiniMax H3 Disk Video Stream",
     "MiniMaxPrefixCacheConfig": "MiniMax H3 Continuation Config",
     "MiniMaxPrefixCacheApplier": "MiniMax H3 Continuation Applier",
+    "MiniMaxSecondPassPrepare": "MiniMax H3 Second Pass (Upscale & Refine)",
     "MiniMaxTrimPrefix": "MiniMax H3 Trim Prefix (AV Master, Zero Flicker)",
     "MiniMaxTrimPrefixLatent": "MiniMax H3 Trim Prefix Latent (AV Master)",
     "MiniMaxLongVideoStitcher": "MiniMax H3 Long Video Stitcher (AV Seamless)",

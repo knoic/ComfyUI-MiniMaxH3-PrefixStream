@@ -84,6 +84,19 @@
 2. 确认两条虚线连到 **Shot 8** 和 **Shot 10**。使用 **Native Masked AV**，改写 Shot 9 的提示词后排队。
 3. 保存后点「原版」或「新版」切换，确认蓝线经过想保留的版本。
 
+## 二采（放大精修 / 分段采样）
+
+支持两种零冗余接法，旧版单采工作流完全兼容：
+
+- **同分辨率二采（零新增节点）**：复用现有 `Continuation Applier`，将调度用 `SplitSigmas` 拆分为一采/二采两段即可；所有 `OUTER_SAMPLE` 锚点仅在 `sigma_end = 0` 的终采阶段执行，避免中段误校正。
+- **二采 3 种模式示例工作流（均采用单总线 + 单归档器 5 区布局）**：
+  1. **模式 1（默认推荐）[`MiniMaxH3_PrefixStream_TwoPass.json`](../examples/MiniMaxH3_PrefixStream_TwoPass.json)**：完整一采 `1→0` + 超分重加噪二采。`MiniMaxSecondPassPrepare` 自动落库干净一采 `latent.safetensors`，Auto 锁音频专注细化画面；支持左侧 `1采草稿 / 1+2采高清 / 补跑2采` 切换。
+  2. **模式 2（LBH / Spark-H3 极速截断超分）[`MiniMaxH3_PrefixStream_TwoPass_TruncatedX0.json`](../examples/MiniMaxH3_PrefixStream_TwoPass_TruncatedX0.json)**：`BasicScheduler(8步)+SplitSigmas(4)` 取 `denoised_output`（干净 `x0` 预测）超分后接 `ManualSigmas (0.9035→0.0)` 重加噪音画联合精修。自动跳过半成品落库，最终由归档器同时保存高清 `pass2_latent.safetensors` 并派生收敛后的低清 `latent.safetensors`。
+  3. **模式 3（严格连续切分 / Warmup 换模）[`MiniMaxH3_PrefixStream_TwoPass_SplitWarmup.json`](../examples/MiniMaxH3_PrefixStream_TwoPass_SplitWarmup.json)**：`SplitSigmas` 切分 `1→0.x` 与 `0.x→0`，二采接 `DisableNoise` 同分（`upscale_factor=1.0`）续跑并可挂 `pass2_model` 换模。自动跳过带噪中间态落库，并禁用 `pass1_only / pass2_only` 强拆以防解码纯噪点。
+  - **双端口三方兼容**：媒体库 `Latent`（槽位 0）严格输出纯净一采，`二采 Latent`（普通 Picker 槽位 7、TreePicker 槽位 8）输出二采高清（无二采自动回退一采），方便单独接给任意三方节点。
+  3. **媒体库三态与原地高亮**：检测到二采节点时，左侧自动显示 **`1采草稿` / `1+2采高清` / `补跑2采`**、卡片 `1采 / 2采 HD` 角标与筛选；切到 **`补跑2采`** 时目标卡片原地青色高亮（不显示“下一段”幽灵卡），排队会自动跳过一采区与 `Saver1` 原地升级。
+  4. **音频策略 `Auto`**：一采已收尾到 `sigma = 0` 时自动锁定全部一采音频专注细化画面；`SplitSigmas` 中段分拆时继续音画联合去噪。
+
 ## 导出成片
 
 已有项目也可以直接打开[独立导出工作流](../examples/MiniMaxH3_LatentChain_ContinuousDecode.json)，选好项目和两个 VAE。先选终点，再按需设置起点。

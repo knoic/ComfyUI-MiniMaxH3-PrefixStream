@@ -5,7 +5,6 @@ protected prefix frames bit-exact.
 """
 from __future__ import annotations
 
-import math
 from typing import Any, Dict, Tuple
 
 import torch
@@ -186,20 +185,33 @@ def apply_sliced_wasserstein_21d(
     n_quantiles: int = 49,
     seed: int = 0,
     q_cache: Dict[str, Any] | None = None,
+    center_per_channel: bool = False,
 ) -> Tuple[torch.Tensor, Dict[str, Any]]:
     """#4: Orthogonal Sliced Wasserstein 1D Optimal Transport in 21D.
 
-    Matches full empirical marginal distributions (mean, variance, skewness,
-    and kurtosis simultaneously!) along 21 orthogonal rotated slices.
-    Closes ~40%-45% of excess kurtosis drift in a single pass with zero halo.
+    Matches full empirical marginal distributions (variance, skewness,
+    and kurtosis — and mean when ``center_per_channel=False``) along 21
+    orthogonal rotated slices. When ``center_per_channel=True``, centers both
+    ``x21`` and ``r21`` per channel before transport so SW-OT strictly repairs
+    distribution shape without pulling a new scene's 21D mean or bypassing
+    ``mean_clamp``.
     """
     if strength <= 0.0:
         return torch.zeros_like(x_24), {"swot_applied": False}
     dev = x_24.device
     tb, hh, ww = int(x_24.shape[2]), int(x_24.shape[3]), int(x_24.shape[4])
     x21 = torch.einsum("bdthw,dk->bkthw", x_24, b21)[0].permute(1, 2, 3, 0).reshape(-1, 21)
+    if center_per_channel:
+        x21 = x21 - x21.mean(0, keepdim=True)
 
-    if q_cache is not None and q_cache.get("dev") == dev and q_cache.get("nq") == n_quantiles and q_cache.get("seed") == seed:
+    c_flag = bool(center_per_channel)
+    if (
+        q_cache is not None
+        and q_cache.get("dev") == dev
+        and q_cache.get("nq") == n_quantiles
+        and q_cache.get("seed") == seed
+        and q_cache.get("centered") == c_flag
+    ):
         Q = q_cache["Q"]
         qg = q_cache["qg"]
         rq_all = q_cache["rq_all"]
@@ -209,10 +221,12 @@ def apply_sliced_wasserstein_21d(
         Q = Q.to(device=dev, dtype=torch.float32)
         qg = torch.linspace(0.01, 0.99, int(n_quantiles), device=dev, dtype=torch.float32)
         r21 = torch.einsum("bdthw,dk->bkthw", r_24, b21)[0].permute(1, 2, 3, 0).reshape(-1, 21)
+        if c_flag:
+            r21 = r21 - r21.mean(0, keepdim=True)
         rr = r21 @ Q
         rq_all = [torch.quantile(rr[:, k], qg) for k in range(21)]
         if q_cache is not None:
-            q_cache.update(dev=dev, nq=n_quantiles, seed=seed, Q=Q, qg=qg, rq_all=rq_all)
+            q_cache.update(dev=dev, nq=n_quantiles, seed=seed, centered=c_flag, Q=Q, qg=qg, rq_all=rq_all)
 
     xr = x21 @ Q
     dx_r = torch.zeros_like(xr)
@@ -226,6 +240,8 @@ def apply_sliced_wasserstein_21d(
         alpha = ((xv - x0) / (x1 - x0).clamp_min(1e-6)).clamp(0.0, 1.0)
         dx_r[:, k] = (r0 + alpha * (r1 - r0) - xv) * float(strength)
 
+    if c_flag:
+        dx_r = dx_r - dx_r.mean(0, keepdim=True)
     dx21 = (dx_r @ Q.T).reshape(tb, hh, ww, 21).permute(3, 0, 1, 2).unsqueeze(0)
     dx24 = torch.einsum("bkthw,dk->bdthw", dx21, b21)
     return dx24, {

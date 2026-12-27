@@ -4,6 +4,18 @@
 
 ---
 
+## v2.10.0 · 深层 Split-Anchor Joint-AV 注意力、v7 全轨迹流形闭环、静音啸叫陷波与 One-Take 场景无关守护
+
+- **精确索引 Split-Anchor Joint-AV 注意力**（`pipeline/midblock_attn_sink.py`、`pipeline/anchor_sink.py`）：改用精确 `transformer_options["block_index"]` 修复 `TokenRefiner` 导致的 `+2` 偏移（覆盖 blocks `10,12,14,16`、`18,21,24,27,30` 及 `31–47`）；分离同景 `Ref2V`（`dc_retain=1.0`）与外部 `char_sheet`（`dc_retain=0.0`），接入分头角色尾段衰减、正文流形内 `V_tail → V_ref2v` 清洗与原生 `Ref2A` 注意力增强（口播专用）。
+- **v7 全轨迹流形闭环**（`pipeline/v7_manifold_closure.py`、`pipeline/closed_loop_21d_anchor.py`、`pipeline/root_photo_anchor.py`）：`steps 1–5` 在 `v6 CORAL-v4` 后仅启用纯下限特征值托底（`eigen_upper_cap=False`，消除二次上界收缩）、跨子空间 `3D-RGB × 21D` 回归斜率对齐、五相位 `p0..p4` 方差平衡与护栏化 `Cb/Cr` 色度恢复（全链路精确伪逆 `torch.linalg.pinv(f_mat)`，`dY` 泄漏 `< 5e-10`）；末步仅执行零软化边保真算子。
+- **双通道 + 保中位数静音啸叫陷波**（`pipeline/audio_stabilizer.py`）：升级 `suppress_quiet_tonal_whine` 为 `45ms` 快速静音包络、双 PSD（帧归一化 + 能量加权）检测 `>800 Hz` 持续窄带共振峰（`-33.6 ~ -34.5 dB`），并新增极强漂移载波钳位（`>60×` 帧中位数仅钳位至 `4×`，不拉低底噪中位数），语音内区与纯白噪声静音段误差精确为 `0.0`。
+- **One-Take 场景无关防劣化与二级滑行锚点**（`pipeline/one_take_guard.py`、`pipeline/root_ref2a.py`、`pipeline/rolling_scene_anchor.py`）：新增无钳位中位特征值尺度不变 HF-21D + 二阶差分沸腾守护（`0.4×–4.0×` 纹理复杂度零误软化）、中后层外观块 `DEFAULT_OT_ID_BLOCKS=(22,26,30,31..47)` 的 `char_sheet` 纯 AC 身份增强（`1.35`）、语音门控 1.5s `Ref2A`（`has_active_speech`）及二级滑行环境锚点（`DEFAULT_GLIDE_MAX_DRIFT=0.60`）。
+- **原生二采放大精修与媒体库双阶段管理**（`pipeline/two_pass.py`、`pipeline/continuation_orchestrator.py`、`nodes.py`、`engine/clip_bin_manager.py`、`engine/clip_bin_api.py`、`engine/clip_frames.py`、`web/clip_bin_picker.js`）：新增 `MiniMaxSecondPassPrepare` 单总线 + 单归档器架构，完整覆盖模式 1（完整 `1→0` + 超分重加噪自动落库）、模式 2（`SplitSigmas(4)` `denoised_output` + `ManualSigmas` 截断超分）与模式 3（`SplitSigmas` + `DisableNoise` 同分连续切分/换模，禁用强拆保护）；提供 3 套 5 区无重叠示例工作流（`TwoPass.json` / `TwoPass_TruncatedX0.json` / `TwoPass_SplitWarmup.json`，已接齐 `TreePicker` 双 VAE 连线）；媒体库保留双端口（`latent` / `pass2_latent`）兼容三方节点，支持 `1采草稿 / 1+2采高清 / 补跑2采` 切换（原地青框高亮）、一采/二采双列详情卡、卷帘/并排同步对比（含逐帧步进、2× 联动缩放与快捷键）、缓存防旧 `v=` 参数及 `torch.inference_mode` + 队列忙拦截 + `decode_tiled` 防爆显存一采按需解码预览。
+- **实测数据**（同种子/同提示词，详表见 [ANTI_DEGRADATION_V210_CN.md](docs/ANTI_DEGRADATION_V210_CN.md)）：
+  - **50 秒 10 镜口播**（`Prod_v210r2_TH50` 对比 `v2.9.0`，`140.9s/镜`，`prefix_max_err=0.0`）：`corrD` `0.0731 → 0.0701`、`mean_L2` `0.0473 → 0.0465`、`seam_lat` `1.0143 → 1.0107`、`fSimC` `0.9691 → 0.9696`、`HNR` `7.04 → 7.28 dB`、`nf10` `0.00096 → 0.00074`（`-22.9%`）、`qTonHi` `179.3 → 8.9`（`-95.0%`）、`pk2` `0.905 → 0.844`（`c99_2 = 0`）；
+  - **61.1 秒 12 镜 Steadicam 一镜到底**（`Prod_v210r2_OneTake_60s` 完整 `1467` 帧对比 `v2.9.0`，`121.8s/镜`，`max_prefix_err=1.19e-7`）：`S2–S12` 均值 `LapPx` `157.9 → 179.6`（`+13.7%`；`S04=229.6`、`S05=130.2`、`S06=117.6`、`S08 +48.0%`、`S10 +53.8%`、`S12=143.5`）、完整导出 `qTonHi` `449.6 → 21.8`（`-95.2%`）、说话镜均值 `qTonHi` `2219.9 → 192.3`（`-91.3%`，`S12` 降至 `49.4`）、`c99_2=0`（注：含 `3` 处同景别切换 `S08 off=29 / S09 off=0 / S12 off=0`，`S12` 切镜 `L1 62.0→52.3`）；
+  - **3 分钟尾段（`S33` / `Prod_v210r2_3minTail S34–S36`）与 Pullback**：`S33` `lap_f` `212.6 → 231.2`、`f/bg` `1.352 → 1.444`、`21lamMn` `0.528 → 0.608`、`aud_snr` `8.75 → 10.67 dB`；`S34–S36` `corrD` `0.0461 → 0.0430`、`21lamMn` `0.608 → 0.637`、`HNR` `7.23 → 7.26 dB`、`nf10` `0.00169 → 0.00099`（`-41.4%`）、`qTonHi` `1534.7 → 97.2`（`-93.7%`，`S36` `4091.2 → 176.4`）；Pullback `S5 lap_center` `141.9 → 181.5`（`stdR=0.995`）。
+
 ## v2.9.0 · 采样内/后多维防劣化、FastStream 注意力锚定、原生 `Ref2A` 根音色与 One-Take 双重门控
 
 - **采样内 + 采样后防劣化栈升级**（`pipeline/closed_loop_21d_anchor.py`、`pipeline/v4_lab.py`、`pipeline/v5_lab.py`、`pipeline/v6_sthf_lab.py`）：采样内新增 `InLoop CORAL-v4`（Sigma 退火 `0.68 → 0.32`）、`SW-OT`、单边超额虚化保护（`apply_excess_bokeh_damp_21d`，避免干净镜与 Pullback 场景软化）、时空高频沸腾抑制（`ST-HF-CORAL-21D` + 零均值 `RGB3D` 高频沸腾抑制）及区域高频 `CORAL` 修复长链焦外/前景反相。

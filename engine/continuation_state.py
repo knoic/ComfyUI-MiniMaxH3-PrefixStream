@@ -11,6 +11,7 @@ MANIFEST_KEY = "minimax_identity_refs_json"
 SINK_ANCHORS_KEY = "minimax_sink_anchors"
 SINK_MANIFEST_KEY = "minimax_sink_anchors_json"
 ROOT_SPECTRAL_BASELINE_KEY = "minimax_root_spectral_baseline"
+PASS1_VIDEO_KEY = "minimax_pass1_video"
 ROOT_SPECTRAL_KEYS = ("hf_rms_p0", "hf_rms_p14", "ch_std_p0", "ch_std_p14")
 ROOT_SPECTRAL_OPTIONAL_KEYS = (
     "hf5_rms_p0",
@@ -68,6 +69,7 @@ def encode_state(latent):
             val = spectral.get(sk)
             if torch.is_tensor(val):
                 tensors[f"{ROOT_SPECTRAL_BASELINE_KEY}_{sk}"] = val.detach().cpu().float().contiguous().clone()
+
     return tensors, metadata
 
 
@@ -118,6 +120,9 @@ def decode_state(tensors, metadata):
                 if opt_k in tensors:
                     restored_spectral[sk] = tensors[opt_k]
             state[ROOT_SPECTRAL_BASELINE_KEY] = restored_spectral
+
+    if PASS1_VIDEO_KEY in tensors and torch.is_tensor(tensors[PASS1_VIDEO_KEY]) and tensors[PASS1_VIDEO_KEY].ndim == 5:
+        state[PASS1_VIDEO_KEY] = tensors[PASS1_VIDEO_KEY]
     return state
 
 

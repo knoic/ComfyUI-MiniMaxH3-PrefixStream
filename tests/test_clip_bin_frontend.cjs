@@ -101,7 +101,11 @@ class Element {
     const oldSlots = restored.outputs.slice();
     restored.onConfigure();
     restored.onConfigure();
-    assert.deepEqual(restored.outputs, [...oldSlots, {name: 'video_frames', type: 'IMAGE'}]);
+    assert.deepEqual(restored.outputs, [
+        ...oldSlots,
+        {name: 'video_frames', type: 'IMAGE'},
+        {name: 'pass2_latent', type: 'LATENT'},
+    ]);
     for (const [edge, picture, canvas] of [
         [0, [432, 768], [1344, 768]],
         [-1, [1088, 1934], [1088, 1920]],
@@ -768,7 +772,13 @@ class Element {
     const modal = modalEls.find(e => e.className === 'minimax-video-modal');
     const metadata = modalEls.find(e => e.className === 'minimax-modal-meta');
     const modalBody = modalEls.find(e => e.className === 'minimax-modal-body');
-    assert.equal(modalBody.children[0], modalVideo.parentNode, 'the preview is in the left column');
+    const isInside = (root, target) => {
+        for (let cur = target; cur; cur = cur.parentNode) {
+            if (cur === root) return true;
+        }
+        return false;
+    };
+    assert.ok(isInside(modalBody.children[0], modalVideo), 'the preview is in the left column');
     assert.equal(modalBody.children[1], metadata, 'details are in the right column from the first frame');
     assert.ok(!metadata.hidden, 'the prompt and metadata are visible immediately');
     assert.ok(!modalEls.some(e => e.className === 'minimax-modal-details-btn'), 'the preview does not require another Details click');
@@ -1097,8 +1107,11 @@ class Element {
         const modalEls = elements.slice(before);
         const sidebar = modalEls.find(e => e.className === 'minimax-modal-meta');
         const order = modalEls.find(e => e.className === 'minimax-modal-order');
-        assert.deepEqual(sidebar.children.map(e => e.className), ['minimax-modal-order', 'minimax-modal-meta-content'],
-            'timeline controls are above and outside the scrolling details');
+        assert.deepEqual(sidebar.children.map(e => e.className), [
+            'minimax-modal-pass-card',
+            'minimax-modal-order',
+            'minimax-modal-meta-content',
+        ], 'pass telemetry and timeline controls are above and outside the scrolling details');
         return {
             select: order.children.find(e => e.tag === 'select'),
             reset: modalEls.find(e => e.className === 'minimax-modal-order-reset'),
@@ -1415,6 +1428,91 @@ class Element {
     tailNode.onRemoved();
     await drainTimers();
     context.api.fetchApi = origFetchTail;
+
+    // Verify Two-Pass stage control visibility, pass filter, badges, ghost upgrade spec, and delete_pass2 modal call
+    let deletedPass2Req = null;
+    const tpClips = [
+        { clip_id: 'clip_p1', shot_tag: 'Draft 1', parent_clip_id: '', rating: 4, has_pass2: false, pass1_resolution: [576, 320], resolution: [576, 320], frames: 124, duration_seconds: 5.16, fps: 24 },
+        { clip_id: 'clip_p2', shot_tag: 'HD 2', parent_clip_id: 'clip_p1', rating: 5, has_pass2: true, pass1_resolution: [576, 320], pass2_resolution: [864, 480], resolution: [864, 480], frames: 124, duration_seconds: 5.16, fps: 24 },
+    ];
+    const origFetchTp = context.api.fetchApi;
+    context.api.fetchApi = async (url, opts) => {
+        if (url === '/minimax/clip_bin/delete_pass2') {
+            deletedPass2Req = JSON.parse(opts.body);
+            return { ok: true, json: async () => ({ success: true, clip: { ...tpClips[1], has_pass2: false } }) };
+        }
+        return { ok: true, json: async () => ({ clips: tpClips }) };
+    };
+    const origConfirmTp = context.confirm;
+    context.confirm = () => true;
+    const tpWidgets = [
+        { name: 'project_name', value: 'TPProj' },
+        { name: 'mode', value: 'Auto (首段全新 / 后续自动接力)' },
+        { name: 'filter_rating', value: 'All (1-5 ⭐)' },
+        { name: 'clip_selection', value: 'clip_p1' },
+        { name: 'sampling_stage', value: 'two_pass' },
+        { name: 'view_mode', value: 'Deck (卡片流)' },
+    ];
+    const tpGraph = { _nodes: [{ type: 'MiniMaxSecondPassPrepare', mode: 0 }] };
+    const tpNode = {
+        type: 'MiniMaxClipBinTreePicker',
+        comfyClass: 'MiniMaxClipBinTreePicker',
+        widgets: tpWidgets,
+        graph: tpGraph,
+        properties: { clip_bin_view: 'deck' },
+        size: [1060, 640],
+        addDOMWidget() {},
+        setSize() {},
+        setDirtyCanvas() {},
+    };
+    const beforeTpEls = elements.length;
+    context.setupClipBinPickerWidget(tpNode);
+    await drainTimers();
+    const tpEls = elements.slice(beforeTpEls);
+    const stageSection = tpEls.find(e => e.className?.includes('minimax-rail-stage-section'));
+    assert.ok(stageSection && stageSection.style.display === 'flex', 'stage controls show when MiniMaxSecondPassPrepare is active');
+    const passBadges = tpEls.filter(e => e.className?.includes('minimax-pass-badge'));
+    assert.ok(passBadges.some(b => b.className.includes('is-pass2')) && passBadges.some(b => b.className.includes('is-pass1')), 'deck cards render P1 and P2 HD badges');
+
+    // Filter to P1 only
+    const p1Chip = tpEls.find(e => e.dataset?.passFilter === 'pass1');
+    assert.ok(p1Chip, 'pass filter chips exist');
+    p1Chip.onclick({ stopPropagation() {} });
+    await drainTimers();
+    // Switch to pass2_only and verify in-place highlight (NO next-shot ghost card in Deck or Tree)
+    const upgradeBtn = tpEls.find(e => e.dataset?.stageKey === 'pass2_only');
+    assert.ok(upgradeBtn, 'pass2_only stage button exists');
+    const beforeUpgradeEls = elements.length;
+    upgradeBtn.onclick({ stopPropagation() {} });
+    await drainTimers();
+    assert.equal(tpWidgets.find(w => w.name === 'sampling_stage').value, 'pass2_only');
+    const afterUpgradeEls = elements.slice(beforeUpgradeEls);
+    const upgradeHint = tpEls.find(e => e.className?.includes('minimax-stage-upgrade-hint'));
+    assert.ok(upgradeHint && upgradeHint.style.display === 'block' && upgradeHint.textContent.includes('Draft 1'), 'left rail shows in-place upgrade target hint');
+    const deckGhostHidden = afterUpgradeEls.filter(e => e.className?.includes('ghost-next-card')).at(-1);
+    assert.ok(deckGhostHidden && deckGhostHidden.style.display === 'none', 'deck hides next-shot ghost card in pass2_only');
+    assert.ok(afterUpgradeEls.some(e => e.className?.includes('is-pass2-upgrade-target')), 'target deck card gets in-place upgrade highlight');
+    assert.ok(afterUpgradeEls.some(e => e.className?.includes('minimax-pass-upgrade-ribbon')), 'target deck card renders upgrade ribbon');
+
+    // Switch to Tree view and verify no ghostNode / no ghostEdge
+    const treeViewBtn = tpEls.find(e => e.className?.includes('minimax-view-btn') && e.innerText === '关系树');
+    assert.ok(treeViewBtn, 'tree view toggle exists');
+    treeViewBtn.onclick({ stopPropagation() {} });
+    await drainTimers();
+    assert.equal(tpNode._minimaxTreeScene?.ghostSpec?.kind, 'pass2_upgrade', 'tree ghostSpec is pass2_upgrade');
+    assert.equal(tpNode._minimaxTreeScene?.ghostNode, null, 'tree renders NO next-shot ghost node in pass2_only');
+    assert.equal(tpNode._minimaxTreeScene?.ghostEdge, null, 'tree renders NO dashed next-shot edge in pass2_only');
+    assert.equal(tpNode._minimaxTreeScene?.ghostSpec?.upgradeTargetClip?.clip_id, 'clip_p1', 'tree targets clip_p1 in place');
+
+    // Hide stage controls when MiniMaxSecondPassPrepare is removed/muted
+    tpGraph._nodes[0].mode = 2;
+    tpNode._minimaxSyncTwoPassStage();
+    assert.equal(stageSection.style.display, 'none', 'stage controls hide when no active MiniMaxSecondPassPrepare exists');
+
+    tpNode.onRemoved();
+    await drainTimers();
+    context.api.fetchApi = origFetchTp;
+    context.confirm = origConfirmTp;
 
     console.log('PASS: inline rename, metadata escaping, node subscription cleanup, export-only isolation, saver context sync, and zh/en locale switching');
 })().catch(error => { console.error(error); process.exitCode = 1; });

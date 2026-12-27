@@ -27,15 +27,14 @@ import torch.nn.functional as F
 
 try:
     from .cl21d_v2_lab import _local_hf_21, _smooth_local_energy, _sym_sqrt_inv_sqrt
+    from .subspace_ops import get_ycc_matrices, split_hf_3x3
 except (ImportError, ValueError):
     from pipeline.cl21d_v2_lab import _local_hf_21, _smooth_local_energy, _sym_sqrt_inv_sqrt
+    from pipeline.subspace_ops import get_ycc_matrices, split_hf_3x3
 
 
 def _split_hf_21(x21: torch.Tensor) -> torch.Tensor:
-    b, c, t, h, w = x21.shape
-    z = x21.permute(0, 2, 1, 3, 4).reshape(b * t, c, h, w)
-    lf = F.avg_pool2d(F.pad(z, (1, 1, 1, 1), mode="replicate"), 3, 1)
-    return (z - lf).reshape(b, t, c, h, w).permute(0, 2, 1, 3, 4)
+    return split_hf_3x3(x21)
 
 
 def apply_hf_boil_coral_21d(
@@ -231,26 +230,16 @@ def apply_rgb3d_sthf_damp(
     if h < 8 or w < 8:
         return torch.zeros_like(x_24), {"rgb3d_sthf_applied": False}
 
-    # Linear RGB -> YCbCr (exact invertible 3x3)
-    m_ycc = torch.tensor(
-        [[0.299, 0.587, 0.114], [-0.299, -0.587, 0.886], [0.701, -0.587, -0.114]],
-        device=dev, dtype=torch.float32,
-    )
-    m_rgb = torch.linalg.inv(m_ycc)
+    # Linear RGB -> YCbCr (cached exact invertible 3x3)
+    m_ycc, m_rgb = get_ycc_matrices(dev)
 
     r_rgb = torch.einsum("bdthw,dc->bcthw", r_24, f_mat)
     x_rgb = torch.einsum("bdthw,dc->bcthw", x_24, f_mat)
     r_ycc = torch.einsum("bcthw,kc->bkthw", r_rgb, m_ycc)
     x_ycc = torch.einsum("bcthw,kc->bkthw", x_rgb, m_ycc)
 
-    def _hf3(t3: torch.Tensor) -> torch.Tensor:
-        bb, cc, tt, hh, ww = t3.shape
-        z = t3.permute(0, 2, 1, 3, 4).reshape(bb * tt, cc, hh, ww)
-        lf = F.avg_pool2d(F.pad(z, (1, 1, 1, 1), mode="replicate"), 3, 1)
-        return (z - lf).reshape(bb, tt, cc, hh, ww).permute(0, 2, 1, 3, 4)
-
-    r_hf = _hf3(r_ycc)
-    x_hf = _hf3(x_ycc)
+    r_hf = split_hf_3x3(r_ycc)
+    x_hf = split_hf_3x3(x_ycc)
     d_ycc = torch.zeros_like(x_ycc)
     stats: Dict[str, Any] = {"rgb3d_sthf_applied": False}
 
@@ -286,7 +275,7 @@ def apply_rgb3d_sthf_damp(
             hi = torch.quantile(r_sal.reshape(-1), 0.72)
             bm = (r_sal <= lo)[0, 0, 0]
             if int(bm.sum()) >= 16:
-                x_hf_cur = x_hf + _hf3(d_ycc)
+                x_hf_cur = x_hf + split_hf_3x3(d_ycc)
                 r_bk = r_hf[:, :, :, bm].square().mean(dim=(0, 2, 3)).sqrt().clamp_min(1e-5)
                 x_bk = x_hf_cur[:, :, :, bm].square().mean(dim=(0, 2, 3)).sqrt().clamp_min(1e-5)
                 bk_r = x_bk / r_bk

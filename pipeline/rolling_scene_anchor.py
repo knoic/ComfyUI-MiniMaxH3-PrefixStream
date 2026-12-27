@@ -25,6 +25,8 @@ log = logging.getLogger("minimax_prefix_stream")
 
 DEFAULT_LEAVE_FRAMING = 0.65
 DEFAULT_SETTLE_FRAMING = 0.85
+DEFAULT_GLIDE_MIN_FRAMING = 0.35
+DEFAULT_GLIDE_MAX_DRIFT = 0.60
 DEFAULT_MIN_SHARP_RATIO = 0.70
 
 
@@ -85,6 +87,8 @@ def select_rolling_scene_root(
     promotions = 0
     history_events: List[Dict[str, Any]] = []
     leave_streak: List[Tuple[str, torch.Tensor, torch.Tensor]] = []
+    gliding_root: Optional[torch.Tensor] = None
+    gliding_id: Optional[str] = None
 
     for entry in chain_clips[1:]:
         cid = entry["clip_id"]
@@ -107,6 +111,7 @@ def select_rolling_scene_root(
                 prev_id, prev_v, _ = leave_streak[-2]
                 cur_id, cur_v, cur_tail = leave_streak[-1]
                 sc_adj = history_scores(prev_v, cur_tail)
+                adj_drift = float(sc_adj[0]) if sc_adj is not None else 9.9
                 adj_framing = float(sc_adj[2]) if sc_adj is not None else -1.0
                 cand_sharp = _spatial_sharpness(prev_v)
                 sharp_ok = active_sharp <= 1e-6 or cand_sharp >= float(min_sharp_ratio) * active_sharp
@@ -116,6 +121,7 @@ def select_rolling_scene_root(
                             "from_root": active_id,
                             "to_root": cur_id,
                             "preceded_by": prev_id,
+                            "tier": "locked",
                             "framing_old": round(framing_old, 3),
                             "adj_framing": round(adj_framing, 3),
                             "sharp_ratio": round(cand_sharp / max(active_sharp, 1e-6), 3),
@@ -132,19 +138,35 @@ def select_rolling_scene_root(
                     active_root = cur_v
                     active_id = cur_id
                     active_sharp = cand_sharp
+                    gliding_root = None
+                    gliding_id = None
                     promotions += 1
                     leave_streak.clear()
                 else:
+                    # Tier-2 Gliding-Environment Anchor: track the freshest sharp clip inside a
+                    # sustained moving scene (e.g. Steadicam gliding through street/alley/forest)
+                    # without locking framing or pulling back camera motion.
+                    if (
+                        adj_framing >= float(DEFAULT_GLIDE_MIN_FRAMING)
+                        and adj_drift <= float(DEFAULT_GLIDE_MAX_DRIFT)
+                        and sharp_ok
+                    ):
+                        gliding_root = prev_v
+                        gliding_id = prev_id
                     # Keep the latest clip as candidate in case the next shot settles with it.
                     leave_streak = [(cur_id, cur_v, cur_tail)]
         else:
             leave_streak.clear()
+            gliding_root = None
+            gliding_id = None
 
     return active_root, {
         "promoted": promotions > 0,
         "promotions": promotions,
         "initial_root_id": first_id,
         "active_root_id": active_id,
+        "gliding_root": gliding_root,
+        "gliding_root_id": gliding_id,
         "events": history_events,
     }
 

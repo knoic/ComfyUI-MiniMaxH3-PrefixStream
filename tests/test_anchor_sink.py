@@ -556,7 +556,9 @@ class TestAnchorSink(unittest.TestCase):
         v_masked, _ = nodes._unpack_latent(masked_out)
         self.assertTrue(torch.equal(v_masked[:, :, :1], v_root[:, :, :1]))
         # Real slot 0 stays recoverable via OUTER_SAMPLE wrapper
-        outer_ws = [w for d in m_out.wrappers.get("outer_sample", {}).values() for w in d]
+        outer_map = m_out.wrappers.get("outer_sample", {})
+        self.assertIn("minimax_h3_keystone_outer", outer_map)
+        outer_ws = list(outer_map["minimax_h3_keystone_outer"])
         self.assertEqual(len(outer_ws), 1)
         restored = outer_ws[0](lambda *a, **kw: v_masked.clone())
         self.assertTrue(torch.equal(restored[:, :, :1], v_prev[:, :, 30:31]))

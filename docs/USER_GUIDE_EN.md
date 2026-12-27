@@ -84,6 +84,19 @@ If a character’s movement goes wrong during a turn, start a new take just befo
 2. Check that the dashed lines reach **Shot 8** and **Shot 10**. Use **Native Masked AV**, revise the prompt for Shot 9 and queue.
 3. Once saved, click **Original** or **Retake**. Check that the blue line runs through the version you want.
 
+## Two-Pass Sampling (Upscale & Refine)
+
+Both two-pass styles are supported with 100% compatibility for existing single-pass workflows:
+
+- **Same-resolution two-pass (zero extra nodes)**: Split sigmas with `SplitSigmas` on the existing `Continuation Applier` setup. All `OUTER_SAMPLE` anchors run only on the final clean pass (`sigma_end <= 1e-4`), skipping intermediate passes automatically.
+- **Three Two-Pass Example Workflows (Single-Bus + Single-Saver, 5-zone layout)**:
+  1. **Mode 1 (Recommended default) [`MiniMaxH3_PrefixStream_TwoPass.json`](../examples/MiniMaxH3_PrefixStream_TwoPass.json)**: Full Pass 1 (`1→0`) + Latent Upscale + Re-noised Pass 2. Auto-checkpoints clean Pass-1 `latent.safetensors`, locks audio in `Auto`, and supports `pass1_only / two_pass / pass2_only` stage switching.
+  2. **Mode 2 (Truncated `x0` / LBH / Spark-H3) [`MiniMaxH3_PrefixStream_TwoPass_TruncatedX0.json`](../examples/MiniMaxH3_PrefixStream_TwoPass_TruncatedX0.json)**: `BasicScheduler(8) + SplitSigmas(4)` feeds `denoised_output` (`x0`) into the upscaler and refines with `ManualSigmas (0.9035→0.0)`. Defers archiving until convergence, storing HD `pass2_latent.safetensors` alongside a derived converged low-res `latent.safetensors`.
+  3. **Mode 3 (Continuous Split / Warmup Swap) [`MiniMaxH3_PrefixStream_TwoPass_SplitWarmup.json`](../examples/MiniMaxH3_PrefixStream_TwoPass_SplitWarmup.json)**: `SplitSigmas` splits `1→0.x` and `0.x→0` into `DisableNoise` at `upscale_factor=1.0` (ready for optional `pass2_model` swap). Skips intermediate noisy checkpoints and disables `pass1_only / pass2_only` bypass so mid-trajectory noise is never decoded.
+  - **Dual-port third-party compatibility**: Picker `Latent` (slot 0) strictly outputs clean Pass 1, while trailing `Pass 2 Latent` (slot 7 on Picker, slot 8 on TreePicker) outputs Pass-2 HD (falling back to Pass 1 if absent) for third-party nodes.
+  3. **Clip Bin stage controls & in-place highlight**: Left rail shows **`Pass 1` / `1+2 HD` / `Upgrade P2`**, `P1 / P2 HD` badges, filters, and `Remove P2` revert. Switching to **`Upgrade P2`** highlights the target clip card in place (no misleading next-shot ghost card) and skips Pass 1 + `Saver1` on queue.
+  4. **`audio_mode = Auto`**: Locks all Pass-1 audio when Pass 1 ended cleanly at `sigma = 0`, and keeps joint AV denoising active for `SplitSigmas`.
+
 ## Export
 
 Pick the last clip first. You can stay in the full workflow or open the [export workflow](../examples/MiniMaxH3_LatentChain_ContinuousDecode.json) and select your project and both VAEs.

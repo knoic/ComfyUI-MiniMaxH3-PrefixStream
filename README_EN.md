@@ -7,11 +7,11 @@
 Extend synchronized video and audio clip by clip with Native Masked AV. Continuous AV latent decoding and multi-layer anchoring reduce progressive darkening, texture drift, and long-chain voice noise, paired with a 2D Canvas storyboard for branching, retakes, loops, and mask editing.
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.9.0-blue.svg)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/tag/v2.9.0)
+[![Version](https://img.shields.io/badge/version-2.10.0-blue.svg)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/tag/v2.10.0)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-green.svg)]()
 [![Model](https://img.shields.io/badge/model-MiniMax--H3-orange.svg)]()
 
-[简体中文](README.md) · [Node Guide](docs/USER_GUIDE_EN.md) · [Prompt Guide](docs/PROMPT_GUIDE_EN.md) · [Anti-Degradation & Benchmarks](docs/ANTI_DEGRADATION_V29_EN.md) · [Changelog](CHANGELOG.md)
+[简体中文](README.md) · [Node Guide](docs/USER_GUIDE_EN.md) · [Prompt Guide](docs/PROMPT_GUIDE_EN.md) · [Anti-Degradation & Benchmarks](docs/ANTI_DEGRADATION_V210_EN.md) · [Changelog](CHANGELOG.md)
 
 [Demo](#demo) · [Quick Start](#installation) · [Presets](#presets) · [Storyboard & Editing](#storyboard) · [Docs & Updates](#docs) · [Acknowledgements](#acknowledgements)
 
@@ -39,7 +39,7 @@ https://github.com/user-attachments/assets/c8e98a86-edb9-492b-bb87-0dc872cac9cd
 | `v2.8.0` | 17.21% | 140.22 | +0.0061 | 6.36 dB | 0.00183 | 0 |
 | **`v2.9.0`** | **15.91%** | **139.91** | **+0.0003** | **7.04 dB** | **0.00096** | **0** |
 
-In a 3-minute tail causal A/B (`S33 → S36`), `v2.9.0` native `Ref2A` reduces 3–8kHz buzz by `52.4%` and raises vocal `HNR` to `7.74 dB` (`8.46 dB` at `S36`) with no word echo observed. See [Anti-Degradation Architecture & Benchmarks](docs/ANTI_DEGRADATION_V29_EN.md) for full tables, ablations, and rolling-scene results.
+In **v2.10.0**, controlled 50s Talking Head runs (`Prod_v210r2_TH50`) further lower `corrD` from `0.0731` to `0.0701`, `mean_L2` from `0.0473` to `0.0465`, bring `seam_lat` from `1.0143` to `1.0107`, raise `HNR` to `7.28 dB`, lower `nf10` to `0.00074` (`-22.9%`), and cut quiet-pause tonal whine `qTonHi` by `95.0%` (`179.3 → 8.9`). On the full 1467-frame 61.1s 12-shot Steadicam One-Take run (`Prod_v210r2_OneTake_60s`), `S2–S12` mean `LapPx` rises from `157.9` to `179.6` (`+13.7%`; `S08 +48.0%`, `S10 +53.8%`), full-export `qTonHi` drops `95.2%` (`449.6 → 21.8`), and speaking-shot mean `qTonHi` drops `91.3%` (`2219.9 → 192.3`). See [v2.10.0 Anti-Degradation & Benchmarks](docs/ANTI_DEGRADATION_V210_EN.md) and the [v2.9.0 report](docs/ANTI_DEGRADATION_V29_EN.md) for full details.
 
 <details>
 <summary>More demos: 3-minute 36-shot timeline and storyboard tree</summary>
@@ -72,6 +72,9 @@ Restart ComfyUI and drag one of the example workflows onto the canvas:
 | Workflow | Purpose |
 | :--- | :--- |
 | [`MiniMaxH3_PrefixStream_v1.0.json`](examples/MiniMaxH3_PrefixStream_v1.0.json) | Full continuation + one-click continuous export (recommended) |
+| [`MiniMaxH3_PrefixStream_TwoPass.json`](examples/MiniMaxH3_PrefixStream_TwoPass.json) | Two-pass Mode 1 (recommended): full Pass 1 (`1→0`) + latent upscale + re-noised Pass 2 with auto-checkpointing & 3-stage switcher |
+| [`MiniMaxH3_PrefixStream_TwoPass_TruncatedX0.json`](examples/MiniMaxH3_PrefixStream_TwoPass_TruncatedX0.json) | Two-pass Mode 2 (LBH / Spark-H3): `SplitSigmas(4)` `denoised_output` upscale + `ManualSigmas (0.9035→0.0)` joint AV refine |
+| [`MiniMaxH3_PrefixStream_TwoPass_SplitWarmup.json`](examples/MiniMaxH3_PrefixStream_TwoPass_SplitWarmup.json) | Two-pass Mode 3 (continuous split / warmup swap): `SplitSigmas` + `DisableNoise` at `1.0×` with optional `pass2_model` swap |
 | [`MiniMaxH3_Mask_Edit_SAM31.json`](examples/MiniMaxH3_Mask_Edit_SAM31.json) | SAM 3.1 mask inpainting + automatic switch back to continuation |
 | [`MiniMaxH3_LatentChain_ContinuousDecode.json`](examples/MiniMaxH3_LatentChain_ContinuousDecode.json) | Standalone full-chain export (no DiT loaded) |
 
@@ -177,11 +180,11 @@ Hover any middle clip and click **Regenerate** to lock both the previous clip's 
 
 ## Documentation & Updates
 
-### Latest Release (v2.9.0)
+### Latest Release (v2.10.0)
 
-- **Visual anti-degradation upgrade**: adds `InLoop CORAL-v4`, `SW-OT`, one-sided excess-only bokeh damping, spatio-temporal HF boil damping, and FastStream-compatible `MidBlock-AttnSink` (`Talking Head`).
-- **Native audio anti-degradation**: adds Shot-1 native `Ref2A` root-voice reference in `Talking Head` mode, smooth studio broadband pause expansion, and a `2ms` halo micro-crossfade.
-- **Dual geometric guards for `One-Take`**: adds Shot-2 interior framing verification and a scene-drift guard to reduce false cross-scene triggers. Full history in [`CHANGELOG.md`](CHANGELOG.md) and [GitHub Releases](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases).
+- **Exact-indexed Split-Anchor Joint-AV attention**: fixes the `TokenRefiner` `block_index +2` shift, separates same-scene `Ref2V` (`dc_retain=1.0`) from external `char_sheet` (`dc_retain=0.0`), and adds head-role-gated tail attenuation, on-manifold body `V_tail → V_ref2v` cleansing, and native `Ref2A` attention boost.
+- **v7 full-trajectory manifold closure & median-preserving quiet tonal notch**: floor-only eigen conditioning in steps 1–5 (no double upper contraction) with exact `pinv(F)` (`dY` leak `< 5e-10`); adds `45ms` envelope `>800 Hz` stationary notch (`-33.6 to -34.5 dB`) plus extreme drifting-carrier clamping (`0.0` exact error on active speech and flat white noise).
+- **Scene-invariant One-Take guard & Tier-2 gliding anchor**: adds unclamped median-eigenvalue scale-invariant HF-21D + 2nd-diff boil damping, mid/late (`22,26,30,31..47`) AC-only `char_sheet` boost, speech-gated 1.5s native `Ref2A`, and a gliding-environment anchor. Full history in [`CHANGELOG.md`](CHANGELOG.md) and [GitHub Releases](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases).
 
 ### Documentation Index
 
@@ -189,6 +192,7 @@ Hover any middle clip and click **Regenerate** to lock both the previous clip's 
 | :--- | :---: | :---: | :--- |
 | Node & Operations Guide | [USER_GUIDE_EN.md](docs/USER_GUIDE_EN.md) | [USER_GUIDE_CN.md](docs/USER_GUIDE_CN.md) | Continuation, presets, import, retakes, export & wiring |
 | Continuation Prompt Guide | [PROMPT_GUIDE_EN.md](docs/PROMPT_GUIDE_EN.md) | [PROMPT_GUIDE_CN.md](docs/PROMPT_GUIDE_CN.md) | Timeline offset, line budget, multi-shot/bridge/loop templates |
+| Anti-Degradation & Benchmarks (v2.10.0) | [ANTI_DEGRADATION_V210_EN.md](docs/ANTI_DEGRADATION_V210_EN.md) | [ANTI_DEGRADATION_V210_CN.md](docs/ANTI_DEGRADATION_V210_CN.md) | Split-Anchor, v7 closure, tonal notch, One-Take 61s & theory audit |
 | Anti-Degradation & Benchmarks (v2.9.0) | [ANTI_DEGRADATION_V29_EN.md](docs/ANTI_DEGRADATION_V29_EN.md) | [ANTI_DEGRADATION_V29_CN.md](docs/ANTI_DEGRADATION_V29_CN.md) | Four-layer pipeline, preset matrix, 50s / 3-min tail & rolling results |
 | 3-Minute 36-Shot Report | [TALK3MIN_V28_EN.md](docs/TALK3MIN_V28_EN.md) | [TALK3MIN_V28_CN.md](docs/TALK3MIN_V28_CN.md) | Per-minute stability, full 36-shot prompts & bridge fix |
 | Ref2V-Latent & Closed-Loop 21D | [REF2V_LATENT_REFRESH_EN.md](docs/REF2V_LATENT_REFRESH_EN.md) | [REF2V_LATENT_REFRESH_CN.md](docs/REF2V_LATENT_REFRESH_CN.md) | Earlier ablations and 5-way face timeline details |

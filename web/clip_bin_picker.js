@@ -357,6 +357,82 @@ const I18N = {
         ghostHintCut: "拍完自动切回连续接力",
         ghostHintInitial: "与现有分支互不干扰",
         ghostHintBlocked: "当前库空 · 执行将报错",
+        sectionStage: "采样阶段",
+        stagePass1: "1采草稿",
+        stagePass1Title: "跳过二采采样器，快速抽卡并仅保存一采 latent.safetensors",
+        stageTwoPass: "1+2采高清",
+        stageTwoPassTitle: "一采后无缝接二采，同时保存 latent.safetensors 与 pass2_latent.safetensors",
+        stagePass2Only: "补跑2采",
+        stagePass2OnlyTitle: "跳过一采，读取当前镜头一采草稿原地补跑二采高清",
+        passFilterAll: "全部",
+        passFilter1: "仅1采",
+        passFilter2: "已2采",
+        passBadge1: "1采",
+        passBadge2: "2采 HD",
+        passBadge2Title: "已二采高清：{p1} → {p2}",
+        passBadge1Title: "仅一采草稿：{p1}",
+        passMixedWarn: "⚠ 含 {count} 段仅1采",
+        ghostBadgePass1Suffix: " · 仅1采",
+        ghostBadgePass2Suffix: " · 1+2采",
+        ghostBadgeUpgrade: "⏳ 即将精修 · 补跑2采",
+        ghostTitleUpgrade: "补跑二采「{tag}」",
+        ghostSubUpgrade: "跳过一采 · 原地升级为二采高清",
+        ghostHintUpgrade: "排队后直接补写 pass2_latent.safetensors",
+        ghostTitleUpgradeBlocked: "无法补跑二采",
+        ghostSubUpgradeBlocked: "请先在媒体库中选中一个已有镜头",
+        pass2UpgradeSelectToast: "已切换至「补跑2采」· 排队即可升级「{tag}」",
+        pass2UpgradeDoneToast: "✅ 「{tag}」已升级为二采高清",
+        pass2NoClipToast: "当前库为空，请先生成一采镜头",
+        passBadgeUpgrading: "1采 ➔ 2采",
+        passUpgradeRibbon: "⬆ 排队原地补跑二采",
+        stageUpgradeTargetHint: "🎯 原地升级「{tag}」（不新建镜头）",
+        stageUpgradeNoTargetHint: "⚠ 请先选中一个已有镜头",
+        modalPass1Res: "一采: {res}",
+        modalPass2Res: "二采: {res} (HD)",
+        modalPass1OnlyTag: "仅一采草稿",
+        modalUpgradePass2Btn: "⬆ 补跑二采高清",
+        modalDeletePass2Btn: "移除二采",
+        modalRerunPass2Btn: "重跑二采",
+        confirmDeletePass2: "确定移除「{tag}」的二采高清文件 (pass2_latent.safetensors) 并回退为一采吗？\n一采数据与血缘链接会完整保留。",
+        toastDeletedPass2: "已移除二采并回退一采 · {tag}",
+        deletePass2Failed: "移除二采失败",
+        compareTabPass2: "二采 HD",
+        compareTabPass1: "一采",
+        compareTabWipe: "卷帘对比",
+        compareTabSide: "并排对比",
+        compareSameRes: "同分精修",
+        compareReset50: "重置 50%",
+        compareSliderTitle: "拖拽对比一采与二采画面",
+        comparePass1Corner: "一采 · {res}",
+        comparePass2Corner: "二采 HD · {res}",
+        comparePlayBtn: "播放",
+        comparePauseBtn: "暂停",
+        compareMuteBtn: "静音",
+        compareUnmuteBtn: "有声",
+        comparePrevFrame: "◀ 1帧",
+        compareNextFrame: "1帧 ▶",
+        compareZoom1x: "1×",
+        compareZoom2x: "2× 细节",
+        compareHotkeysHint: "Space 播放 · ←/→ 逐帧 · 1-4 切视图",
+        passCardP1Title: "一采 (Pass 1)",
+        passCardP2Title: "二采 (Pass 2 HD)",
+        passCardLatentSaved: "Latent 已存档",
+        passCardLatentMissing: "缺失",
+        passCardPreviewReady: "预览已就绪",
+        passCardLatentOnly: "仅 Latent (未解码)",
+        passCardHdReady: "高清已就绪",
+        passCardNotRun: "尚未二采",
+        passCardViewBtn: "查看",
+        passCardDecodeBtn: "解码预览",
+        passCardResLabel: "分辨率",
+        passCardLatentLabel: "Latent",
+        passCardVideoLabel: "视频",
+        p1EmptyTitle: "一采 Latent 已存档，尚未生成预览视频",
+        p1EmptySub: "已保留 {res} 原始一采 latent.safetensors（{size}），可一键按需解码为视频并与二采实时对比。",
+        p1DecodeBtn: "⚡ 一键解码一采视频并对比",
+        p1Decoding: "正在解码一采预览...",
+        p1DecodeDoneToast: "✅ 一采预览解码完成",
+        p1DecodeFailed: "一采预览解码失败：{err}",
     },
     en: {
         projectBarTitle: "📁 Project",
@@ -606,6 +682,82 @@ const I18N = {
         ghostHintCut: "Auto-resumes chaining after run",
         ghostHintInitial: "Independent from existing branches",
         ghostHintBlocked: "Bin empty · Queue will error",
+        sectionStage: "Sampling Stage",
+        stagePass1: "Pass 1",
+        stagePass1Title: "Bypass Pass 2 and save Pass-1 latent.safetensors only",
+        stageTwoPass: "1+2 HD",
+        stageTwoPassTitle: "Run Pass 1 then Pass 2 and save both latent files",
+        stagePass2Only: "Upgrade P2",
+        stagePass2OnlyTitle: "Skip Pass 1 and upgrade the selected draft clip to Pass-2 HD in place",
+        passFilterAll: "All",
+        passFilter1: "P1 Only",
+        passFilter2: "P2 HD",
+        passBadge1: "P1",
+        passBadge2: "P2 HD",
+        passBadge2Title: "Pass 2 HD: {p1} → {p2}",
+        passBadge1Title: "Pass 1 draft: {p1}",
+        passMixedWarn: "⚠ {count} P1-only",
+        ghostBadgePass1Suffix: " · P1",
+        ghostBadgePass2Suffix: " · 1+2 HD",
+        ghostBadgeUpgrade: "⏳ Upgrade · Pass 2",
+        ghostTitleUpgrade: "Upgrade “{tag}”",
+        ghostSubUpgrade: "Skip Pass 1 · Refine draft to HD in place",
+        ghostHintUpgrade: "Writes pass2_latent.safetensors on Queue",
+        ghostTitleUpgradeBlocked: "Cannot Upgrade",
+        ghostSubUpgradeBlocked: "Select an existing clip first",
+        pass2UpgradeSelectToast: "Switched to Upgrade P2 · Queue to refine “{tag}”",
+        pass2UpgradeDoneToast: "✅ “{tag}” upgraded to Pass-2 HD",
+        pass2NoClipToast: "No clips yet — generate a Pass-1 draft first",
+        passBadgeUpgrading: "P1 ➔ P2",
+        passUpgradeRibbon: "⬆ Queue to upgrade in place",
+        stageUpgradeTargetHint: "🎯 In-place upgrade: “{tag}” (no new shot)",
+        stageUpgradeNoTargetHint: "⚠ Select an existing clip first",
+        modalPass1Res: "P1: {res}",
+        modalPass2Res: "P2: {res} (HD)",
+        modalPass1OnlyTag: "Pass-1 draft only",
+        modalUpgradePass2Btn: "⬆ Upgrade to Pass-2 HD",
+        modalDeletePass2Btn: "Remove P2",
+        modalRerunPass2Btn: "Re-run P2",
+        confirmDeletePass2: "Remove pass2_latent.safetensors for “{tag}” and revert to Pass 1?\nPass-1 data and lineage links stay intact.",
+        toastDeletedPass2: "Reverted to Pass 1 · {tag}",
+        deletePass2Failed: "Failed to remove Pass-2 latent",
+        compareTabPass2: "P2 HD",
+        compareTabPass1: "P1",
+        compareTabWipe: "Wipe",
+        compareTabSide: "Side-by-Side",
+        compareSameRes: "Same-Res",
+        compareReset50: "Reset 50%",
+        compareSliderTitle: "Drag to compare Pass 1 and Pass 2",
+        comparePass1Corner: "P1 · {res}",
+        comparePass2Corner: "P2 HD · {res}",
+        comparePlayBtn: "Play",
+        comparePauseBtn: "Pause",
+        compareMuteBtn: "Muted",
+        compareUnmuteBtn: "Sound",
+        comparePrevFrame: "◀ 1f",
+        compareNextFrame: "1f ▶",
+        compareZoom1x: "1×",
+        compareZoom2x: "2× Zoom",
+        compareHotkeysHint: "Space play · ←/→ step · 1-4 views",
+        passCardP1Title: "Pass 1",
+        passCardP2Title: "Pass 2 HD",
+        passCardLatentSaved: "Latent saved",
+        passCardLatentMissing: "Missing",
+        passCardPreviewReady: "Preview ready",
+        passCardLatentOnly: "Latent only",
+        passCardHdReady: "HD ready",
+        passCardNotRun: "Not run",
+        passCardViewBtn: "View",
+        passCardDecodeBtn: "Decode",
+        passCardResLabel: "Res",
+        passCardLatentLabel: "Latent",
+        passCardVideoLabel: "Video",
+        p1EmptyTitle: "Pass-1 latent archived — preview not decoded yet",
+        p1EmptySub: "Original {res} latent.safetensors ({size}) is preserved. Decode it on demand to compare with Pass 2.",
+        p1DecodeBtn: "⚡ Decode Pass-1 Preview & Compare",
+        p1Decoding: "Decoding Pass-1 preview...",
+        p1DecodeDoneToast: "✅ Pass-1 preview decoded",
+        p1DecodeFailed: "Pass-1 preview decode failed: {err}",
     },
 };
 
@@ -830,10 +982,83 @@ function pickerMaskWiring(picker) {
     return switchable ? "switchable" : direct ? "direct" : "none";
 }
 
+function pickerHasTwoPass(picker) {
+    const graph = picker?.graph || app?.graph;
+    const nodes = graph?._nodes || [];
+    const links = graph?.links || {};
+    const getLink = (id) => (id == null ? null : (typeof links.get === "function" ? links.get(id) : links[id]));
+    const byId = new Map(nodes.filter(Boolean).map(n => [n.id, n]));
+    const type = n => n?.comfyClass || n?.type || "";
+    const isBoundary = (n) => {
+        const t = type(n);
+        const low = t.toLowerCase();
+        return t === "MiniMaxContextAVVAEDecode"
+            || t === "PrefixStreamClipBinSaver"
+            || t === "MiniMaxClipBinSaver"
+            || low.includes("vaedecode")
+            || t.startsWith("VHS_")
+            || low.includes("save")
+            || low.includes("export")
+            || low.includes("preview");
+    };
+    const isDisableNoiseUpstream = (startId, visited = new Set()) => {
+        const cur = byId.get(startId);
+        if (!cur || visited.has(startId)) return false;
+        visited.add(startId);
+        if (["DisableNoise", "EmptyNoise"].includes(type(cur))) return true;
+        for (const inp of (cur.inputs || [])) {
+            const lnk = inp?.link != null ? getLink(inp.link) : null;
+            const originId = lnk?.origin_id ?? lnk?.[1];
+            if (originId != null && isDisableNoiseUpstream(originId, visited)) return true;
+        }
+        return false;
+    };
+    const usesDisableNoise = (p2Node) => {
+        const seen = new Set();
+        const queue = [p2Node];
+        while (queue.length > 0) {
+            const cur = queue.shift();
+            if (!cur || seen.has(cur.id)) continue;
+            if (cur !== p2Node && isBoundary(cur)) continue;
+            seen.add(cur.id);
+            const noiseInp = (cur.inputs || []).find(i => i?.name === "noise");
+            if (noiseInp?.link != null) {
+                const lnk = getLink(noiseInp.link);
+                const originId = lnk?.origin_id ?? lnk?.[1];
+                if (originId != null && isDisableNoiseUpstream(originId)) return true;
+            }
+            for (const out of (cur.outputs || [])) {
+                for (const lid of (out?.links || [])) {
+                    const lnk = getLink(lid);
+                    const targetId = lnk?.target_id ?? lnk?.[3];
+                    const nextNode = targetId != null ? byId.get(targetId) : null;
+                    if (nextNode && !seen.has(nextNode.id)) queue.push(nextNode);
+                }
+            }
+        }
+        return false;
+    };
+    return nodes.some(n => type(n) === "MiniMaxSecondPassPrepare" && ![2, 4].includes(n.mode) && !usesDisableNoise(n));
+}
+
 app.registerExtension({
     name: "MiniMaxH3.ClipBinPicker",
 
     async beforeRegisterNodeDef(nodeType, nodeData, appInstance) {
+        if (nodeData.name === "MiniMaxSecondPassPrepare") {
+            for (const event of ["onAdded", "onConnectionsChange", "onRemoved", "onModeChange"]) {
+                const original = nodeType.prototype[event];
+                nodeType.prototype[event] = function (...args) {
+                    const graph = this.graph || app?.graph;
+                    const result = original?.apply(this, args);
+                    setTimeout(() => {
+                        for (const n of graph?._nodes || []) n._minimaxSyncTwoPassStage?.();
+                    }, 0);
+                    return result;
+                };
+            }
+            return;
+        }
         if (nodeData.name === "MiniMaxPrefixCacheApplier") {
             for (const event of ["onConnectionsChange", "onRemoved", "onModeChange"]) {
                 const original = nodeType.prototype[event];
@@ -875,6 +1100,7 @@ app.registerExtension({
 
         const missingBackend = nodeData.name === "MiniMaxClipBinTreePicker"
             && Array.isArray(nodeData.output_name) && !nodeData.output_name.includes("video_frames");
+        const missingPass2Backend = Array.isArray(nodeData.output_name) && !nodeData.output_name.includes("pass2_latent");
         const onNodeCreated = nodeType.prototype.onNodeCreated;
         nodeType.prototype.onNodeCreated = function () {
             const r = onNodeCreated ? onNodeCreated.apply(this, arguments) : undefined;
@@ -892,6 +1118,10 @@ app.registerExtension({
             if (!missingBackend && nodeData.name === "MiniMaxClipBinTreePicker" && this.outputs?.length === 7
                 && !this.outputs.some(o => o.name === "video_frames")) {
                 this.addOutput("video_frames", "IMAGE");
+            }
+            if (!missingPass2Backend && Array.isArray(this.outputs)
+                && !this.outputs.some(o => o.name === "pass2_latent")) {
+                this.addOutput("pass2_latent", "LATENT");
             }
             this._minimaxHideNativeWidgets?.();
             this._minimaxReloadClips?.();
@@ -1466,9 +1696,10 @@ function setupClipBinPickerWidget(node) {
     const branchCutWidget = node.widgets?.find(w => w.name === "branch_cut_frames");
     const sceneCutAfterWidget = node.widgets?.find(w => w.name === "scene_cut_after_id");
     const viewModeWidget = node.widgets?.find(w => w.name === "view_mode");
+    const samplingStageWidget = node.widgets?.find(w => w.name === "sampling_stage");
 
     function hideAllNativeWidgets() {
-        [projectWidget, modeWidget, ratingFilterWidget, selectionWidget, customPathWidget, exportStartWidget, exportReplacementWidget, bridgeWidget, lockWidget, branchCutWidget, sceneCutAfterWidget, viewModeWidget]
+        [projectWidget, modeWidget, ratingFilterWidget, selectionWidget, customPathWidget, exportStartWidget, exportReplacementWidget, bridgeWidget, lockWidget, branchCutWidget, sceneCutAfterWidget, viewModeWidget, samplingStageWidget]
             .forEach(hideNativeWidget);
     }
 
@@ -1539,6 +1770,89 @@ function setupClipBinPickerWidget(node) {
     }
     let activeMergeChoices = new Map();
     const seenClipIds = new Set();
+    const seenPass2Ids = new Set();
+    let hasSeededPass2 = false;
+    let passFilter = "all";
+    let hasTwoPass = pickerHasTwoPass(node);
+    const getSamplingStage = () => {
+        const raw = String(samplingStageWidget?.value || "two_pass").trim();
+        return (raw === "pass1_only" || raw === "pass2_only" || raw === "two_pass") ? raw : "two_pass";
+    };
+    const setSamplingStage = (stageVal) => {
+        const clean = (stageVal === "pass1_only" || stageVal === "pass2_only") ? stageVal : "two_pass";
+        if (samplingStageWidget) {
+            samplingStageWidget.value = clean;
+            samplingStageWidget.callback?.(clean);
+        }
+        return clean;
+    };
+    const formatRes = (res) => (Array.isArray(res) && res.length === 2 && res.every(n => Number.isSafeInteger(n) && n > 0))
+        ? `${res[0]}×${res[1]}` : "";
+    const formatBytes = (bytes) => {
+        const n = Number(bytes || 0);
+        if (!(n > 0)) return "—";
+        if (n < 1024) return `${n} B`;
+        if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`;
+        return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+    };
+    const formatResTag = (clip) => {
+        const p1 = Array.isArray(clip?.pass1_resolution) && clip.pass1_resolution.length === 2 ? clip.pass1_resolution : null;
+        const p2 = Array.isArray(clip?.pass2_resolution) && clip.pass2_resolution.length === 2 ? clip.pass2_resolution : null;
+        const fallback = Array.isArray(clip?.resolution) && clip.resolution.length === 2 ? clip.resolution : null;
+        if (clip?.has_pass2 && p1 && p2) {
+            return (p1[0] !== p2[0] || p1[1] !== p2[1]) ? `${p1[0]}→${p2[0]}` : `${p2[0]}×${p2[1]}`;
+        }
+        const r = p1 || fallback;
+        return r && r[0] > 0 && r[1] > 0 ? `${r[0]}×${r[1]}` : "";
+    };
+    const computeScaleLabel = (clip) => {
+        const p1 = clip?.pass1_resolution;
+        const p2 = clip?.pass2_resolution;
+        if (!Array.isArray(p1) || !Array.isArray(p2) || !(p1[0] > 0) || !(p1[1] > 0)) return "";
+        if (p1[0] === p2[0] && p1[1] === p2[1]) return t("compareSameRes");
+        const sx = p2[0] / p1[0];
+        return `×${sx.toFixed(2)}`;
+    };
+    const detectGraphVideoVaeName = () => {
+        try {
+            const graph = app?.graph;
+            const nodes = Array.isArray(graph?._nodes) ? graph._nodes : [];
+            const links = graph?.links || {};
+            const getLink = (id) => (id == null ? null : (typeof links.get === "function" ? links.get(id) : links[id]));
+            for (const n of nodes) {
+                if (!n || !["MiniMaxContextAVVAEDecode", "MiniMaxClipBinLineageDecode", "MiniMaxClipBinTreePicker"].includes(n.type)) continue;
+                const inp = (n.inputs || []).find(i => i?.name === "video_vae");
+                const lnk = inp?.link != null ? getLink(inp.link) : null;
+                if (!lnk) continue;
+                const originId = lnk.origin_id ?? lnk[1];
+                const src = nodes.find(x => x && x.id === originId);
+                if (src?.type === "VAELoader") {
+                    const w = (src.widgets || []).find(x => x?.name === "vae_name") || src.widgets?.[0];
+                    if (w?.value) return String(w.value);
+                }
+            }
+            const loaders = nodes.filter(n => n?.type === "VAELoader");
+            const getLoaderName = (n) => String((n.widgets || []).find(x => x?.name === "vae_name")?.value || n.widgets?.[0]?.value || "").toLowerCase();
+            const preferred = loaders.find(n => {
+                const v = getLoaderName(n);
+                return !v.includes("audio") && (v.includes("video") || v.includes("h3") || v.includes("minimax"));
+            });
+            const nonAudio = loaders.find(n => !getLoaderName(n).includes("audio"));
+            const pick = preferred || nonAudio || loaders[0];
+            if (pick) {
+                const w = (pick.widgets || []).find(x => x?.name === "vae_name") || pick.widgets?.[0];
+                if (w?.value) return String(w.value);
+            }
+        } catch (_) {}
+        return "";
+    };
+    const clipPassTooltip = (clip) => {
+        const p1 = formatRes(clip?.pass1_resolution || clip?.resolution);
+        const p2 = formatRes(clip?.pass2_resolution || clip?.resolution);
+        return clip?.has_pass2
+            ? t("passBadge2Title", { p1: p1 || "?", p2: p2 || "?" })
+            : t("passBadge1Title", { p1: p1 || "?" });
+    };
 
     // Container DOM — Desktop Studio Shell (Left Control Rail + Full-Height Canvas)
     const container = document.createElement("div");
@@ -1716,6 +2030,68 @@ function setupClipBinPickerWidget(node) {
     modeSection.appendChild(modeGroup);
     studioRail.appendChild(modeSection);
 
+    // 2.5 Sampling Stage 3-State Selector (visible only when MiniMaxSecondPassPrepare exists)
+    const stageSection = document.createElement("div");
+    stageSection.className = "minimax-rail-section minimax-rail-stage-section";
+    stageSection.style.display = hasTwoPass ? "flex" : "none";
+    const stageLabel = document.createElement("div");
+    stageLabel.className = "minimax-rail-label";
+    stageLabel.textContent = t("sectionStage");
+    stageSection.appendChild(stageLabel);
+
+    const stageGroup = document.createElement("div");
+    stageGroup.className = "minimax-rail-stage-grid";
+    const STAGE_OPTIONS = [
+        { key: "pass1_only", labelKey: "stagePass1", titleKey: "stagePass1Title" },
+        { key: "two_pass", labelKey: "stageTwoPass", titleKey: "stageTwoPassTitle" },
+        { key: "pass2_only", labelKey: "stagePass2Only", titleKey: "stagePass2OnlyTitle" },
+    ];
+    const stageButtons = [];
+    STAGE_OPTIONS.forEach(opt => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "minimax-stage-btn";
+        if (btn.dataset) btn.dataset.stageKey = opt.key;
+        btn.innerText = t(opt.labelKey);
+        btn.title = t(opt.titleKey);
+        btn.onclick = (e) => {
+            e?.stopPropagation?.();
+            if (opt.key === "pass2_only") {
+                const curSel = String(selectionWidget?.value || "latest").trim();
+                const isInit = curSel.toLowerCase() === "initial" || String(modeWidget?.value || "").startsWith("Force Initial");
+                if (isInit) {
+                    const fallbackClip = lastLoadedClips.find(c => !c.has_pass2) || lastLoadedClips[0];
+                    if (!fallbackClip) {
+                        showCanvasToast(t("pass2NoClipToast"));
+                        return;
+                    }
+                    if (modeWidget && modeWidget.value !== MODE_OPTIONS[0].value) {
+                        modeWidget.value = MODE_OPTIONS[0].value;
+                        modeWidget.callback?.(modeWidget.value);
+                    }
+                    selectSourceClip(fallbackClip.clip_id, 0, "");
+                    updateSelectionDisplay(clipSelectionLabel(fallbackClip));
+                }
+            }
+            setSamplingStage(opt.key);
+            pendingFocusGhost = true;
+            syncToolbarState();
+            refreshGhostPreview();
+            if (currentView === "tree" && treeScene?.ghostNode) {
+                focusCanvasOnGhost(true);
+            }
+            loadClips();
+        };
+        stageButtons.push({ btn, opt });
+        stageGroup.appendChild(btn);
+    });
+    stageSection.appendChild(stageGroup);
+    const stageUpgradeHint = document.createElement("div");
+    stageUpgradeHint.className = "minimax-stage-upgrade-hint";
+    stageUpgradeHint.style.display = "none";
+    stageSection.appendChild(stageUpgradeHint);
+    studioRail.appendChild(stageSection);
+
     const locks = document.createElement("div");
     locks.className = "minimax-mask-locks";
     locks.style.display = "none";
@@ -1798,6 +2174,31 @@ function setupClipBinPickerWidget(node) {
         ratingGroup.appendChild(btn);
     });
     filterSection.appendChild(ratingGroup);
+
+    const passFilterGroup = document.createElement("div");
+    passFilterGroup.className = "minimax-rail-pass-grid";
+    const PASS_FILTER_OPTIONS = [
+        { key: "all", labelKey: "passFilterAll" },
+        { key: "pass1", labelKey: "passFilter1" },
+        { key: "pass2", labelKey: "passFilter2" },
+    ];
+    const passFilterButtons = [];
+    PASS_FILTER_OPTIONS.forEach(opt => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "minimax-filter-chip" + (opt.key === passFilter ? " active" : "");
+        if (btn.dataset) btn.dataset.passFilter = opt.key;
+        btn.innerText = t(opt.labelKey);
+        btn.onclick = (e) => {
+            e?.stopPropagation?.();
+            passFilter = opt.key;
+            syncToolbarState();
+            loadClips();
+        };
+        passFilterButtons.push({ btn, opt });
+        passFilterGroup.appendChild(btn);
+    });
+    filterSection.appendChild(passFilterGroup);
 
     const focusPathBtn = document.createElement("button");
     focusPathBtn.className = "minimax-rail-toggle-btn";
@@ -2023,6 +2424,14 @@ function setupClipBinPickerWidget(node) {
     function applyLocaleTexts() {
         projTriggerBtn.title = t("projTriggerTitle");
         modeLabel.textContent = t("sectionMode");
+        stageLabel.textContent = t("sectionStage");
+        stageButtons.forEach(({ btn, opt }) => {
+            btn.innerText = t(opt.labelKey);
+            btn.title = t(opt.titleKey);
+        });
+        passFilterButtons.forEach(({ btn, opt }) => {
+            btn.innerText = t(opt.labelKey);
+        });
         modeButtons.forEach(({ btn, opt, meta }) => {
             const editing = opt.key === "mask" || (maskRoute && opt.key === "auto" && !isTreePickerNode);
             btn.innerText = editing ? `⟳  ${t("maskEditLabel")}` : `${meta.icon}  ${t(meta.labelKey || opt.labelKey)}`;
@@ -2073,9 +2482,40 @@ function setupClipBinPickerWidget(node) {
         if (tailPickBannerCancel) tailPickBannerCancel.textContent = t("tailConnectPickCancel");
     }
 
+    function updateStageUpgradeHint(clipsList = null) {
+        const isUpgrade = hasTwoPass && !maskRoute && getSamplingStage() === "pass2_only";
+        if (!isUpgrade) {
+            stageUpgradeHint.style.display = "none";
+            return;
+        }
+        const list = clipsList || lastLoadedClips || [];
+        const curSel = String(selectionWidget?.value || "latest").trim();
+        const normSel = curSel.toLowerCase();
+        const isInit = String(modeWidget?.value || "").startsWith("Force Initial") || normSel === "initial";
+        const srcU = isInit ? null : (list.find(c => c.clip_id === curSel) || (["latest", "auto", "", "0", "default"].includes(normSel) ? list[0] : list[0]));
+        stageUpgradeHint.style.display = "block";
+        if (srcU) {
+            stageUpgradeHint.className = "minimax-stage-upgrade-hint";
+            stageUpgradeHint.textContent = t("stageUpgradeTargetHint", { tag: clipName(srcU) || srcU.clip_id.slice(-6) });
+        } else {
+            stageUpgradeHint.className = "minimax-stage-upgrade-hint is-warning";
+            stageUpgradeHint.textContent = t("stageUpgradeNoTargetHint");
+        }
+    }
+
     function syncToolbarState() {
         maskRoute = editingMask();
+        hasTwoPass = pickerHasTwoPass(node);
+        stageSection.style.display = hasTwoPass && !maskRoute ? "flex" : "none";
         applyLocaleTexts();
+        const activeStageKey = getSamplingStage();
+        stageButtons.forEach(({ btn, opt }) => {
+            btn.className = "minimax-stage-btn" + (opt.key === activeStageKey ? " active" : "");
+        });
+        updateStageUpgradeHint();
+        passFilterButtons.forEach(({ btn, opt }) => {
+            btn.className = "minimax-filter-chip" + (opt.key === passFilter ? " active" : "");
+        });
         const mVal = String(modeWidget?.value || "Auto");
         const sVal = String(selectionWidget?.value || "latest").trim().toLowerCase();
         const cutAfterVal = String(sceneCutAfterWidget?.value || "").trim();
@@ -3335,6 +3775,8 @@ function setupClipBinPickerWidget(node) {
             const isStartNode = treeScene.hasValidCustomStart && treeScene.customStartId === clip.clip_id;
             const isInExportRange = treeScene.exportRangeIds.has(clip.clip_id);
             const stepNum = treeScene.exportOrderMap ? treeScene.exportOrderMap.get(clip.clip_id) : null;
+            const isUpgradeTarget = treeScene?.ghostSpec?.kind === "pass2_upgrade"
+                && treeScene?.ghostSpec?.upgradeTargetClip?.clip_id === clip.clip_id;
 
             ctx.save();
             const sourceLabel = repaintLabels.get(clip.clip_id);
@@ -3418,6 +3860,45 @@ function setupClipBinPickerWidget(node) {
                 ctx.fillText("◆", x + 16, y + 21);
                 ctx.fillStyle = "#ffe2aa";
                 ctx.fillText(tag, x + 29, y + 21);
+                ctx.restore();
+            }
+
+            // Pass 1 / Pass 2 HD status pill at top-right of poster
+            {
+                const isP2 = Boolean(clip.has_pass2);
+                const passText = t(isUpgradeTarget ? "passBadgeUpgrading" : (isP2 ? "passBadge2" : "passBadge1"));
+                ctx.save();
+                ctx.font = "800 10px 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif";
+                const pw = Math.ceil(ctx.measureText(passText).width) + 12;
+                const ph = 18;
+                const px = x + TREE_CARD_W - pw - 8;
+                const py = y + 8;
+                roundRectPath(ctx, px, py, pw, ph, 5);
+                ctx.fillStyle = isUpgradeTarget ? "#0f766e" : (isP2 ? "rgba(29, 78, 216, 0.90)" : "rgba(15, 23, 42, 0.80)");
+                ctx.fill();
+                ctx.strokeStyle = isUpgradeTarget ? "#2dd4bf" : (isP2 ? "rgba(147, 197, 253, 0.72)" : "rgba(148, 163, 184, 0.35)");
+                ctx.lineWidth = isUpgradeTarget ? 1.3 : 1;
+                ctx.stroke();
+                ctx.fillStyle = isUpgradeTarget ? "#f0fdfa" : (isP2 ? "#eff6ff" : "#cbd5e1");
+                ctx.textAlign = "center";
+                ctx.textBaseline = "middle";
+                ctx.fillText(passText, px + pw / 2, py + ph / 2 + 0.5);
+                ctx.restore();
+            }
+
+            if (isUpgradeTarget && !isHovered) {
+                const ribH = 22;
+                const ribY = y + TREE_POSTER_H - ribH;
+                ctx.save();
+                ctx.fillStyle = "rgba(11, 46, 52, 0.88)";
+                ctx.fillRect(x, ribY, TREE_CARD_W, ribH);
+                ctx.fillStyle = "#2dd4bf";
+                ctx.fillRect(x, ribY, TREE_CARD_W, 1.5);
+                ctx.font = "700 10.5px 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif";
+                ctx.fillStyle = "#ccfbf1";
+                ctx.textAlign = "center";
+                ctx.textBaseline = "middle";
+                ctx.fillText(t("passUpgradeRibbon"), x + TREE_CARD_W / 2, ribY + ribH / 2 + 0.5);
                 ctx.restore();
             }
 
@@ -3539,17 +4020,32 @@ function setupClipBinPickerWidget(node) {
             const durationWidth = Math.min(40, ctx.measureText(durText).width);
             ctx.fillStyle = "#9eaab9";
             ctx.fillText(durText, durationRight, metaY, durationWidth);
+            const resTag = formatResTag(clip);
             const version = versionLabel(clip);
             if (version && !sourceLabel) {
                 const versionX = x + 94;
                 ctx.textAlign = "left";
                 ctx.fillText(version, versionX, metaY, durationRight - durationWidth - versionX - 10);
+            } else if (resTag) {
+                const resX = x + 94;
+                const availW = durationRight - durationWidth - resX - 6;
+                if (availW >= 34) {
+                    ctx.save();
+                    ctx.font = "500 10px 'SFMono-Regular', Consolas, monospace";
+                    ctx.fillStyle = clip.has_pass2 ? "#93c5fd" : "#7c8899";
+                    ctx.textAlign = "left";
+                    ctx.fillText(resTag, resX, metaY, availW);
+                    ctx.restore();
+                }
             }
             ctx.restore(); // end clip
 
             // Crisp Flat Card Border + Expanding Selection Confirm Ring
             roundRectPath(ctx, x, y, TREE_CARD_W, TREE_CARD_H, R);
-            if (isActive) {
+            if (isUpgradeTarget) {
+                ctx.strokeStyle = "#2dd4bf";
+                ctx.lineWidth = 2.2;
+            } else if (isActive) {
                 ctx.strokeStyle = pulseActive ? "#93c5fd" : "#709bd9";
                 ctx.lineWidth = pulseActive ? 2.6 : 1.8;
             } else if (isStartNode) {
@@ -3566,6 +4062,16 @@ function setupClipBinPickerWidget(node) {
                 ctx.lineWidth = 1.2;
             }
             ctx.stroke();
+
+            if (isUpgradeTarget) {
+                ctx.save();
+                ctx.setLineDash([6, 4]);
+                roundRectPath(ctx, x - 4, y - 4, TREE_CARD_W + 8, TREE_CARD_H + 8, R + 3);
+                ctx.strokeStyle = "rgba(45, 212, 191, 0.72)";
+                ctx.lineWidth = 1.6;
+                ctx.stroke();
+                ctx.restore();
+            }
 
             if (isActive && pulseActive && pulseTargetId === clip.clip_id) {
                 const expand = pulseT * 12;
@@ -5220,6 +5726,40 @@ function setupClipBinPickerWidget(node) {
 
     function computeNextGhostSpec(allClips, currentSelection) {
         const bridge = readBridgeSelection();
+        const curStage = hasTwoPass && !maskRoute ? getSamplingStage() : "two_pass";
+        const stageSuffix = !hasTwoPass || maskRoute
+            ? ""
+            : (curStage === "pass1_only" ? t("ghostBadgePass1Suffix") : (curStage === "two_pass" ? t("ghostBadgePass2Suffix") : ""));
+        if (hasTwoPass && !maskRoute && !bridge && curStage === "pass2_only") {
+            const listU = allClips || [];
+            const normU = String(currentSelection || "").trim().toLowerCase();
+            const isInitU = String(modeWidget?.value || "").startsWith("Force Initial") || normU === "initial";
+            const srcU = isInitU ? null : (listU.find(c => c.clip_id === currentSelection) || (["latest", "auto", "", "0", "default"].includes(normU) ? listU[0] : listU[0]));
+            if (!srcU) {
+                return {
+                    kind: "blocked",
+                    accent: "#ef4444",
+                    bg: "rgba(42, 16, 18, 0.88)",
+                    pillBg: "#7f1d1d",
+                    pillText: "#fecaca",
+                    icon: "⚠️",
+                    badge: t("ghostBadgeUpgrade"),
+                    title: t("ghostTitleUpgradeBlocked"),
+                    subtitle: t("ghostSubUpgradeBlocked"),
+                    hint: t("ghostHintBlocked"),
+                };
+            }
+            const tagU = clipName(srcU) || srcU.clip_id.slice(-6);
+            return {
+                kind: "pass2_upgrade",
+                upgradeTargetClip: srcU,
+                accent: "#2dd4bf",
+                badge: t("passBadgeUpgrading"),
+                title: t("ghostTitleUpgrade", { tag: tagU }),
+                subtitle: t("ghostSubUpgrade"),
+                hint: t("ghostHintUpgrade"),
+            };
+        }
         if (maskRoute) {
             const originalClip = maskSourceClip(currentSelection);
             if (maskWiring === "none" || bridge || !originalClip || String(modeWidget?.value).startsWith("Force Initial")) {
@@ -5349,7 +5889,7 @@ function setupClipBinPickerWidget(node) {
                 pillBg: "#78350f",
                 pillText: "#fde68a",
                 icon: "✂️",
-                badge: t("ghostBadgeCut"),
+                badge: t("ghostBadgeCut") + stageSuffix,
                 title: t("ghostTitleCut"),
                 subtitle: t("ghostSubCut", { tag: pTag }),
                 hint: t("ghostHintCut"),
@@ -5389,7 +5929,7 @@ function setupClipBinPickerWidget(node) {
                 pillBg: "#065f46",
                 pillText: "#a7f3d0",
                 icon: "✨",
-                badge: t("ghostBadgeInitial"),
+                badge: t("ghostBadgeInitial") + stageSuffix,
                 title: t("ghostTitleInitial"),
                 subtitle: t("ghostSubInitial"),
                 hint: t("ghostHintInitial"),
@@ -5430,7 +5970,7 @@ function setupClipBinPickerWidget(node) {
                 pillBg: "#0369a1",
                 pillText: "#e0f2fe",
                 icon: "🌿",
-                badge: t("ghostBadgeBranch", { sec: secStr }),
+                badge: t("ghostBadgeBranch", { sec: secStr }) + stageSuffix,
                 title: t("ghostTitleBranch"),
                 subtitle: t("ghostSubBranch", { tag: srcTag, sec: secStr }),
                 hint: t("ghostHintContinue"),
@@ -5446,7 +5986,7 @@ function setupClipBinPickerWidget(node) {
             pillBg: "#1d4ed8",
             pillText: "#dbeafe",
             icon: "⚡",
-            badge: t("ghostBadgeContinue"),
+            badge: t("ghostBadgeContinue") + stageSuffix,
             title: t("ghostTitleContinue"),
             subtitle: t("ghostSubContinue", { tag: srcTag }),
             hint: t("ghostHintContinue"),
@@ -5457,6 +5997,9 @@ function setupClipBinPickerWidget(node) {
         const spec = computeNextGhostSpec(allClips, currentSelection);
         let placed = basePlaced || [];
         let edges = baseEdges || [];
+        if (spec?.kind === "pass2_upgrade") {
+            return { placed, edges, ghostSpec: spec, ghostNode: null, ghostEdge: null, ghostRejoinEdge: null, repaintMarkers: [] };
+        }
         let col = 0;
         let row = Math.max(0, totalRows);
         let parentEntry = null;
@@ -5537,6 +6080,12 @@ function setupClipBinPickerWidget(node) {
 
     function applyDeckGhostContent(cardEl, spec) {
         if (!cardEl || !spec) return;
+        if (spec.kind === "pass2_upgrade") {
+            cardEl.style.display = "none";
+            cardEl.className = "minimax-clip-card ghost-next-card kind-pass2_upgrade";
+            return;
+        }
+        cardEl.style.display = "";
         cardEl.className = `minimax-clip-card ghost-next-card kind-${spec.kind}`;
         if (spec.kind === "mask_edit") {
             cardEl.innerHTML = `
@@ -5621,6 +6170,14 @@ function setupClipBinPickerWidget(node) {
     }
 
     function renderBranchCutCard(activeClip) {
+        if (hasTwoPass && !maskRoute && getSamplingStage() === "pass2_only") {
+            activeScrubClip = null;
+            activeCutPoints = [];
+            branchCutCard.style.display = "none";
+            clearCanvasScrubFrame();
+            syncDeckScrubPreview(null, null, 0);
+            return;
+        }
         activeScrubClip = activeClip || null;
         activeCutPoints = activeClip ? computeClipCutPoints(activeClip) : [];
         if (!activeClip || activeCutPoints.length < 2) {
@@ -5835,7 +6392,12 @@ function setupClipBinPickerWidget(node) {
                 ? t("lineageModeSingle")
                 : (hasValidCustomStart ? t("lineageModeRange") : t("lineageModeFull"));
             const statsLabel = t("lineageStats", { count: rangeClips.length, sec: approxSec });
-            selectionInfo.innerHTML = `<span class="minimax-lineage-badge">${escapeHTML(modeTag)}</span> <span class="minimax-clip-bin-selected-target">${chainLabel}</span> <span class="minimax-lineage-stats">${escapeHTML(statsLabel)}</span>`;
+            const p1OnlyCount = rangeClips.filter(c => !c.has_pass2).length;
+            const hasMixedPass = p1OnlyCount > 0 && p1OnlyCount < rangeClips.length;
+            const mixedWarnHtml = hasMixedPass
+                ? ` <span class="minimax-lineage-pass-warn">${escapeHTML(t("passMixedWarn", { count: p1OnlyCount }))}</span>`
+                : "";
+            selectionInfo.innerHTML = `<span class="minimax-lineage-badge">${escapeHTML(modeTag)}</span> <span class="minimax-clip-bin-selected-target">${chainLabel}</span> <span class="minimax-lineage-stats">${escapeHTML(statsLabel)}</span>${mixedWarnHtml}`;
 
             lastExportEnabled = true;
             lastExportLabel = rangeClips.length === 1
@@ -6045,23 +6607,508 @@ function setupClipBinPickerWidget(node) {
 
         const videoWrap = document.createElement("div");
         videoWrap.className = "minimax-modal-video-wrap";
+
+        const stage = document.createElement("div");
+        stage.className = "minimax-modal-stage";
+        const compareBar = document.createElement("div");
+        compareBar.className = "minimax-modal-compare-bar";
+        const tabGroup = document.createElement("div");
+        tabGroup.className = "minimax-compare-tabs";
+        const scalePill = document.createElement("span");
+        scalePill.className = "minimax-compare-scale-pill";
+
+        const compareViewport = document.createElement("div");
+        compareViewport.className = "minimax-modal-compare-stage is-pass2";
+        compareViewport.style?.setProperty?.("--wipe-pct", "50%");
+
         const video = document.createElement("video");
+        let p1Video = null;
+        let wipeDivider = null;
+        let wipeHandle = null;
+        let cornerP1 = null;
+        let cornerP2 = null;
+        let compareControls = null;
+        let p1EmptyState = null;
+        let p1DecodeBtn = null;
+        let p1DecodeStatus = null;
+        let compareMode = clip.has_pass2 ? "pass2" : "pass2";
+        let wipePct = 50;
+        let isDraggingWipe = false;
+        let isZoom2x = false;
+        let isDecodingP1 = false;
+        let syncRAF = null;
+        let modalClosed = false;
+        const tabButtons = {};
+        let renderPassCard = () => {};
+
+        const p1ResStr = () => formatRes(clip.pass1_resolution || clip.resolution) || "—";
+        const p2ResStr = () => formatRes(clip.pass2_resolution || clip.resolution) || "—";
+        const updateScalePill = () => {
+            if (clip.has_pass2) {
+                const sc = computeScaleLabel(clip);
+                const p1t = formatRes(clip.pass1_resolution || clip.resolution);
+                const p2t = formatRes(clip.pass2_resolution);
+                scalePill.textContent = (p1t && p2t) ? `${p1t} → ${p2t}${sc ? ` · ${sc}` : ""}` : (sc || t("passBadge2"));
+            } else {
+                const p1t = formatRes(clip.pass1_resolution || clip.resolution);
+                scalePill.textContent = p1t ? `${t("passBadge1")} · ${p1t}` : t("passBadge1");
+            }
+        };
+
+        const setWipePct = (pct) => {
+            wipePct = Math.max(0, Math.min(100, pct));
+            compareViewport.style?.setProperty?.("--wipe-pct", `${wipePct.toFixed(1)}%`);
+            if (wipeDivider && wipeDivider.style) wipeDivider.style.left = `${wipePct.toFixed(1)}%`;
+        };
+
+        const ensureP1VideoSrc = () => {
+            if (!p1Video || !clip.pass1_video_url) return;
+            if (p1Video.getAttribute?.("src") !== clip.pass1_video_url && p1Video.src !== clip.pass1_video_url) {
+                p1Video.src = clip.pass1_video_url;
+            }
+        };
+
+        const syncP1Time = (force = false) => {
+            if (!p1Video || !clip.video_url || !clip.pass1_video_url) return;
+            if (compareMode === "pass2") return;
+            const drift = Math.abs((p1Video.currentTime || 0) - (video.currentTime || 0));
+            if (force || drift > 0.08) {
+                try { p1Video.currentTime = video.currentTime || 0; } catch (_) {}
+            }
+        };
+
+        const formatSec = (s) => {
+            const val = Number.isFinite(s) && s >= 0 ? s : 0;
+            const m = Math.floor(val / 60);
+            const r = Math.floor(val % 60);
+            return `${m}:${String(r).padStart(2, "0")}`;
+        };
+
+        let cmpPlayBtn = null;
+        let cmpScrub = null;
+        let cmpTime = null;
+        let cmpMuteBtn = null;
+        let cmpResetBtn = null;
+        let cmpZoomBtn = null;
+
+        const stepFrame = (delta) => {
+            const fps = Number(clip.fps) > 0 ? Number(clip.fps) : 24;
+            const activeVid = (compareMode === "pass1" && p1Video && clip.pass1_video_url) ? p1Video : video;
+            const dur = Number(activeVid.duration) || Number(video.duration) || 0;
+            video.pause?.();
+            if (p1Video) p1Video.pause?.();
+            const rawNext = (Number(activeVid.currentTime) || 0) + delta / fps;
+            const nextTime = dur > 0 ? Math.max(0, Math.min(dur, rawNext)) : Math.max(0, rawNext);
+            try { activeVid.currentTime = nextTime; } catch (_) {}
+            if (activeVid === video) {
+                syncP1Time(true);
+            } else {
+                try { video.currentTime = nextTime; } catch (_) {}
+            }
+            updateTransportUI();
+        };
+
+        const togglePlayAll = () => {
+            const activeVid = (compareMode === "pass1" && p1Video && clip.pass1_video_url) ? p1Video : video;
+            if (activeVid.paused) {
+                activeVid.play?.().catch?.(() => {});
+                if (activeVid === video && p1Video && (compareMode === "wipe" || compareMode === "side") && clip.pass1_video_url) {
+                    syncP1Time(true);
+                    p1Video.play?.().catch?.(() => {});
+                }
+            } else {
+                video.pause?.();
+                if (p1Video) p1Video.pause?.();
+            }
+            updateTransportUI();
+        };
+
+        const toggleZoom2x = () => {
+            isZoom2x = !isZoom2x;
+            compareViewport.classList.toggle("is-zoom-2x", isZoom2x);
+            if (!isZoom2x) {
+                compareViewport.style?.setProperty?.("--zoom-x", "50%");
+                compareViewport.style?.setProperty?.("--zoom-y", "50%");
+            }
+            if (cmpZoomBtn) {
+                cmpZoomBtn.classList.toggle("is-active", isZoom2x);
+                cmpZoomBtn.textContent = isZoom2x ? t("compareZoom2x") : t("compareZoom1x");
+            }
+        };
+
+        const updateTransportUI = () => {
+            if (!cmpPlayBtn) return;
+            cmpPlayBtn.textContent = video.paused ? t("comparePlayBtn") : t("comparePauseBtn");
+            const dur = Number(video.duration) || 0;
+            const cur = Number(video.currentTime) || 0;
+            if (cmpScrub && dur > 0) cmpScrub.value = String(Math.round((cur / dur) * 1000));
+            if (cmpTime) cmpTime.textContent = `${formatSec(cur)} / ${formatSec(dur)}`;
+            if (cmpMuteBtn) cmpMuteBtn.textContent = video.muted ? t("compareMuteBtn") : t("compareUnmuteBtn");
+        };
+
+        const stopSyncLoop = () => {
+            if (syncRAF != null && typeof cancelAnimationFrame === "function") {
+                cancelAnimationFrame(syncRAF);
+            }
+            syncRAF = null;
+        };
+
+        const tickSyncLoop = () => {
+            if (modalClosed || (compareMode !== "wipe" && compareMode !== "side") || !clip.pass1_video_url) {
+                syncRAF = null;
+                return;
+            }
+            syncP1Time(false);
+            updateTransportUI();
+            if (typeof requestAnimationFrame === "function") {
+                syncRAF = requestAnimationFrame(tickSyncLoop);
+            }
+        };
+
+        const applyCompareMode = (mode) => {
+            const valid = ["pass2", "pass1", "wipe", "side"];
+            compareMode = (clip.has_pass2 && valid.includes(mode)) ? mode : "pass2";
+            const needP1 = compareMode !== "pass2";
+            const hasP1 = Boolean(clip.pass1_video_url);
+            const isDual = (compareMode === "wipe" || compareMode === "side") && hasP1;
+
+            compareViewport.className = `minimax-modal-compare-stage is-${compareMode}${needP1 && !hasP1 ? " is-p1-missing" : ""}`;
+            modal.classList.toggle("is-compare-side", compareMode === "side" && hasP1);
+            Object.entries(tabButtons).forEach(([k, btn]) => {
+                btn.classList.toggle("is-active", k === compareMode);
+            });
+
+            if (p1EmptyState) {
+                p1EmptyState.hidden = !(needP1 && !hasP1);
+            }
+            if (wipeDivider) wipeDivider.hidden = !(compareMode === "wipe" && hasP1);
+            if (compareControls) compareControls.hidden = !isDual;
+            if (cmpResetBtn) cmpResetBtn.hidden = compareMode !== "wipe";
+            if (cornerP1) {
+                cornerP1.textContent = t("comparePass1Corner", { res: p1ResStr() });
+                cornerP1.hidden = !((compareMode === "pass1" || compareMode === "wipe" || compareMode === "side") && hasP1);
+            }
+            if (cornerP2) {
+                cornerP2.textContent = t("comparePass2Corner", { res: p2ResStr() });
+                cornerP2.hidden = !((compareMode === "wipe" || compareMode === "side") && hasP1);
+            }
+
+            if (clip.video_url) {
+                video.controls = !(isDual || (compareMode === "pass1" && !hasP1));
+            }
+            if (p1Video) {
+                p1Video.hidden = !(needP1 && hasP1);
+                p1Video.controls = compareMode === "pass1" && hasP1;
+                if (hasP1) {
+                    ensureP1VideoSrc();
+                    if (isDual) {
+                        p1Video.muted = true;
+                        syncP1Time(true);
+                        if (!video.paused) p1Video.play?.().catch?.(() => {});
+                        else p1Video.pause?.();
+                        stopSyncLoop();
+                        if (typeof requestAnimationFrame === "function") syncRAF = requestAnimationFrame(tickSyncLoop);
+                    } else if (compareMode === "pass1") {
+                        stopSyncLoop();
+                        p1Video.muted = Boolean(video.muted);
+                        syncP1Time(true);
+                        video.pause?.();
+                    } else {
+                        stopSyncLoop();
+                        p1Video.pause?.();
+                    }
+                } else {
+                    stopSyncLoop();
+                }
+            }
+            updateTransportUI();
+            updateScalePill();
+        };
+
+        async function decodePass1Preview(targetModeAfter = "wipe") {
+            if (isDecodingP1 || clip.pass1_video_url) {
+                if (clip.pass1_video_url) applyCompareMode(targetModeAfter);
+                return;
+            }
+            isDecodingP1 = true;
+            if (p1DecodeBtn) {
+                p1DecodeBtn.disabled = true;
+                p1DecodeBtn.textContent = t("p1Decoding");
+            }
+            if (p1DecodeStatus) p1DecodeStatus.textContent = "";
+            try {
+                const resp = await api.fetchApi("/minimax/clip_bin/render_pass1_preview", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        project: projectName,
+                        clip_id: clip.clip_id,
+                        vae_name: detectGraphVideoVaeName(),
+                    }),
+                });
+                const payload = await resp.json().catch(() => ({}));
+                if (!resp.ok || !payload.success) {
+                    throw new Error(payload.error || `HTTP ${resp.status}`);
+                }
+                clip = {
+                    ...clip,
+                    ...(payload.clip || {}),
+                    has_pass1_video: Boolean(payload.pass1_video_url),
+                    pass1_video_url: payload.pass1_video_url || "",
+                    pass1_first_frame_url: payload.pass1_first_frame_url || clip.pass1_first_frame_url || "",
+                    pass1_tail_frame_url: payload.pass1_tail_frame_url || clip.pass1_tail_frame_url || "",
+                    pass1_video_bytes: Number(payload.pass1_video_bytes || 0),
+                };
+                showCanvasToast(t("p1DecodeDoneToast"));
+                renderPassCard();
+                applyCompareMode(targetModeAfter);
+                loadClips();
+            } catch (err) {
+                const msg = t("p1DecodeFailed", { err: err?.message || String(err) });
+                if (p1DecodeStatus) p1DecodeStatus.textContent = msg;
+                showCanvasToast(msg);
+            } finally {
+                isDecodingP1 = false;
+                if (p1DecodeBtn) {
+                    p1DecodeBtn.disabled = false;
+                    p1DecodeBtn.textContent = t("p1DecodeBtn");
+                }
+                renderPassCard();
+            }
+        }
+
         if (clip.video_url) {
             video.className = "minimax-modal-video";
             video.src = clip.video_url;
             video.controls = true;
             video.autoplay = true;
             video.playsInline = true;
-            video.addEventListener("playing", () => modal.classList.add("is-playing"));
-            video.addEventListener("pause", () => modal.classList.remove("is-playing"));
-            video.addEventListener("ended", () => modal.classList.remove("is-playing"));
-            videoWrap.appendChild(video);
+            video.addEventListener("playing", () => {
+                modal.classList.add("is-playing");
+                if (p1Video && (compareMode === "wipe" || compareMode === "side") && clip.pass1_video_url) {
+                    syncP1Time(true);
+                    p1Video.play?.().catch?.(() => {});
+                }
+                updateTransportUI();
+            });
+            video.addEventListener("pause", () => {
+                modal.classList.remove("is-playing");
+                if (p1Video && (compareMode === "wipe" || compareMode === "side")) p1Video.pause?.();
+                updateTransportUI();
+            });
+            video.addEventListener("ended", () => {
+                modal.classList.remove("is-playing");
+                if (p1Video && (compareMode === "wipe" || compareMode === "side")) p1Video.pause?.();
+                updateTransportUI();
+            });
+            video.addEventListener("seeked", () => {
+                if (compareMode === "wipe" || compareMode === "side") syncP1Time(true);
+                updateTransportUI();
+            });
+            video.addEventListener("timeupdate", updateTransportUI);
+            compareViewport.appendChild(video);
+
+            if (clip.has_pass2) {
+                p1Video = document.createElement("video");
+                p1Video.className = "minimax-modal-video-p1";
+                p1Video.muted = true;
+                p1Video.playsInline = true;
+                p1Video.hidden = true;
+                compareViewport.appendChild(p1Video);
+
+                cornerP1 = document.createElement("span");
+                cornerP1.className = "minimax-compare-corner is-p1";
+                cornerP1.hidden = true;
+                cornerP2 = document.createElement("span");
+                cornerP2.className = "minimax-compare-corner is-p2";
+                cornerP2.hidden = true;
+                compareViewport.appendChild(cornerP1);
+                compareViewport.appendChild(cornerP2);
+
+                wipeDivider = document.createElement("div");
+                wipeDivider.className = "minimax-compare-divider";
+                wipeDivider.hidden = true;
+                wipeDivider.title = t("compareSliderTitle");
+                wipeHandle = document.createElement("div");
+                wipeHandle.className = "minimax-compare-handle";
+                wipeHandle.textContent = "◀ | ▶";
+                wipeDivider.appendChild(wipeHandle);
+                compareViewport.appendChild(wipeDivider);
+
+                const updateWipeFromClientX = (clientX) => {
+                    const rect = compareViewport.getBoundingClientRect?.();
+                    if (!rect || !(rect.width > 0)) return;
+                    setWipePct(((clientX - rect.left) / rect.width) * 100);
+                };
+                const onPointerMove = (e) => {
+                    if (isZoom2x && !isDraggingWipe) {
+                        const rect = compareViewport.getBoundingClientRect?.();
+                        if (rect && rect.width > 0 && rect.height > 0) {
+                            const zx = Math.max(0, Math.min(100, ((e.clientX - rect.left) / rect.width) * 100));
+                            const zy = Math.max(0, Math.min(100, ((e.clientY - rect.top) / rect.height) * 100));
+                            compareViewport.style?.setProperty?.("--zoom-x", `${zx.toFixed(1)}%`);
+                            compareViewport.style?.setProperty?.("--zoom-y", `${zy.toFixed(1)}%`);
+                        }
+                    }
+                    if (!isDraggingWipe) return;
+                    updateWipeFromClientX(e.clientX);
+                };
+                const onPointerUp = () => {
+                    isDraggingWipe = false;
+                };
+                wipeDivider.addEventListener?.("pointerdown", (e) => {
+                    e.preventDefault?.();
+                    isDraggingWipe = true;
+                    wipeDivider.setPointerCapture?.(e.pointerId);
+                    updateWipeFromClientX(e.clientX);
+                });
+                wipeDivider.addEventListener?.("pointermove", onPointerMove);
+                wipeDivider.addEventListener?.("pointerup", onPointerUp);
+                wipeDivider.addEventListener?.("pointercancel", onPointerUp);
+                compareViewport.addEventListener?.("mousedown", (e) => {
+                    if (compareMode !== "wipe" || !clip.pass1_video_url) return;
+                    if (e.target === wipeDivider || e.target === wipeHandle || e.target === compareViewport || e.target === p1Video || e.target === video) {
+                        isDraggingWipe = true;
+                        updateWipeFromClientX(e.clientX);
+                    }
+                });
+                window.addEventListener?.("mousemove", onPointerMove);
+                window.addEventListener?.("mouseup", onPointerUp);
+                modal._cleanupCompareListeners = () => {
+                    window.removeEventListener?.("mousemove", onPointerMove);
+                    window.removeEventListener?.("mouseup", onPointerUp);
+                };
+
+                p1EmptyState = document.createElement("div");
+                p1EmptyState.className = "minimax-p1-empty-state";
+                p1EmptyState.hidden = true;
+                const p1EmptyTitle = document.createElement("div");
+                p1EmptyTitle.className = "minimax-p1-empty-title";
+                p1EmptyTitle.textContent = t("p1EmptyTitle");
+                const p1EmptySub = document.createElement("div");
+                p1EmptySub.className = "minimax-p1-empty-sub";
+                p1EmptySub.textContent = t("p1EmptySub", {
+                    res: p1ResStr(),
+                    size: formatBytes(clip.pass1_latent_bytes),
+                });
+                p1DecodeBtn = document.createElement("button");
+                p1DecodeBtn.type = "button";
+                p1DecodeBtn.className = "minimax-p1-decode-btn";
+                p1DecodeBtn.textContent = t("p1DecodeBtn");
+                p1DecodeBtn.onclick = () => decodePass1Preview(compareMode === "pass2" ? "wipe" : compareMode);
+                p1DecodeStatus = document.createElement("div");
+                p1DecodeStatus.className = "minimax-p1-decode-status";
+                p1EmptyState.appendChild(p1EmptyTitle);
+                p1EmptyState.appendChild(p1EmptySub);
+                p1EmptyState.appendChild(p1DecodeBtn);
+                p1EmptyState.appendChild(p1DecodeStatus);
+                compareViewport.appendChild(p1EmptyState);
+
+                // Segmented top tabs
+                [
+                    ["pass2", t("compareTabPass2")],
+                    ["pass1", t("compareTabPass1")],
+                    ["wipe", t("compareTabWipe")],
+                    ["side", t("compareTabSide")],
+                ].forEach(([key, label]) => {
+                    const btn = document.createElement("button");
+                    btn.type = "button";
+                    btn.className = "minimax-compare-tab" + (key === compareMode ? " is-active" : "");
+                    btn.textContent = label;
+                    btn.onclick = () => applyCompareMode(key);
+                    tabButtons[key] = btn;
+                    tabGroup.appendChild(btn);
+                });
+                compareBar.appendChild(tabGroup);
+                compareBar.appendChild(scalePill);
+
+                // Synced dual-video transport bar
+                compareControls = document.createElement("div");
+                compareControls.className = "minimax-compare-controls";
+                compareControls.hidden = true;
+                cmpPlayBtn = document.createElement("button");
+                cmpPlayBtn.type = "button";
+                cmpPlayBtn.className = "minimax-compare-ctrl-btn";
+                cmpPlayBtn.textContent = t("comparePlayBtn");
+                cmpPlayBtn.onclick = togglePlayAll;
+                const cmpPrevBtn = document.createElement("button");
+                cmpPrevBtn.type = "button";
+                cmpPrevBtn.className = "minimax-compare-ctrl-btn";
+                cmpPrevBtn.textContent = t("comparePrevFrame");
+                cmpPrevBtn.onclick = () => stepFrame(-1);
+                const cmpNextBtn = document.createElement("button");
+                cmpNextBtn.type = "button";
+                cmpNextBtn.className = "minimax-compare-ctrl-btn";
+                cmpNextBtn.textContent = t("compareNextFrame");
+                cmpNextBtn.onclick = () => stepFrame(1);
+                cmpScrub = document.createElement("input");
+                cmpScrub.type = "range";
+                cmpScrub.min = "0";
+                cmpScrub.max = "1000";
+                cmpScrub.value = "0";
+                cmpScrub.className = "minimax-compare-scrub";
+                cmpScrub.oninput = () => {
+                    const dur = Number(video.duration) || 0;
+                    if (dur > 0) {
+                        const target = (Number(cmpScrub.value) / 1000) * dur;
+                        try { video.currentTime = target; } catch (_) {}
+                        syncP1Time(true);
+                        updateTransportUI();
+                    }
+                };
+                cmpTime = document.createElement("span");
+                cmpTime.className = "minimax-compare-time";
+                cmpTime.textContent = "0:00 / 0:00";
+                cmpZoomBtn = document.createElement("button");
+                cmpZoomBtn.type = "button";
+                cmpZoomBtn.className = "minimax-compare-ctrl-btn";
+                cmpZoomBtn.textContent = t("compareZoom1x");
+                cmpZoomBtn.title = t("compareHotkeysHint");
+                cmpZoomBtn.onclick = toggleZoom2x;
+                cmpResetBtn = document.createElement("button");
+                cmpResetBtn.type = "button";
+                cmpResetBtn.className = "minimax-compare-ctrl-btn";
+                cmpResetBtn.textContent = t("compareReset50");
+                cmpResetBtn.onclick = () => setWipePct(50);
+                cmpMuteBtn = document.createElement("button");
+                cmpMuteBtn.type = "button";
+                cmpMuteBtn.className = "minimax-compare-ctrl-btn";
+                cmpMuteBtn.textContent = video.muted ? t("compareMuteBtn") : t("compareUnmuteBtn");
+                cmpMuteBtn.onclick = () => {
+                    video.muted = !video.muted;
+                    updateTransportUI();
+                };
+                compareControls.appendChild(cmpPlayBtn);
+                compareControls.appendChild(cmpPrevBtn);
+                compareControls.appendChild(cmpNextBtn);
+                compareControls.appendChild(cmpScrub);
+                compareControls.appendChild(cmpTime);
+                compareControls.appendChild(cmpZoomBtn);
+                compareControls.appendChild(cmpResetBtn);
+                compareControls.appendChild(cmpMuteBtn);
+                compareControls.title = t("compareHotkeysHint");
+
+                stage.appendChild(compareBar);
+                stage.appendChild(compareViewport);
+                stage.appendChild(compareControls);
+                videoWrap.appendChild(stage);
+                updateScalePill();
+                applyCompareMode("pass2");
+            } else {
+                updateScalePill();
+                compareBar.appendChild(scalePill);
+                stage.appendChild(compareBar);
+                stage.appendChild(compareViewport);
+                videoWrap.appendChild(stage);
+            }
         } else if (clip.thumbnail_url) {
             const preview = document.createElement("img");
             preview.className = "minimax-modal-video";
             preview.src = clip.thumbnail_url;
             preview.alt = "";
-            videoWrap.appendChild(preview);
+            compareViewport.appendChild(preview);
+            stage.appendChild(compareViewport);
+            videoWrap.appendChild(stage);
         }
         renameBtn.onclick = () => {
             const wrap = modal.getBoundingClientRect();
@@ -6081,6 +7128,57 @@ function setupClipBinPickerWidget(node) {
 
         const metaPanel = document.createElement("div");
         metaPanel.className = "minimax-modal-meta";
+        const passCard = document.createElement("div");
+        passCard.className = "minimax-modal-pass-card";
+        renderPassCard = () => {
+            const p1Res = formatRes(clip.pass1_resolution || clip.resolution) || t("modalUnknown");
+            const p2Res = clip.has_pass2 ? (formatRes(clip.pass2_resolution || clip.resolution) || t("modalUnknown")) : "—";
+            const sc = clip.has_pass2 ? computeScaleLabel(clip) : "";
+            const hasP1Lat = clip.has_pass1_latent !== false;
+            const p1LatText = hasP1Lat
+                ? `${t("passCardLatentSaved")}${clip.pass1_latent_bytes ? ` · ${formatBytes(clip.pass1_latent_bytes)}` : ""}`
+                : t("passCardLatentMissing");
+            const hasP1Vid = Boolean(clip.pass1_video_url || (!clip.has_pass2 && clip.video_url));
+            const p1VidText = hasP1Vid ? t("passCardPreviewReady") : t("passCardLatentOnly");
+            const p2LatText = clip.has_pass2
+                ? `${t("passCardLatentSaved")}${clip.pass2_latent_bytes ? ` · ${formatBytes(clip.pass2_latent_bytes)}` : ""}`
+                : t("passCardNotRun");
+            const p2VidText = clip.has_pass2
+                ? `${t("passCardHdReady")}${clip.video_bytes ? ` · ${formatBytes(clip.video_bytes)}` : ""}`
+                : "—";
+            passCard.innerHTML = `
+                <div class="minimax-pass-card-grid">
+                    <div class="minimax-pass-col is-p1">
+                        <div class="minimax-pass-col-title">${escapeHTML(t("passCardP1Title"))}</div>
+                        <div class="minimax-pass-kv"><span>${escapeHTML(t("passCardResLabel"))}</span><strong>${escapeHTML(p1Res)}</strong></div>
+                        <div class="minimax-pass-kv"><span>${escapeHTML(t("passCardLatentLabel"))}</span><span>${escapeHTML(p1LatText)}</span></div>
+                        <div class="minimax-pass-kv"><span>${escapeHTML(t("passCardVideoLabel"))}</span><span class="minimax-pass-vid-cell">${escapeHTML(p1VidText)}</span></div>
+                    </div>
+                    <div class="minimax-pass-col ${clip.has_pass2 ? "is-p2" : "is-empty"}">
+                        <div class="minimax-pass-col-title">${escapeHTML(t("passCardP2Title"))}${sc ? ` <span class="minimax-pass-scale-chip">${escapeHTML(sc)}</span>` : ""}</div>
+                        <div class="minimax-pass-kv"><span>${escapeHTML(t("passCardResLabel"))}</span><strong>${escapeHTML(p2Res)}</strong></div>
+                        <div class="minimax-pass-kv"><span>${escapeHTML(t("passCardLatentLabel"))}</span><span>${escapeHTML(p2LatText)}</span></div>
+                        <div class="minimax-pass-kv"><span>${escapeHTML(t("passCardVideoLabel"))}</span><span>${escapeHTML(p2VidText)}</span></div>
+                    </div>
+                </div>
+                <div class="minimax-pass-summary-strip">${escapeHTML(t("modalSpecsValue", { frames: clip.frames || 124, sec: clip.duration_seconds || 5.2, fps: clip.fps || 24 }))}</div>
+            `;
+            const p1Cell = passCard.querySelector?.(".minimax-pass-vid-cell");
+            if (p1Cell && clip.has_pass2 && clip.video_url) {
+                const micro = document.createElement("button");
+                micro.type = "button";
+                micro.className = "minimax-pass-micro-btn";
+                micro.textContent = clip.pass1_video_url ? t("passCardViewBtn") : (isDecodingP1 ? t("p1Decoding") : t("passCardDecodeBtn"));
+                micro.disabled = isDecodingP1;
+                micro.onclick = () => {
+                    if (clip.pass1_video_url) applyCompareMode("pass1");
+                    else decodePass1Preview("wipe");
+                };
+                p1Cell.appendChild(micro);
+            }
+        };
+        renderPassCard();
+        metaPanel.appendChild(passCard);
         const metaContent = document.createElement("div");
         metaContent.className = "minimax-modal-meta-content";
         const { padded_after: padded, borrowed_before: before, borrowed_after: after } = clip.import_info || {};
@@ -6137,8 +7235,17 @@ function setupClipBinPickerWidget(node) {
             if (!width || !height) {
                 [width, height] = clipCanvasSize(clip) || [];
             }
-            resolutionValue.textContent = [width, height].every(n => Number.isSafeInteger(n) && n > 0)
+            const baseText = [width, height].every(n => Number.isSafeInteger(n) && n > 0)
                 ? `${width} × ${height}` : t("modalUnknown");
+            const p1Text = formatRes(clip.pass1_resolution || clip.resolution);
+            const p2Text = formatRes(clip.pass2_resolution);
+            if (clip.has_pass2 && p1Text && p2Text) {
+                resolutionValue.textContent = `${t("modalPass1Res", { res: p1Text })}  →  ${t("modalPass2Res", { res: p2Text })}`;
+            } else if (clip.has_pass2) {
+                resolutionValue.textContent = `${baseText} (${t("passBadge2")})`;
+            } else {
+                resolutionValue.textContent = baseText;
+            }
         }
         updateResolution();
         video.addEventListener("loadedmetadata", updateResolution);
@@ -6382,7 +7489,82 @@ function setupClipBinPickerWidget(node) {
             }
         };
 
+        let pass2ActionBtn = null;
+        let pass2RerunBtn = null;
+        if (clip.has_pass2) {
+            pass2ActionBtn = document.createElement("button");
+            pass2ActionBtn.type = "button";
+            pass2ActionBtn.className = "minimax-modal-revert-pass2-btn";
+            pass2ActionBtn.textContent = t("modalDeletePass2Btn");
+            pass2ActionBtn.onclick = async () => {
+                const ok = confirm(t("confirmDeletePass2", { tag: clipName(clip) || clip.clip_id }));
+                if (!ok) return;
+                try {
+                    const resp = await api.fetchApi("/minimax/clip_bin/delete_pass2", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ project: projectName, clip_id: clip.clip_id }),
+                    });
+                    if (resp.ok && (await resp.json()).success) {
+                        showCanvasToast(t("toastDeletedPass2", { tag: clipName(clip) || clip.clip_id.slice(-6) }));
+                        closeModal();
+                        loadClips();
+                    } else {
+                        showCanvasToast(t("deletePass2Failed"));
+                    }
+                } catch (err) {
+                    console.error("[Clip Bin] Failed to remove Pass-2 latent:", err);
+                    showCanvasToast(t("deletePass2Failed"));
+                }
+            };
+            if (hasTwoPass && !maskRoute) {
+                pass2RerunBtn = document.createElement("button");
+                pass2RerunBtn.type = "button";
+                pass2RerunBtn.className = "minimax-modal-rerun-pass2-btn";
+                pass2RerunBtn.textContent = t("modalRerunPass2Btn");
+                pass2RerunBtn.onclick = () => {
+                    if (modeWidget && modeWidget.value !== MODE_OPTIONS[0].value) {
+                        modeWidget.value = MODE_OPTIONS[0].value;
+                        modeWidget.callback?.(modeWidget.value);
+                    }
+                    selectSourceClip(clip.clip_id, 0, "");
+                    setSamplingStage("pass2_only");
+                    updateSelectionDisplay(clipSelectionLabel(clip));
+                    pendingFocusGhost = true;
+                    syncToolbarState();
+                    showCanvasToast(t("pass2UpgradeSelectToast", { tag: clipName(clip) || clip.clip_id.slice(-6) }));
+                    closeModal();
+                    loadClips();
+                };
+            }
+        } else if (hasTwoPass && !maskRoute) {
+            pass2ActionBtn = document.createElement("button");
+            pass2ActionBtn.type = "button";
+            pass2ActionBtn.className = "minimax-modal-upgrade-btn";
+            pass2ActionBtn.textContent = t("modalUpgradePass2Btn");
+            pass2ActionBtn.onclick = () => {
+                if (modeWidget && modeWidget.value !== MODE_OPTIONS[0].value) {
+                    modeWidget.value = MODE_OPTIONS[0].value;
+                    modeWidget.callback?.(modeWidget.value);
+                }
+                selectSourceClip(clip.clip_id, 0, "");
+                setSamplingStage("pass2_only");
+                updateSelectionDisplay(clipSelectionLabel(clip));
+                pendingFocusGhost = true;
+                syncToolbarState();
+                showCanvasToast(t("pass2UpgradeSelectToast", { tag: clipName(clip) || clip.clip_id.slice(-6) }));
+                closeModal();
+                loadClips();
+            };
+        }
+
         mFooter.appendChild(modalDelBtn);
+        if (pass2RerunBtn) {
+            mFooter.appendChild(pass2RerunBtn);
+        }
+        if (pass2ActionBtn) {
+            mFooter.appendChild(pass2ActionBtn);
+        }
         if (branchHereBtn) {
             mFooter.appendChild(branchHereBtn);
         }
@@ -6395,9 +7577,16 @@ function setupClipBinPickerWidget(node) {
         document.body.appendChild(overlay);
 
         function closeModal() {
+            modalClosed = true;
+            stopSyncLoop();
+            modal._cleanupCompareListeners?.();
             if (modal.contains(activeNameEditor)) closeClipNameEditor();
             video.pause();
             video.src = "";
+            if (p1Video) {
+                p1Video.pause?.();
+                p1Video.src = "";
+            }
             overlay.classList.add("closing");
             setTimeout(() => overlay.remove(), 180);
             window.removeEventListener("keydown", onKeyDown);
@@ -6424,6 +7613,25 @@ function setupClipBinPickerWidget(node) {
                 if (first && (!modal.contains(active) || (e.shiftKey ? active === first || active === modal : active === last))) {
                     e.preventDefault();
                     (e.shiftKey ? last : first).focus();
+                }
+            } else if (
+                clip.video_url
+                && !activeNameEditor?.parentNode
+                && !["INPUT", "TEXTAREA", "SELECT"].includes(e.target?.tagName || "")
+                && !e.target?.isContentEditable
+            ) {
+                if (e.key === " " || e.code === "Space") {
+                    e.preventDefault();
+                    togglePlayAll();
+                } else if (e.key === "ArrowLeft") {
+                    e.preventDefault();
+                    stepFrame(-1);
+                } else if (e.key === "ArrowRight") {
+                    e.preventDefault();
+                    stepFrame(1);
+                } else if (clip.has_pass2 && ["1", "2", "3", "4"].includes(e.key)) {
+                    const map = { "1": "pass2", "2": "pass1", "3": "wipe", "4": "side" };
+                    applyCompareMode(map[e.key]);
                 }
             }
         }
@@ -6596,11 +7804,27 @@ function setupClipBinPickerWidget(node) {
                     showCanvasToast(t("sceneCutAutoSwitchedToast", { tag: clipName(newCutChild) || newCutChild.clip_id.slice(-6) }));
                 }
             }
+            // Auto-resume two_pass after pass2_only finishes upgrading the selected clip
+            if (hasSeededPass2 && getSamplingStage() === "pass2_only") {
+                const upgradedClip = clips.find(
+                    c => c?.clip_id && c.has_pass2 && !seenPass2Ids.has(c.clip_id) && (currentSelection === c.clip_id || ["latest", "auto", "", "0", "default"].includes(String(currentSelection || "").toLowerCase()))
+                );
+                if (upgradedClip) {
+                    setSamplingStage("two_pass");
+                    syncToolbarState();
+                    showCanvasToast(t("pass2UpgradeDoneToast", { tag: clipName(upgradedClip) || upgradedClip.clip_id.slice(-6) }));
+                }
+            }
+            seenPass2Ids.clear();
             clips.forEach(c => {
-                if (c?.clip_id) seenClipIds.add(c.clip_id);
+                if (c?.clip_id) {
+                    seenClipIds.add(c.clip_id);
+                    if (c.has_pass2) seenPass2Ids.add(c.clip_id);
+                }
             });
+            hasSeededPass2 = true;
 
-            // Filter clips by rating and optional search query
+            // Filter clips by rating, pass status, and optional search query
             let minRating = 1;
             const rfVal = ratingFilterWidget?.value || "";
             if (rfVal.includes("⭐⭐⭐⭐⭐")) minRating = 5;
@@ -6614,12 +7838,15 @@ function setupClipBinPickerWidget(node) {
                 if (editSource && (c === editSource || c.clip_id === editSource.parent_clip_id
                     || c.parent_clip_id === editSource.clip_id || c.clip_id === editSource.bridge_rejoin_clip_id)) return true;
                 if ((c.rating || 3) < minRating) return false;
+                if (passFilter === "pass1" && c.has_pass2) return false;
+                if (passFilter === "pass2" && !c.has_pass2) return false;
                 if (!searchQuery) return true;
                 const hay = `${c.display_name || ""} ${c.shot_tag || ""} ${c.prompt || ""} ${c.clip_id || ""}`.toLowerCase();
                 return hay.includes(searchQuery);
             });
 
             syncFooterAndExportState(filteredClips, currentSelection, currentProject);
+            updateStageUpgradeHint(clips);
 
             if (currentView === "tree") {
                 deck.style.display = "none";
@@ -6699,7 +7926,8 @@ function setupClipBinPickerWidget(node) {
         filteredClips.forEach(clip => {
             const card = document.createElement("div");
             const isActive = currentSelection === clip.clip_id || (isAutoActive && filteredClips[0]?.clip_id === clip.clip_id);
-            card.className = `minimax-clip-card ${isActive ? "active" : ""}`;
+            const isUpgradeTarget = spec?.kind === "pass2_upgrade" && spec?.upgradeTargetClip?.clip_id === clip.clip_id;
+            card.className = `minimax-clip-card ${isActive ? "active" : ""}${isUpgradeTarget ? " is-pass2-upgrade-target" : ""}`;
 
             // Thumbnail
             const thumbWrap = document.createElement("div");
@@ -6788,6 +8016,21 @@ function setupClipBinPickerWidget(node) {
                 badge.className = "minimax-clip-active-badge";
                 badge.innerText = t(maskRoute ? "maskEditActive" : "deckActiveBadge");
                 thumbWrap.appendChild(badge);
+            }
+
+            {
+                const isUpgradeTarget = spec?.kind === "pass2_upgrade" && spec?.upgradeTargetClip?.clip_id === clip.clip_id;
+                const passBadge = document.createElement("div");
+                passBadge.className = "minimax-pass-badge " + (isUpgradeTarget ? "is-upgrading" : (clip.has_pass2 ? "is-pass2" : "is-pass1"));
+                passBadge.innerText = t(isUpgradeTarget ? "passBadgeUpgrading" : (clip.has_pass2 ? "passBadge2" : "passBadge1"));
+                passBadge.title = clipPassTooltip(clip);
+                thumbWrap.appendChild(passBadge);
+                if (isUpgradeTarget) {
+                    const ribbon = document.createElement("div");
+                    ribbon.className = "minimax-pass-upgrade-ribbon";
+                    ribbon.innerText = t("passUpgradeRibbon");
+                    thumbWrap.appendChild(ribbon);
+                }
             }
 
             // Visual Kept-vs-Discarded Trim Overlay on Deck card thumbnail
@@ -6896,7 +8139,8 @@ function setupClipBinPickerWidget(node) {
             // Metrics
             const metrics = document.createElement("div");
             metrics.className = "minimax-clip-metrics with-details";
-            metrics.innerHTML = `<span>${escapeHTML(t("deckFramesUnit", { frames: clip.frames || 124 }))}</span><span>${escapeHTML(clip.duration_seconds || 5.2)}s</span>`;
+            const deckResTag = formatResTag(clip);
+            metrics.innerHTML = `<span>${escapeHTML(t("deckFramesUnit", { frames: clip.frames || 124 }))}</span><span>${escapeHTML(clip.duration_seconds || 5.2)}s</span>${deckResTag ? `<span class="minimax-clip-res-tag${clip.has_pass2 ? " is-pass2" : ""}">${escapeHTML(deckResTag)}</span>` : ""}`;
             const detailsBtn = document.createElement("button");
             detailsBtn.type = "button";
             detailsBtn.className = "minimax-clip-detail-btn";
@@ -7388,7 +8632,15 @@ function setupClipBinPickerWidget(node) {
     node._minimaxSyncMaskRoute = () => {
         if (!disposed && maskWiring !== pickerMaskWiring(node)) loadClips();
     };
+    node._minimaxSyncTwoPassStage = () => {
+        if (!disposed && hasTwoPass !== pickerHasTwoPass(node)) {
+            syncToolbarState();
+            refreshGhostPreview();
+            requestCanvasDraw();
+        }
+    };
     api.addEventListener("graphChanged", node._minimaxSyncMaskRoute);
+    api.addEventListener("graphChanged", node._minimaxSyncTwoPassStage);
     // Initial load
     setTimeout(loadClips, 200);
 
@@ -7410,6 +8662,7 @@ function setupClipBinPickerWidget(node) {
     node.onRemoved = function () {
         disposed = true;
         api.removeEventListener("graphChanged", node._minimaxSyncMaskRoute);
+        api.removeEventListener("graphChanged", node._minimaxSyncTwoPassStage);
         closeClipNameEditor();
         stopCameraPhysics();
         stopTailEdgePan();

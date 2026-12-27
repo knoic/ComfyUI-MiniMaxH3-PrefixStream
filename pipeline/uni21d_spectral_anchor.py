@@ -21,11 +21,11 @@ import torch
 import torch.nn.functional as F
 
 try:
-    from .anchor_sink import _H3_LATENT_RGB_FACTORS
     from .refresh_auto import sigma_plan
+    from .subspace_ops import extract_video_tensor, get_subspace_ops, phase_means_21, split_3band
 except (ImportError, ValueError):
-    from pipeline.anchor_sink import _H3_LATENT_RGB_FACTORS
     from pipeline.refresh_auto import sigma_plan
+    from pipeline.subspace_ops import extract_video_tensor, get_subspace_ops, phase_means_21, split_3band
 
 logger = logging.getLogger("minimax_prefix_stream")
 
@@ -36,41 +36,15 @@ DEFAULT_UNI21D_MAX_RMS = 0.22
 
 
 def _extract_video_tensor(obj: Any) -> Optional[torch.Tensor]:
-    if torch.is_tensor(obj):
-        return obj
-    if isinstance(obj, dict) and "samples" in obj:
-        samples = obj["samples"]
-        if torch.is_tensor(samples) and not getattr(samples, "is_nested", False):
-            return samples
-        if hasattr(samples, "unbind"):
-            return samples.unbind()[0]
-    return None
+    return extract_video_tensor(obj)
 
 
 def _phase_means_21(x: torch.Tensor, offset: int, p21: torch.Tensor) -> torch.Tensor:
-    values = x.float().mean((-2, -1)).transpose(1, 2)  # [B, T, 24]
-    n = int(values.shape[1]) // 5
-    cycles = values[:, : 5 * n].reshape(values.shape[0], n, 5, 24).roll(offset, 2)
-    center = cycles.median(1, keepdim=True).values
-    distance = (cycles - center).square().mean(-1, keepdim=True).sqrt()
-    weight = (0.15 / distance.clamp_min(1e-6)).clamp_max(1.0) if n > 2 else torch.ones_like(distance)
-    return ((cycles * weight).sum(1) / weight.sum(1)) @ p21.to(values)
+    return phase_means_21(x, offset, p21)
 
 
 def _split_3band(x21_5d: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    # [B, 24, T, H, W] -> lf (mean-removed), mid, hf each [B, 24, T, H, W]
-    b, c, t, h, w = x21_5d.shape
-    x = x21_5d.permute(0, 2, 1, 3, 4).reshape(b * t, c, h, w)
-    s3 = F.avg_pool2d(F.pad(x, (1, 1, 1, 1), mode="replicate"), 3, 1)
-    s7 = F.avg_pool2d(F.pad(x, (3, 3, 3, 3), mode="replicate"), 7, 1)
-    lf = s7 - s7.mean(dim=(-2, -1), keepdim=True)
-    mid = s3 - s7
-    hf = x - s3
-    return (
-        lf.reshape(b, t, c, h, w).permute(0, 2, 1, 3, 4),
-        mid.reshape(b, t, c, h, w).permute(0, 2, 1, 3, 4),
-        hf.reshape(b, t, c, h, w).permute(0, 2, 1, 3, 4),
-    )
+    return split_3band(x21_5d)
 
 
 def compute_uni21d_baseline(root_video: Any) -> Optional[Dict[str, torch.Tensor]]:
@@ -83,8 +57,7 @@ def compute_uni21d_baseline(root_video: Any) -> Optional[Dict[str, torch.Tensor]
     if not bool(torch.isfinite(r_clean).all()):
         return None
 
-    u_rgb, _ = torch.linalg.qr(_H3_LATENT_RGB_FACTORS.detach().float().cpu())
-    p21 = torch.eye(24, dtype=torch.float32) - u_rgb @ u_rgb.T
+    p21, _, _, _ = get_subspace_ops(torch.device("cpu"))
     mu_r = _phase_means_21(r_clean, 0, p21)
     r21 = torch.einsum("cd,bdthw->bcthw", p21, r_clean)
     r_lf, r_mid, r_hf = _split_3band(r21)
@@ -318,20 +291,26 @@ def attach_uni21d_spectral_anchor_wrapper(
         return out
 
     def _outer(executor, noise, latent_image, sampler, sigmas, *args, **kwargs):
+        try:
+            from .two_pass import is_final_sigma_grid
+        except (ImportError, ValueError):
+            from pipeline.two_pass import is_final_sigma_grid
         shapes = kwargs.get("latent_shapes")
         solver = getattr(getattr(sampler, "sampler_function", None), "__name__", "unknown")
         plan = sigma_plan(sigmas) if (torch.is_tensor(sigmas) and sigmas.ndim == 1) else None
-        if not shapes or len(shapes) < 1 or len(shapes[0]) != 5 or plan is None:
+        shape_hw = tuple(int(v) for v in baseline["shape_hw"].tolist())
+        if not shapes or len(shapes) < 1 or len(shapes[0]) != 5 or tuple(shapes[0][3:]) != shape_hw or plan is None:
             logger.debug("[Uni21D Spec] Unsupported layout or sigma grid; bypassing")
             return executor(noise, latent_image, sampler, sigmas, *args, **kwargs)
 
         _, weights = plan
+        ends_clean = is_final_sigma_grid(sigmas)
         can_correct = solver == "sample_euler" and any(w > 0.0 for w in weights)
         if not can_correct:
             logger.info("[Uni21D Spec] solver=%s; prediction correction bypassed", solver)
 
         orig_prefix = None
-        if can_correct:
+        if can_correct and ends_clean:
             try:
                 import comfy.utils
 
@@ -353,7 +332,7 @@ def attach_uni21d_spectral_anchor_wrapper(
         finally:
             run_state.reset(token)
 
-        if orig_prefix is not None and not state["warned"]:
+        if orig_prefix is not None and not state["warned"] and ends_clean:
             try:
                 import comfy.utils
 

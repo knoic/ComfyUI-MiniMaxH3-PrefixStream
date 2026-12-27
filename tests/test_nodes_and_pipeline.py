@@ -194,7 +194,7 @@ class TestNodesAndPipeline(unittest.TestCase):
 
         # Appending widgets preserves existing workflow widget indices.
         original = list(picker_types["optional"])
-        self.assertEqual(original[-4:], ["view_mode", "export_replacement", "bridge_selection", "mask_locks"])
+        self.assertEqual(original[-5:], ["view_mode", "export_replacement", "bridge_selection", "mask_locks", "sampling_stage"])
         self.assertEqual(list(tree_types["optional"]), original + ["video_vae", "audio_vae"])
         for port in ("video_vae", "audio_vae"):
             self.assertEqual(tree_types["optional"][port][0], "VAE")
