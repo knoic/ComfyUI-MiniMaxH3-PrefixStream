@@ -1256,9 +1256,10 @@ class TestTwoPass(unittest.TestCase):
             s2 = nodes_by_id[384]
             if "TruncatedX0" in fname:
                 self.assertIn(386, nodes_by_id)  # SplitSigmas
-                self.assertIn(387, nodes_by_id)  # ManualSigmas
+                self.assertIn(387, nodes_by_id)  # BasicScheduler
                 self.assertEqual(nodes_by_id[386]["type"], "SplitSigmas")
-                self.assertEqual(nodes_by_id[387]["type"], "ManualSigmas")
+                self.assertEqual(nodes_by_id[387]["type"], "BasicScheduler")
+                self.assertEqual(links_by_id[nodes_by_id[387]["inputs"][0]["link"]][1:3], [381, 0])
                 self.assertEqual(links_by_id[prep["inputs"][2]["link"]][1:3], [79, 1])  # denoised_output!
                 self.assertEqual(links_by_id[s2["inputs"][3]["link"]][1:3], [387, 0])
             else:

@@ -2845,7 +2845,8 @@
           "type": "MODEL",
           "slot_index": 0,
           "links": [
-            570
+            570,
+            572
           ]
         },
         {
@@ -3044,25 +3045,45 @@
     },
     {
       "id": 387,
-      "type": "ManualSigmas",
+      "type": "BasicScheduler",
       "pos": [
         4720,
         325
       ],
       "size": [
-        300,
-        74
+        240,
+        106
       ],
       "flags": {},
       "order": 93,
       "mode": 0,
       "inputs": [
         {
-          "name": "sigmas",
-          "localized_name": "西格玛序列",
-          "type": "STRING",
+          "name": "model",
+          "type": "MODEL",
+          "link": 572
+        },
+        {
+          "name": "scheduler",
+          "type": "COMBO",
           "widget": {
-            "name": "sigmas"
+            "name": "scheduler"
+          },
+          "link": null
+        },
+        {
+          "name": "steps",
+          "type": "INT",
+          "widget": {
+            "name": "steps"
+          },
+          "link": null
+        },
+        {
+          "name": "denoise",
+          "type": "FLOAT",
+          "widget": {
+            "name": "denoise"
           },
           "link": null
         }
@@ -3070,19 +3091,19 @@
       "outputs": [
         {
           "name": "SIGMAS",
-          "localized_name": "Sigmas",
           "type": "SIGMAS",
-          "slot_index": 0,
           "links": [
             597
           ]
         }
       ],
       "properties": {
-        "Node name for S&R": "ManualSigmas"
+        "Node name for S&R": "BasicScheduler"
       },
       "widgets_values": [
-        "0.9035, 0.6316, 0.3158, 0.0000"
+        "simple",
+        4,
+        0.5
       ]
     }
   ],
@@ -3432,6 +3453,14 @@
       "CONDITIONING"
     ],
     [
+      572,
+      381,
+      0,
+      387,
+      0,
+      "MODEL"
+    ],
+    [
       573,
       246,
       0,
@@ -3591,7 +3620,7 @@
     },
     {
       "id": 4,
-      "title": "4. 二采区 · 超分 + 重加噪 (ManualSigmas 0.9035→0.0 · 音画联合精修)",
+      "title": "4. 二采区 · 超分 + 重加噪 (BasicScheduler 4步 denoise=0.50 · 音画联合精修)",
       "bounding": [
         4224,
         4,
