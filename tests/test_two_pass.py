@@ -1680,6 +1680,32 @@ class TestTwoPass(unittest.TestCase):
         self.assertAlmostEqual(captured.get("dit_feature_guard", 0.0), 0.55)
         self.assertAlmostEqual(captured.get("ref_lighting_balance", 1.0), 1.6)
 
+    def test_talking_head_root_pass1_recovers_native_p1_from_picker_and_disk(self):
+        p1_root = torch.randn(1, 24, 22, 12, 18)
+        p2_root = torch.randn(1, 24, 22, 24, 36)
+        a_root = torch.zeros(1, 32, 2, 122)
+
+        idx_same = {"clips": [{"clip_id": "root", "parent_clip_id": None, "link_type": "continue"}]}
+        ctx_picker = nodes.pack_av_latent(p1_root, a_root)
+        ctx_picker["minimax_clip_source"] = {"project": "P", "clip_id": "root"}
+        # Picker strips PASS1_VIDEO_KEY from out_latent; helper must recover native P1 from samples directly
+        with mock.patch.object(nodes, "load_project_index", return_value=idx_same), \
+             mock.patch.object(nodes, "load_clip_pass_pair", side_effect=AssertionError("disk read not needed")):
+            got = nodes._talking_head_root_pass1(ctx_picker, (12, 18))
+        self.assertTrue(got is not None and torch.equal(got, p1_root))
+
+        # Child continuation: helper must fetch native P1 via load_clip_pass_pair (even when root has no P2 or P1 key)
+        idx_child = {"clips": [
+            {"clip_id": "root", "parent_clip_id": None, "link_type": "continue"},
+            {"clip_id": "child", "parent_clip_id": "root", "link_type": "continue"},
+        ]}
+        ctx_child = nodes.pack_av_latent(torch.randn(1, 24, 22, 12, 18), a_root)
+        ctx_child["minimax_clip_source"] = {"project": "P", "clip_id": "child"}
+        with mock.patch.object(nodes, "load_project_index", return_value=idx_child), \
+             mock.patch.object(nodes, "load_clip_pass_pair", return_value=(p1_root, p2_root, a_root, None, None, {})):
+            got_child = nodes._talking_head_root_pass1(ctx_child, (12, 18))
+        self.assertTrue(got_child is not None and torch.equal(got_child, p1_root))
+
 
 if __name__ == "__main__":
     unittest.main()

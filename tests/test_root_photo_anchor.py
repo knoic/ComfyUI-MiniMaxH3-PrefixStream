@@ -282,6 +282,30 @@ class TestRootPhotoAnchor(unittest.TestCase):
         m_clr = attach_pass2_exposure_preserve_wrapper(m_p2, None, 0, strength=0.0)
         self.assertFalse(any(PASS2_PHOTO_ANCHOR_WRAPPER_KEY in v for v in m_clr.wrappers.values()))
 
+    def test_seam_adaptive_ramp_fixes_step_drop_while_staying_smooth_on_gradual_drift(self):
+        root = self._make_root(t=25)
+        # Case 1: Immediate step drop right after seam (like Shot 75 step 12)
+        v_step = root.clone()
+        v_step[:, 2:3, 7:] -= 0.25
+        v_step[:, 9:10, 7:] -= 0.15
+        out_step, st_step = apply_pure_3d_rgb_photo_anchor(
+            v_step, root, prefix_steps=7, strength=0.85, ramp_steps=4, seam_adaptive=True
+        )
+        self.assertTrue(st_step["applied"])
+        norms_step = (out_step - v_step)[0, :, 7:].abs().mean(dim=(0, 2, 3))
+        self.assertGreaterEqual(norms_step[0].item(), norms_step[5].item() * 0.85)
+
+        # Case 2: Gradual drift (t=0 matches root, drift starts at t>=3)
+        v_grad = root.clone()
+        v_grad[:, 2:3, 10:] -= 0.25
+        v_grad[:, 9:10, 10:] -= 0.15
+        out_grad, st_grad = apply_pure_3d_rgb_photo_anchor(
+            v_grad, root, prefix_steps=7, strength=0.85, ramp_steps=4, seam_adaptive=True
+        )
+        self.assertTrue(st_grad["applied"])
+        norms_grad = (out_grad - v_grad)[0, :, 7:].abs().mean(dim=(0, 2, 3))
+        self.assertLessEqual(norms_grad[0].item(), norms_grad[5].item() * 0.25)
+
 
 if __name__ == "__main__":
     unittest.main()

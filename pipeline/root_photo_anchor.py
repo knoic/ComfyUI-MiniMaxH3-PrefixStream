@@ -50,6 +50,43 @@ def _extract_video_tensor(obj: Any) -> Optional[torch.Tensor]:
     return extract_video_tensor(obj)
 
 
+def _apply_seam_adaptive_ramp(
+    w: torch.Tensor,
+    v_rgb: torch.Tensor,
+    ref_q50_by_p0: Dict[bool, torch.Tensor],
+    body_def_by_p0: Dict[bool, float],
+    p_steps: int,
+    ramp_steps: int,
+    left_edge: bool = True,
+    right_edge: bool = False,
+) -> torch.Tensor:
+    body_t = int(v_rgb.shape[2])
+    rn = min(max(0, int(ramp_steps)), body_t)
+    if rn <= 0 or not ref_q50_by_p0:
+        return w
+    q_half = torch.tensor(0.50, device=v_rgb.device, dtype=torch.float32)
+
+    def _lift_step(t_idx: int) -> None:
+        is_p0 = ((p_steps + t_idx) % 5 == 0)
+        if is_p0 not in ref_q50_by_p0:
+            return
+        step_q50 = torch.quantile(v_rgb[0, :, t_idx].reshape(3, -1), q_half, dim=1)
+        step_def = float((ref_q50_by_p0[is_p0] - step_q50).mean().item())
+        b_def = body_def_by_p0[is_p0]
+        if abs(b_def) > 1e-4 and (step_def * b_def) > 0.0:
+            actual_frac = min(1.0, max(0.0, step_def / b_def))
+            if actual_frac > float(w[t_idx].item()):
+                w[t_idx] = actual_frac
+
+    if left_edge:
+        for t_idx in range(rn):
+            _lift_step(t_idx)
+    if right_edge:
+        for offset in range(rn):
+            _lift_step(body_t - 1 - offset)
+    return w
+
+
 def apply_pure_3d_rgb_photo_anchor(
     video_latent: torch.Tensor,
     root_video: Any,
@@ -58,6 +95,7 @@ def apply_pure_3d_rgb_photo_anchor(
     ramp_steps: int = DEFAULT_ROOT_PHOTO_RAMP_STEPS,
     same_scene_verified: bool = False,
     spatial_field_strength: float = DEFAULT_SPATIAL_FIELD_STRENGTH,
+    seam_adaptive: bool = False,
 ) -> Tuple[torch.Tensor, Dict[str, Any]]:
     """Apply same-sign highlight-guarded pure 3D-RGB photometric anchoring.
 
@@ -98,6 +136,8 @@ def apply_pure_3d_rgb_photo_anchor(
     q_levels = torch.tensor([0.10, 0.50, 0.90], device=device, dtype=torch.float32)
     delta_rgb = torch.zeros_like(v_rgb)
     applied_any = False
+    ref_q50_by_p0: Dict[bool, torch.Tensor] = {}
+    body_def_by_p0: Dict[bool, float] = {}
 
     # 21D scene-change guard matching closed_loop_21d_anchor so cross-scene transitions
     # with similar average luminance (e.g. corridor -> bamboo forest) never inherit root color casts.
@@ -156,6 +196,8 @@ def apply_pure_3d_rgb_photo_anchor(
         q50_v_view = q50_v.view(1, 3, 1, 1, 1)
         delta_rgb[:, :, b_idx] = (scale - 1.0) * (v_rgb[:, :, b_idx] - q50_v_view) + shift
         applied_any = True
+        ref_q50_by_p0[is_p0] = q50_r
+        body_def_by_p0[is_p0] = float(d_mid.mean().item())
 
     if not applied_any:
         # Still check zero-mean spatial field anchor only on closely matched same-scene frames
@@ -194,6 +236,10 @@ def apply_pure_3d_rgb_photo_anchor(
         return video_latent, skip_stats
 
     w = cosine_seam_ramp(body_t, ramp_steps, device)
+    if seam_adaptive:
+        w = _apply_seam_adaptive_ramp(
+            w, v_rgb, ref_q50_by_p0, body_def_by_p0, p_steps=p_steps, ramp_steps=ramp_steps, left_edge=True
+        )
     delta_rgb = delta_rgb * w.view(1, 1, body_t, 1, 1)
 
     delta_24 = torch.einsum("bcthw,cd->bdthw", delta_rgb, p_mat)
@@ -214,6 +260,7 @@ def attach_root_photo_anchor_wrapper(
     strength: float = DEFAULT_ROOT_PHOTO_STRENGTH,
     ramp_steps: int = DEFAULT_ROOT_PHOTO_RAMP_STEPS,
     same_scene_verified: bool = False,
+    seam_adaptive: bool = True,
 ) -> Any:
     """Attach (or clear when disabled) the pure 3D-RGB photometric anchor OUTER_SAMPLE wrapper."""
     cloned = model_patcher.clone() if hasattr(model_patcher, "clone") else model_patcher
@@ -236,6 +283,7 @@ def attach_root_photo_anchor_wrapper(
     p_str = float(strength)
     p_ramp = max(1, int(ramp_steps))
     p_verified = bool(same_scene_verified)
+    p_seam_adaptive = bool(seam_adaptive)
 
     def _outer_wrapper(executor, *args, **kwargs):
         out = executor(*args, **kwargs)
@@ -258,6 +306,7 @@ def attach_root_photo_anchor_wrapper(
                     strength=p_str,
                     ramp_steps=p_ramp,
                     same_scene_verified=p_verified,
+                    seam_adaptive=p_seam_adaptive,
                 ),
             )
             if stats.get("applied"):
@@ -284,6 +333,7 @@ def apply_pass2_exposure_preserve(
     end_steps: Optional[int] = None,
     strength: float = DEFAULT_PASS2_PHOTO_STRENGTH,
     ramp_steps: int = 4,
+    seam_adaptive: bool = True,
 ) -> Tuple[torch.Tensor, Dict[str, Any]]:
     """Preserve exposure/tone from a clean reference latent strictly inside the 3D-RGB subspace.
 
@@ -329,6 +379,8 @@ def apply_pass2_exposure_preserve(
     q_levels = torch.tensor([0.10, 0.50, 0.90], device=device, dtype=torch.float32)
     delta_rgb = torch.zeros_like(v_rgb)
     applied_any = False
+    ref_q50_by_p0: Dict[bool, torch.Tensor] = {}
+    body_def_by_p0: Dict[bool, float] = {}
     r_all_idx = list(range(int(r_rgb.shape[2])))
 
     for is_p0 in (True, False):
@@ -359,6 +411,8 @@ def apply_pass2_exposure_preserve(
         slope = torch.where(centered <= 0.0, slope_lo, slope_hi)
         delta_rgb[:, :, b_idx] = eff_str * ((slope - 1.0) * centered + mid_shift)
         applied_any = True
+        ref_q50_by_p0[is_p0] = q50_r
+        body_def_by_p0[is_p0] = float(d_mid.mean().item())
 
     if not applied_any:
         return video_latent, skip_stats
@@ -368,6 +422,17 @@ def apply_pass2_exposure_preserve(
         w = w * cosine_seam_ramp(body_t, ramp_steps, device)
     if e_steps < total_t:
         w = w * torch.flip(cosine_seam_ramp(body_t, ramp_steps, device), dims=[0])
+    if seam_adaptive and (p_steps > 0 or e_steps < total_t):
+        w = _apply_seam_adaptive_ramp(
+            w,
+            v_rgb,
+            ref_q50_by_p0,
+            body_def_by_p0,
+            p_steps=p_steps,
+            ramp_steps=ramp_steps,
+            left_edge=(p_steps > 0),
+            right_edge=(e_steps < total_t),
+        )
     delta_rgb = delta_rgb * w.view(1, 1, body_t, 1, 1)
 
     delta_24 = torch.einsum("bcthw,cd->bdthw", delta_rgb, p_mat)

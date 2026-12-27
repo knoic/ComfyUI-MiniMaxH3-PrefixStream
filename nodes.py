@@ -580,9 +580,14 @@ def _talking_head_root_pass1(context, target_hw):
                 return None
             if key == src["clip_id"]:
                 p1 = context.get(PASS1_VIDEO_KEY)
+                if p1 is None:
+                    v_cand, _ = _unpack_latent(context)
+                    if torch.is_tensor(v_cand) and v_cand.ndim == 5 and tuple(v_cand.shape[3:]) == tuple(target_hw):
+                        p1 = v_cand
+                if p1 is None:
+                    p1 = _load_clip_pass1_video(project, key, target_hw=target_hw)
             else:
-                _, _, _, _, root_meta = load_clip_asset(project, key)
-                p1 = root_meta.get(PASS1_VIDEO_KEY)
+                p1 = _load_clip_pass1_video(project, key, target_hw=target_hw)
             if not torch.is_tensor(p1) or p1.ndim != 5 or tuple(p1.shape[3:]) != tuple(target_hw):
                 return None
             length = min(int(limit), p1.shape[2]) if limit is not None else p1.shape[2]
@@ -604,18 +609,24 @@ def _load_clip_pass1_video(project, clip_id, expected_t=None, target_hw=None):
     """Best-effort loader for a Clip Bin entry's cached native Pass-1 video latent."""
     if not project or not clip_id:
         return None
+    p1 = None
     try:
-        _, _, _, _, meta = load_clip_asset(project, clip_id)
-        p1 = meta.get(PASS1_VIDEO_KEY)
-        if not torch.is_tensor(p1) or p1.ndim != 5:
-            return None
-        if expected_t is not None and int(p1.shape[2]) != int(expected_t):
-            return None
-        if target_hw is not None and tuple(p1.shape[3:]) != tuple(target_hw):
-            return None
-        return p1
+        p1, _, _, _, _, _ = load_clip_pass_pair(project, clip_id)
     except Exception:
+        p1 = None
+    if not torch.is_tensor(p1) or p1.ndim != 5:
+        try:
+            _, _, _, _, meta = load_clip_asset(project, clip_id)
+            p1 = meta.get(PASS1_VIDEO_KEY)
+        except Exception:
+            return None
+    if not torch.is_tensor(p1) or p1.ndim != 5:
         return None
+    if expected_t is not None and int(p1.shape[2]) != int(expected_t):
+        return None
+    if target_hw is not None and tuple(p1.shape[3:]) != tuple(target_hw):
+        return None
+    return p1
 
 
 def _load_clip_pass2_video(project, clip_id, expected_t=None, max_steps=None):
