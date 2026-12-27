@@ -13,7 +13,7 @@
 
 [English](README_EN.md) · [节点指南](docs/USER_GUIDE_CN.md) · [提示词指南](docs/PROMPT_GUIDE_CN.md) · [防劣化架构与实测](docs/ANTI_DEGRADATION_V210_CN.md) · [更新日志](CHANGELOG.md)
 
-[效果演示](#demo) · [快速开始](#installation) · [续写预设](#presets) · [故事板与编辑](#storyboard) · [文档与更新](#docs) · [致谢](#acknowledgements)
+[效果演示](#demo) · [快速开始](#installation) · [续写预设](#presets) · [二采高清](#two-pass) · [故事板与编辑](#storyboard) · [文档与更新](#docs) · [致谢](#acknowledgements)
 
 ![PrefixStream 工作流总览：生成首个镜头、逐段续写、分叉并导出](assets/readme/overview-zh.gif)
 
@@ -85,12 +85,13 @@ pip install -r requirements.txt
 详细接线与端口说明见 [节点与操作指南](docs/USER_GUIDE_CN.md#核心节点与接线)。
 
 <details>
-<summary>6 个核心节点清单、自定义媒体库目录与本地测试</summary>
+<summary>核心节点清单、自定义媒体库目录与本地测试</summary>
 
 | 节点 | 分类 | 用途 |
 | :--- | :--- | :--- |
 | **`MiniMax H3 Continuation Config`** | `MiniMaxH3/PrefixStream` | 选择续写预设与重叠帧数 |
 | **`MiniMax H3 Continuation Applier`** | `MiniMaxH3/PrefixStream` | 注入上一段上下文与防劣化锚点 |
+| **`MiniMax H3 Second Pass (Upscale & Refine)`** | `MiniMaxH3/PrefixStream` | 衔接一采与二采，自动回填高清前缀并按状态锁音频 |
 | **`MiniMax H3 Context AV VAE Decode`** | `MiniMaxH3/PrefixStream` | 实时预览本次新增画面与声音 |
 | **`MiniMax H3 Clip Bin Tree Picker`** | `MiniMaxH3/ClipBin` | 管理故事板、导入视频、选定续写/导出路线 |
 | **`MiniMax H3 Clip Bin Saver (PrefixStream)`** | `MiniMaxH3/ClipBin` | 保存生成片段到项目媒体库 |
@@ -130,6 +131,23 @@ pip install -r requirements.txt
 ## 故事板与编辑功能
 
 2D Canvas 故事板支持关系树 / 卡片流切换、中段截断分叉、切镜新场景、片段原地改名与仅导出成片。
+
+<a id="two-pass"></a>
+
+### 二采高清精修与一键补二采
+
+完整支持 MiniMax H3 主流的 **3 种二采调度**以及故事板 **叠卡翻转 / 卷帘对比 / 卡片角标一键「↑ 补2采」**。
+
+![MiniMax H3 二采三种模式、双文件隔离续写、叠卡对比与一键补二采演示](assets/readme/two-pass-zh.gif)
+
+| 模式 | 示例工作流 | Sigma 路径 | 音频与落库 |
+| :--- | :--- | :--- | :--- |
+| **模式 1 · 完整一采 + 超分精修（推荐）** | [`TwoPass.json`](examples/MiniMaxH3_PrefixStream_TwoPass.json) | `1→0` 出干净 `x0` → 超分 → 重加噪 `0.x→0` | 自动落库干净一采；`Auto` 锁一采音专注提锐 |
+| **模式 2 · 截断 `x0` 极速超分（LBH / Spark-H3）** | [`TwoPass_TruncatedX0.json`](examples/MiniMaxH3_PrefixStream_TwoPass_TruncatedX0.json) | `SplitSigmas(4)` 取 `denoised_output` → 超分 → `0.9035→0` | 跳过半成品落库；收尾存 HD 并派生收敛低清 |
+| **模式 3 · 连续切分换模（SplitWarmup）** | [`TwoPass_SplitWarmup.json`](examples/MiniMaxH3_PrefixStream_TwoPass_SplitWarmup.json) | `SplitSigmas` `1→0.x` → `DisableNoise` `0.x→0`（`1.0×`） | 支持 `pass2_model` 换模；自动防拆防解码噪点 |
+
+- **磁盘双文件隔离 & 无损续写**：`latent.safetensors` 严格只存一采低清，`pass2_latent.safetensors` 独立存二采高清；续写段自动复用父段一采低清并**原样回填父段高清前缀**（`prefix_max_err = 0.0`），双端口（`Latent` 槽位 0 / `二采 Latent` 槽位 7·8）完全兼容三方节点。
+- **卡片快捷交互**：`2采 HD` 叠卡点击 `⇄` 或露边一键翻转底卡、详情页支持按需解码一采并卷帘/并排对比；**任意仅 `1采` 卡片悬停右上角即变为青绿色「↑ 补2采」按钮，单击直接锁定补跑二采（免去切换左栏，再次点击取消）**。
 
 <a id="mask-edit"></a>
 

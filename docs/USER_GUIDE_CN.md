@@ -86,16 +86,24 @@
 
 ## 二采（放大精修 / 分段采样）
 
-支持两种零冗余接法，旧版单采工作流完全兼容：
+![MiniMax H3 二采三种模式、双文件隔离续写、叠卡对比与一键补二采演示](../assets/readme/two-pass-zh.gif)
+
+支持零冗余多模式接法，旧版单采工作流完全兼容：
 
 - **同分辨率二采（零新增节点）**：复用现有 `Continuation Applier`，将调度用 `SplitSigmas` 拆分为一采/二采两段即可；所有 `OUTER_SAMPLE` 锚点仅在 `sigma_end = 0` 的终采阶段执行，避免中段误校正。
 - **二采 3 种模式示例工作流（均采用单总线 + 单归档器 5 区布局）**：
-  1. **模式 1（默认推荐）[`MiniMaxH3_PrefixStream_TwoPass.json`](../examples/MiniMaxH3_PrefixStream_TwoPass.json)**：完整一采 `1→0` + 超分重加噪二采。`MiniMaxSecondPassPrepare` 自动落库干净一采 `latent.safetensors`，Auto 锁音频专注细化画面；支持左侧 `1采草稿 / 1+2采高清 / 补跑2采` 切换。
+  1. **模式 1（默认推荐）[`MiniMaxH3_PrefixStream_TwoPass.json`](../examples/MiniMaxH3_PrefixStream_TwoPass.json)**：完整一采 `1→0` + 超分重加噪二采。`MiniMaxSecondPassPrepare` 自动落库干净一采 `latent.safetensors`，`Auto` 锁音频专注细化画面；支持左侧 `1采草稿 / 1+2采高清 / 补跑2采` 切换。
   2. **模式 2（LBH / Spark-H3 极速截断超分）[`MiniMaxH3_PrefixStream_TwoPass_TruncatedX0.json`](../examples/MiniMaxH3_PrefixStream_TwoPass_TruncatedX0.json)**：`BasicScheduler(8步)+SplitSigmas(4)` 取 `denoised_output`（干净 `x0` 预测）超分后接 `ManualSigmas (0.9035→0.0)` 重加噪音画联合精修。自动跳过半成品落库，最终由归档器同时保存高清 `pass2_latent.safetensors` 并派生收敛后的低清 `latent.safetensors`。
   3. **模式 3（严格连续切分 / Warmup 换模）[`MiniMaxH3_PrefixStream_TwoPass_SplitWarmup.json`](../examples/MiniMaxH3_PrefixStream_TwoPass_SplitWarmup.json)**：`SplitSigmas` 切分 `1→0.x` 与 `0.x→0`，二采接 `DisableNoise` 同分（`upscale_factor=1.0`）续跑并可挂 `pass2_model` 换模。自动跳过带噪中间态落库，并禁用 `pass1_only / pass2_only` 强拆以防解码纯噪点。
-  - **双端口三方兼容**：媒体库 `Latent`（槽位 0）严格输出纯净一采，`二采 Latent`（普通 Picker 槽位 7、TreePicker 槽位 8）输出二采高清（无二采自动回退一采），方便单独接给任意三方节点。
-  3. **媒体库三态与原地高亮**：检测到二采节点时，左侧自动显示 **`1采草稿` / `1+2采高清` / `补跑2采`**、卡片 `1采 / 2采 HD` 角标与筛选；切到 **`补跑2采`** 时目标卡片原地青色高亮（不显示“下一段”幽灵卡），排队会自动跳过一采区与 `Saver1` 原地升级。
-  4. **音频策略 `Auto`**：一采已收尾到 `sigma = 0` 时自动锁定全部一采音频专注细化画面；`SplitSigmas` 中段分拆时继续音画联合去噪。
+- **二采清晰度调度建议（`ManualSigmas`）**：
+  - H3 默认 `shift=12`，`BasicScheduler(simple, 4, 0.45)` 实际输出 `[0.9231, 0.8780, 0.8000, 0.6316, 0.0]`，低噪细节段只剩 1 步易偏软发糊。
+  - 推荐改用 `ManualSigmas` 补出低噪步：`0.9035, 0.8000, 0.6316, 0.3158, 0.0000`（1.5× 放大同耗时）或 `0.8500, 0.6800, 0.4200, 0.2000, 0.0000`（偏保构图提锐）。
+- **双端口三方兼容**：媒体库 `Latent`（槽位 0）严格输出纯净一采，`二采 Latent`（普通 Picker 槽位 7、TreePicker 槽位 8）输出二采高清（无二采自动回退一采），方便单独接给任意三方节点。
+- **卡片叠层翻转、按需对比与一键「↑ 补2采」**：
+  - 左侧自动显示 **`1采草稿` / `1+2采高清` / `补跑2采`**、卡片 `1采 / 2采 HD` 角标与筛选。
+  - `2采 HD` 卡片为叠卡显示，点击右下 **`⇄`** 或左上露边即可翻转查看底卡，点右上角标直接进入卷帘/并排对比（一采默认仅存 Latent 省磁盘，详情页支持一键按需解码）。
+  - **一键补二采**：当工作流中存在活跃的 `MiniMaxSecondPassPrepare` 且非遮罩模式、非 `split_warmup` 镜头时，**悬停任意仅 `1采` 卡片右上角角标即变为青绿色「↑ 补2采」按钮，单击直接切换为 `补跑2采` 并锁定该镜头（排队即原地升级，无需去左栏切换；再次点击取消并恢复 `1+2采高清`）**。
+- **音频策略 `Auto`**：一采已收尾到 `sigma = 0` 时自动锁定全部一采音频专注细化画面；`SplitSigmas` 中段分拆时继续音画联合去噪。
 
 ## 导出成片
 

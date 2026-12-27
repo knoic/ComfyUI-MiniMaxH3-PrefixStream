@@ -13,7 +13,7 @@ Extend synchronized video and audio clip by clip with Native Masked AV. Continuo
 
 [简体中文](README.md) · [Node Guide](docs/USER_GUIDE_EN.md) · [Prompt Guide](docs/PROMPT_GUIDE_EN.md) · [Anti-Degradation & Benchmarks](docs/ANTI_DEGRADATION_V210_EN.md) · [Changelog](CHANGELOG.md)
 
-[Demo](#demo) · [Quick Start](#installation) · [Presets](#presets) · [Storyboard & Editing](#storyboard) · [Docs & Updates](#docs) · [Acknowledgements](#acknowledgements)
+[Demo](#demo) · [Quick Start](#installation) · [Presets](#presets) · [Two-Pass HD](#two-pass) · [Storyboard & Editing](#storyboard) · [Docs & Updates](#docs) · [Acknowledgements](#acknowledgements)
 
 ![PrefixStream workflow overview: generate clips, branch mid-shot and export a selected route](assets/readme/overview-en.gif)
 
@@ -85,12 +85,13 @@ Restart ComfyUI and drag one of the example workflows onto the canvas:
 See the [Node Guide](docs/USER_GUIDE_EN.md#core-nodes-and-wiring) for full port tables and wiring details.
 
 <details>
-<summary>Core 6 nodes, custom media library directory, and local tests</summary>
+<summary>Core nodes, custom media library directory, and local tests</summary>
 
 | Node | Category | Purpose |
 | :--- | :--- | :--- |
 | **`MiniMax H3 Continuation Config`** | `MiniMaxH3/PrefixStream` | Choose a continuation preset and overlap length |
 | **`MiniMax H3 Continuation Applier`** | `MiniMaxH3/PrefixStream` | Inject parent context and anti-degradation anchors |
+| **`MiniMax H3 Second Pass (Upscale & Refine)`** | `MiniMaxH3/PrefixStream` | Bridge Pass 1 and Pass 2 with exact HD prefix restoration |
 | **`MiniMax H3 Context AV VAE Decode`** | `MiniMaxH3/PrefixStream` | Preview newly generated video and audio |
 | **`MiniMax H3 Clip Bin Tree Picker`** | `MiniMaxH3/ClipBin` | Manage storyboard, import clips, choose routes |
 | **`MiniMax H3 Clip Bin Saver (PrefixStream)`** | `MiniMaxH3/ClipBin` | Archive generated clips into the project library |
@@ -130,6 +131,23 @@ Pick a preset in **`MiniMax H3 Continuation Config`** based on your shot type (t
 ## Storyboard & Editing
 
 The 2D Canvas storyboard supports Tree / Card views, mid-clip branching, scene cuts, in-place clip renaming, and export-only rendering.
+
+<a id="two-pass"></a>
+
+### Two-Pass HD Refine & Quick Upgrade
+
+Full support for all **3 mainstream MiniMax H3 two-pass schedules** and storyboard **stack flipping, wipe compare, and one-click `↑ P2` card badges**.
+
+![MiniMax H3 Two-Pass modes, disk isolation, stack flip compare, and one-click upgrade](assets/readme/two-pass-en.gif)
+
+| Mode | Workflow | Sigma Path | Audio & Archiving |
+| :--- | :--- | :--- | :--- |
+| **Mode 1 · Full Pass 1 + Upscale (Recommended)** | [`TwoPass.json`](examples/MiniMaxH3_PrefixStream_TwoPass.json) | `1→0` clean `x0` → Upscale → Re-noise `0.x→0` | Auto-checkpoints clean Pass 1; `Auto` locks P1 audio |
+| **Mode 2 · Truncated `x0` Upscale (LBH / Spark-H3)** | [`TwoPass_TruncatedX0.json`](examples/MiniMaxH3_PrefixStream_TwoPass_TruncatedX0.json) | `SplitSigmas(4)` `denoised_output` → Upscale → `0.9035→0` | Skips draft save; writes HD + derived converged low-res |
+| **Mode 3 · Continuous Split / Warmup Swap** | [`TwoPass_SplitWarmup.json`](examples/MiniMaxH3_PrefixStream_TwoPass_SplitWarmup.json) | `SplitSigmas` `1→0.x` → `DisableNoise` `0.x→0` (`1.0×`) | Optional `pass2_model` swap; guards against mid-noise decode |
+
+- **Disk isolation & bit-exact continuations**: `latent.safetensors` stays strictly low-res Pass 1 while `pass2_latent.safetensors` stores HD Pass 2. Continuations reuse parent low-res for Pass 1 and restore the exact parent HD prefix (`prefix_max_err = 0.0`) for Pass 2; dual ports (`Latent` slot 0 / `Pass 2 Latent` slot 7·8) keep third-party nodes compatible.
+- **Card shortcuts**: Click `⇄` or the peeking rim on `P2 HD` stacks to flip to the Pass-1 draft, decode on demand in the modal for wipe/side-by-side comparison, or **hover any `P1` badge to reveal the teal `↑ P2` shortcut and arm in-place Pass-2 upgrade with one click (click again to cancel)**.
 
 <a id="mask-edit"></a>
 
