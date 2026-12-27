@@ -150,11 +150,16 @@ def apply_pure_3d_rgb_photo_anchor(
         if scene_guard <= 1e-4:
             return video_latent, skip_stats
 
+    phase_entries = []
+    phase_ok = True
     for is_p0 in (True, False):
-        r_idx = [t for t in range(int(r_rgb.shape[2])) if ((t % 5 == 0) == is_p0)]
         b_idx = [t for t in range(body_t) if (((p_steps + t) % 5 == 0) == is_p0)]
-        if not r_idx or not b_idx:
+        if not b_idx:
             continue
+        r_idx = [t for t in range(int(r_rgb.shape[2])) if ((t % 5 == 0) == is_p0)]
+        if not r_idx:
+            phase_ok = False
+            break
 
         qr = torch.quantile(r_rgb[0, :, r_idx].reshape(3, -1), q_levels, dim=1)  # [3, 3]
         qv = torch.quantile(v_rgb[0, :, b_idx].reshape(3, -1), q_levels, dim=1)  # [3, 3]
@@ -166,7 +171,8 @@ def apply_pure_3d_rgb_photo_anchor(
         if luma_gap > 0.35:
             eff_str *= max(0.0, 1.0 - (luma_gap - 0.35) / 0.25)
         if eff_str <= 1e-4:
-            continue
+            phase_ok = False
+            break
 
         d_mid = q50_r - q50_v
         d_hi = q90_r - q90_v
@@ -175,29 +181,57 @@ def apply_pure_3d_rgb_photo_anchor(
         same_pos = (d_mid > 0.0) & (d_hi > 0.0)
         same_neg = (d_mid < 0.0) & (d_hi < 0.0)
         if not (bool(same_pos.all()) or bool(same_neg.all())):
-            continue
+            phase_ok = False
+            break
         chroma_gap = float((d_mid - d_mid.mean()).abs().max().item())
         if chroma_gap > 0.06:
             eff_str *= max(0.0, 1.0 - (chroma_gap - 0.06) / 0.06)
         if eff_str <= 1e-4:
-            continue
-        same_sign = same_pos | same_neg
+            phase_ok = False
+            break
+        phase_entries.append({
+            "is_p0": is_p0,
+            "b_idx": b_idx,
+            "q10_r": q10_r,
+            "q50_r": q50_r,
+            "q90_r": q90_r,
+            "q10_v": q10_v,
+            "q50_v": q50_v,
+            "q90_v": q90_v,
+            "d_mid": d_mid,
+            "d_hi": d_hi,
+            "same_pos": same_pos,
+            "same_neg": same_neg,
+            "eff_str": eff_str,
+        })
 
-        raw_shift = torch.where(
-            same_pos,
-            torch.minimum(d_mid, d_hi).clamp(0.0, 0.18),
-            torch.where(same_neg, torch.maximum(d_mid, d_hi).clamp(-0.18, 0.0), torch.zeros_like(d_mid)),
-        )
-        span_r = (q90_r - q10_r).clamp_min(1e-3)
-        span_v = (q90_v - q10_v).clamp_min(1e-3)
-        raw_scale = torch.where(same_sign, (span_r / span_v).clamp(0.92, 1.12), torch.ones_like(d_mid))
-        scale = (1.0 + eff_str * (raw_scale - 1.0)).view(1, 3, 1, 1, 1)
-        shift = (eff_str * raw_shift).view(1, 3, 1, 1, 1)
-        q50_v_view = q50_v.view(1, 3, 1, 1, 1)
-        delta_rgb[:, :, b_idx] = (scale - 1.0) * (v_rgb[:, :, b_idx] - q50_v_view) + shift
-        applied_any = True
-        ref_q50_by_p0[is_p0] = q50_r
-        body_def_by_p0[is_p0] = float(d_mid.mean().item())
+    if phase_ok and phase_entries:
+        all_pos = all(bool(e["same_pos"].all()) for e in phase_entries)
+        all_neg = all(bool(e["same_neg"].all()) for e in phase_entries)
+        shared_eff_str = min(e["eff_str"] for e in phase_entries)
+        if (all_pos or all_neg) and shared_eff_str > 1e-4:
+            for e in phase_entries:
+                same_pos = e["same_pos"]
+                same_neg = e["same_neg"]
+                same_sign = same_pos | same_neg
+                d_mid = e["d_mid"]
+                d_hi = e["d_hi"]
+                raw_shift = torch.where(
+                    same_pos,
+                    torch.minimum(d_mid, d_hi).clamp(0.0, 0.18),
+                    torch.where(same_neg, torch.maximum(d_mid, d_hi).clamp(-0.18, 0.0), torch.zeros_like(d_mid)),
+                )
+                span_r = (e["q90_r"] - e["q10_r"]).clamp_min(1e-3)
+                span_v = (e["q90_v"] - e["q10_v"]).clamp_min(1e-3)
+                raw_scale = torch.where(same_sign, (span_r / span_v).clamp(0.92, 1.12), torch.ones_like(d_mid))
+                scale = (1.0 + shared_eff_str * (raw_scale - 1.0)).view(1, 3, 1, 1, 1)
+                shift = (shared_eff_str * raw_shift).view(1, 3, 1, 1, 1)
+                q50_v_view = e["q50_v"].view(1, 3, 1, 1, 1)
+                b_idx = e["b_idx"]
+                delta_rgb[:, :, b_idx] = (scale - 1.0) * (v_rgb[:, :, b_idx] - q50_v_view) + shift
+                applied_any = True
+                ref_q50_by_p0[e["is_p0"]] = e["q50_r"]
+                body_def_by_p0[e["is_p0"]] = float(d_mid.mean().item())
 
     if not applied_any:
         # Still check zero-mean spatial field anchor only on closely matched same-scene frames
@@ -388,13 +422,14 @@ def apply_pass2_exposure_preserve(
     ref_q50_by_p0: Dict[bool, torch.Tensor] = {}
     body_def_by_p0: Dict[bool, float] = {}
 
+    phase_entries = []
     for is_p0 in (True, False):
         b_idx = [t for t in range(body_t) if (((p_steps + t) % 5 == 0) == is_p0)]
         if not b_idx:
             continue
         r_idx = [t for t, ph in enumerate(r_phase_list) if ((ph == 0) == is_p0)]
         if not r_idx:
-            continue
+            return video_latent, skip_stats
 
         qr = torch.quantile(r_rgb[0, :, r_idx].reshape(3, -1), q_levels, dim=1)
         qv = torch.quantile(v_rgb[0, :, b_idx].reshape(3, -1), q_levels, dim=1)
@@ -402,13 +437,37 @@ def apply_pass2_exposure_preserve(
         q10_v, q50_v, q90_v = qv[0], qv[1], qv[2]
 
         d_mid = q50_r - q50_v
-        chroma_gap = float((d_mid - d_mid.mean()).abs().max().item())
+        luma_gap = float((q50_v - q50_r).abs().mean().item())
         eff_str = eff_base_str
+        if luma_gap > 0.35:
+            eff_str *= max(0.0, 1.0 - (luma_gap - 0.35) / 0.25)
+        chroma_gap = float((d_mid - d_mid.mean()).abs().max().item())
         if chroma_gap > 0.08:
             eff_str *= max(0.0, 1.0 - (chroma_gap - 0.08) / 0.08)
-        if eff_str <= 1e-4:
-            continue
+        phase_entries.append({
+            "is_p0": is_p0,
+            "b_idx": b_idx,
+            "q10_r": q10_r,
+            "q50_r": q50_r,
+            "q90_r": q90_r,
+            "q10_v": q10_v,
+            "q50_v": q50_v,
+            "q90_v": q90_v,
+            "d_mid": d_mid,
+            "eff_str": eff_str,
+        })
 
+    if not phase_entries:
+        return video_latent, skip_stats
+    shared_eff_str = min(e["eff_str"] for e in phase_entries)
+    if shared_eff_str <= 1e-4:
+        return video_latent, skip_stats
+
+    for e in phase_entries:
+        b_idx = e["b_idx"]
+        q10_r, q50_r, q90_r = e["q10_r"], e["q50_r"], e["q90_r"]
+        q10_v, q50_v, q90_v = e["q10_v"], e["q50_v"], e["q90_v"]
+        d_mid = e["d_mid"]
         mid_shift = d_mid.clamp(-0.22, 0.22).view(1, 3, 1, 1, 1)
         slope_lo = ((q50_r - q10_r).clamp_min(1e-3) / (q50_v - q10_v).clamp_min(1e-3)).clamp(0.85, 1.15).view(1, 3, 1, 1, 1)
         slope_hi = ((q90_r - q50_r).clamp_min(1e-3) / (q90_v - q50_v).clamp_min(1e-3)).clamp(0.85, 1.15).view(1, 3, 1, 1, 1)
@@ -416,10 +475,10 @@ def apply_pass2_exposure_preserve(
         x_b = v_rgb[:, :, b_idx]
         centered = x_b - q50_v_view
         slope = torch.where(centered <= 0.0, slope_lo, slope_hi)
-        delta_rgb[:, :, b_idx] = eff_str * ((slope - 1.0) * centered + mid_shift)
+        delta_rgb[:, :, b_idx] = shared_eff_str * ((slope - 1.0) * centered + mid_shift)
         applied_any = True
-        ref_q50_by_p0[is_p0] = q50_r
-        body_def_by_p0[is_p0] = float(d_mid.mean().item())
+        ref_q50_by_p0[e["is_p0"]] = q50_r
+        body_def_by_p0[e["is_p0"]] = float(d_mid.mean().item())
 
     if not applied_any:
         return video_latent, skip_stats

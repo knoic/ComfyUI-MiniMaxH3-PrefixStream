@@ -357,7 +357,7 @@ class TestRootPhotoAnchor(unittest.TestCase):
             out_gap = float((ref_rgb[:, :, t] - out_rgb[:, :, t]).mean().abs().item())
             self.assertLess(out_gap, in_gap * 0.45, msg=f"non-p0 step {t} did not lift: in_gap={in_gap:.4f} out_gap={out_gap:.4f}")
 
-        # Anchor slice with ONLY non-p0 phases must leave phase-0 body steps completely untouched (no unsafe fallback).
+        # Anchor slice with ONLY non-p0 phases must refuse partial-phase shift so p0 never strobes dark.
         non_p0_ref = v_ref[:, :, 1:4]
         non_p0_phases = (1, 2, 3)
         out_np0, st_np0 = apply_pass2_exposure_preserve(
@@ -369,9 +369,49 @@ class TestRootPhotoAnchor(unittest.TestCase):
             ramp_steps=4,
             ref_phases=non_p0_phases,
         )
-        self.assertTrue(st_np0["applied"])
-        for t in (5, 10, 15, 20, 25, 30):
-            self.assertTrue(torch.equal(out_np0[:, :, t], v_in[:, :, t]), msg=f"phase-0 step {t} altered without p0 ref")
+        self.assertFalse(st_np0["applied"])
+        self.assertTrue(torch.equal(out_np0, v_in))
+
+    def test_phase_asymmetric_guard_never_creates_17f_strobe(self):
+        from pipeline.subspace_ops import get_subspace_ops
+
+        root = self._make_root(t=32, h=8, w=8)
+        _, _, f_mat, p_mat = get_subspace_ops(torch.device("cpu"))
+        r_rgb = torch.einsum("bdthw,dc->bcthw", root, f_mat)
+        # Replicate Shot 76 P1: phase-0 steps drop uniformly in both median and highlight (same_pos=True),
+        # while non-p0 steps drop in median but rise in green highlight (d_hi[1] < 0 -> same_pos=False).
+        v_rgb = r_rgb.clone()
+        for t in range(12, 32):
+            if t % 5 == 0:
+                v_rgb[:, :, t] -= 0.08
+            else:
+                v_rgb[:, :, t] -= 0.05
+                hi_mask = v_rgb[:, 1, t] > torch.quantile(v_rgb[:, 1, t].reshape(-1), 0.75)
+                v_rgb[:, 1, t] = torch.where(hi_mask, v_rgb[:, 1, t] + 0.12, v_rgb[:, 1, t])
+        v = root + torch.einsum("bcthw,cd->bdthw", v_rgb - r_rgb, p_mat)
+
+        out_no_sf, st_no_sf = apply_pure_3d_rgb_photo_anchor(
+            v, root, prefix_steps=12, strength=0.85, ramp_steps=4, seam_adaptive=True, spatial_field_strength=0.0
+        )
+        self.assertFalse(st_no_sf["applied"])
+        self.assertTrue(torch.equal(out_no_sf, v))
+
+        out_sf, _ = apply_pure_3d_rgb_photo_anchor(
+            v, root, prefix_steps=12, strength=0.85, ramp_steps=4, seam_adaptive=True
+        )
+        d_rgb = torch.einsum("bdthw,dc->bcthw", out_sf - v, f_mat)
+        p0_idx = [t for t in range(12, 32) if t % 5 == 0]
+        np0_idx = [t for t in range(12, 32) if t % 5 != 0]
+        p0_mean = float(d_rgb[:, :, p0_idx].mean().item())
+        np0_mean = float(d_rgb[:, :, np0_idx].mean().item())
+        self.assertLess(abs(p0_mean - np0_mean), 1e-4)
+
+        # Scene-cut guard on apply_pass2_exposure_preserve: luma_gap > 0.60 tapers to applied=False.
+        cut_rgb = torch.full((1, 3, 25, 8, 8), -0.75, dtype=torch.float32)
+        v_cut = root[:, :, :25] + torch.einsum("bcthw,cd->bdthw", cut_rgb, p_mat)
+        out_cut, st_cut = apply_pass2_exposure_preserve(v_cut, root[:, :, :25], prefix_steps=0, strength=0.85)
+        self.assertFalse(st_cut["applied"])
+        self.assertTrue(torch.equal(out_cut, v_cut))
 
 
 if __name__ == "__main__":

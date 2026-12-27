@@ -1709,6 +1709,101 @@ class TestTwoPass(unittest.TestCase):
             got_child = nodes._talking_head_root_pass1(ctx_child, (12, 18))
         self.assertTrue(got_child is not None and torch.equal(got_child, p1_root))
 
+    def test_bridge_audit_skip_steps_mutual_exclusion_and_short_prefix(self):
+        from engine.h3_grid import KVCacheConfig
+        from pipeline import latent_stitcher as ls
+        from pipeline.root_photo_anchor import (
+            PASS2_PHOTO_ANCHOR_WRAPPER_KEY,
+            ROOT_PHOTO_ANCHOR_WRAPPER_KEY,
+            attach_root_photo_anchor_wrapper,
+        )
+        from pipeline.two_pass import set_model_two_pass_ctx
+
+        # 1. load_tail_connect_context and load_bridge_context expose right_skip_steps and right_phase.
+        rv, ra = _make_av_video_audio(t=22, h=8, w=12, audio_t=122, seed=201)
+        ov, oa = _make_av_video_audio(t=22, h=8, w=12, audio_t=122, seed=202)
+        lv, la = _make_av_video_audio(t=22, h=8, w=12, audio_t=122, seed=203)
+        lv[:, :, 15:22] = ov[:, :, :7]
+        ov[:, :, 15:22] = rv[:, :, :7]
+        lv_lat = nodes.pack_av_latent(lv, la)
+        ov_lat = nodes.pack_av_latent(ov, oa)
+        rv_lat = nodes.pack_av_latent(rv, ra)
+        idx_tail = {"clips": [{"clip_id": "rejoin", "parent_clip_id": None, "link_type": "continue"}]}
+        idx_br = {"clips": [
+            {"clip_id": "left", "parent_clip_id": None, "link_type": "continue"},
+            {"clip_id": "orig", "parent_clip_id": "left", "link_type": "continue", "parent_end_steps": 22, "minimax_prefix_frames": 22},
+            {"clip_id": "rejoin", "parent_clip_id": "orig", "link_type": "continue", "parent_end_steps": 22, "minimax_prefix_frames": 22},
+        ]}
+        with mock.patch.object(ls, "load_project_index", return_value=idx_tail), \
+             mock.patch.object(ls, "_load_lineage_entry", return_value=rv_lat):
+            tc = ls.load_tail_connect_context("P", None, "rejoin")
+        self.assertIn("right_skip_steps", tc)
+        self.assertIn("right_phase", tc)
+        self.assertEqual(tc["right_skip_steps"], 0)
+        self.assertEqual(tc["right_phase"], 0)
+
+        with mock.patch.object(ls, "load_project_index", return_value=idx_br), \
+             mock.patch.object(ls, "_load_lineage_entry", side_effect=[ov_lat, rv_lat]):
+            bc = ls.load_bridge_context("P", lv_lat, "orig", "rejoin", "left")
+        self.assertIn("right_skip_steps", bc)
+        self.assertIn("right_phase", bc)
+        self.assertEqual(bc["right_skip_steps"], 7)
+        self.assertEqual(bc["right_phase"], 2)
+
+        # 2. Bridge Pass 2: mutual exclusion when spectral_clamp > 0 vs enabled when spectral_clamp == 0.
+        prep = nodes.MiniMaxSecondPassPrepareNode()
+        v1_br, a1_br = _make_av_video_audio(t=22, h=8, w=12, audio_t=122, seed=204)
+        for clamp_val, expect_pass2_photo in ((0.5, False), (0.0, True)):
+            cfg_br = KVCacheConfig(spectral_clamp_strength=clamp_val)
+            m_br = set_model_two_pass_ctx(_FakeModelPatcher("br"), {
+                "is_initial": False,
+                "is_bridge": True,
+                "lead_steps": 2,
+                "keep_steps": 15,
+                "parent_hw": (12, 18),
+                "left_video_hi": torch.randn(1, 24, 2, 12, 18),
+                "right_video_hi": torch.randn(1, 24, 7, 12, 18),
+                "runtime": {"ended_clean": True},
+                "cfg": cfg_br,
+            })
+            out_m_br, _, _, _ = prep.prepare(
+                m_br, [[torch.zeros(1, 2, 4), {}]], nodes.pack_av_latent(v1_br, a1_br), upscale_factor=1.5
+            )
+            has_p2_photo = any(PASS2_PHOTO_ANCHOR_WRAPPER_KEY in w for w in out_m_br.wrappers.values())
+            self.assertEqual(has_p2_photo, expect_pass2_photo)
+            has_br_calib = any("minimax_h3_bridge_calib_outer" in w for w in out_m_br.wrappers.values())
+            self.assertEqual(has_br_calib, clamp_val > 0.0)
+
+        # 3. Non-initial continuation with scene_root_hi=None and prefix_steps=2 attaches Pass-2 exposure anchor.
+        m_short = set_model_two_pass_ctx(_FakeModelPatcher("short"), {
+            "is_initial": False,
+            "is_bridge": False,
+            "prefix_steps": 2,
+            "prefix_frames": 5,
+            "parent_hw": (12, 18),
+            "scene_root_hi": None,
+            "source_video_tail_hi": torch.randn(1, 24, 2, 12, 18),
+            "runtime": {"ended_clean": True},
+            "cfg": KVCacheConfig(rolling_frames=5),
+        })
+        out_m_short, _, _, _ = prep.prepare(
+            m_short, [[torch.zeros(1, 2, 4), {}]], nodes.pack_av_latent(v1_br, a1_br), upscale_factor=1.5
+        )
+        self.assertTrue(any(PASS2_PHOTO_ANCHOR_WRAPPER_KEY in w for w in out_m_short.wrappers.values()))
+
+        # 4. Bridge Pass 1 clears any stale ROOT_PHOTO_ANCHOR_WRAPPER_KEY on model.
+        applier = nodes.MiniMaxPrefixCacheApplierNode()
+        stale_m = attach_root_photo_anchor_wrapper(_FakeModelPatcher("stale"), rv, prefix_steps=7, strength=0.85)
+        self.assertTrue(any(ROOT_PHOTO_ANCHOR_WRAPPER_KEY in w for w in stale_m.wrappers.values()))
+        ctx_br = nodes.pack_av_latent(lv, la)
+        ctx_br["minimax_bridge_context"] = bc
+        tgt_br = nodes.pack_av_latent(torch.zeros(1, 24, 22, 8, 12), torch.zeros(1, 32, 2, 122))
+        with mock.patch.object(nodes, "_require_native_masked_av_support"):
+            out_p1_br, _, _, _ = applier.apply_cache(
+                stale_m, [[torch.zeros(1, 2, 4), {}]], KVCacheConfig(anchor_sink_mode="Off (Default)"), ctx_br, tgt_br
+            )
+        self.assertFalse(any(ROOT_PHOTO_ANCHOR_WRAPPER_KEY in w for w in out_p1_br.wrappers.values()))
+
 
 if __name__ == "__main__":
     unittest.main()

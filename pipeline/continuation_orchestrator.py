@@ -875,7 +875,7 @@ def prepare_second_pass_from_ctx(
                 ref_lighting_balance=ref_balance,
                 include_ref_img=False,
             )
-        if pass1_ended_clean and lead_steps < keep_steps:
+        if pass1_ended_clean and spectral_clamp <= 0.0 and lead_steps < keep_steps:
             bridge_photo_ref, bridge_photo_phases = build_bridge_exposure_ref(
                 v2, lead_steps, keep_steps, fallback_video=v1
             )
@@ -945,7 +945,7 @@ def prepare_second_pass_from_ctx(
             log_prefix="[Pass2]",
             hooks=hooks,
         )
-        if sr_p2 is None and pass1_ended_clean and p_steps >= 5:
+        if sr_p2 is None and pass1_ended_clean and p_steps >= 2:
             out_model = attach_pass2_exposure_preserve_wrapper(
                 out_model,
                 v2[:, :, :p_steps],

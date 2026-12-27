@@ -1282,6 +1282,7 @@ class MiniMaxPrefixCacheApplierNode:
                             ref2v_info["ref_steps"],
                             sink_mode_bridge,
                         )
+            model = _clear_all_continuation_wrappers(model)
             if tail_aug > 0.0 or spectral_clamp > 0.0 or feature_guard > 0.0 or ref_balance > 1.0 + 1e-4:
                 model = attach_bridge_anchor_wrapper(
                     model,
