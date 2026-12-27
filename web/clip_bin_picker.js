@@ -377,6 +377,13 @@ const I18N = {
         passBadge1Title: "仅一采草稿：{p1}",
         passBadgeSplitTitle: "连续分段 1.0× (SplitWarmup)：{p1}",
         passStackCompareHint: "点击直接对比一采与二采高清（{p1} → {p2}）",
+        passStackBackP1: "⇄ 1采 · {res}",
+        passStackBackP1Derived: "⇄ 1采(派生) · {res}",
+        passStackBackP2: "⇄ 2采 HD · {res}",
+        passStackFlipToP1Hint: "点击翻出一采卡片（{res}）",
+        passStackFlipToP2Hint: "点击切回二采高清卡片（{res}）",
+        passCardP1LatentOverlay: "一采 Latent 已存档",
+        passCardP1DecodeHint: "点「1采」或详情一键解码预览",
         passMixedWarn: "⚠ 含 {count} 段仅1采",
         ghostBadgePass1Suffix: " · 仅1采",
         ghostBadgePass2Suffix: " · 1+2采",
@@ -711,6 +718,13 @@ const I18N = {
         passBadge1Title: "Pass 1 draft: {p1}",
         passBadgeSplitTitle: "Continuous Split 1.0× (SplitWarmup): {p1}",
         passStackCompareHint: "Click to compare Pass 1 vs Pass 2 HD ({p1} → {p2})",
+        passStackBackP1: "⇄ P1 · {res}",
+        passStackBackP1Derived: "⇄ P1 (Derived) · {res}",
+        passStackBackP2: "⇄ P2 HD · {res}",
+        passStackFlipToP1Hint: "Click to flip to Pass-1 card ({res})",
+        passStackFlipToP2Hint: "Click to flip back to Pass-2 HD card ({res})",
+        passCardP1LatentOverlay: "Pass-1 Latent Archived",
+        passCardP1DecodeHint: "Click P1 badge or Details to decode",
         passMixedWarn: "⚠ {count} P1-only",
         ghostBadgePass1Suffix: " · P1",
         ghostBadgePass2Suffix: " · 1+2 HD",
@@ -1772,6 +1786,23 @@ function setupClipBinPickerWidget(node) {
     let rootSortDesc = node.properties?.clip_bin_root_sort_desc !== false;
     let treeZoom = 1.0;
     const collapsedNodes = new Set();
+    const flippedPass1Ids = new Set();
+    const isFlippedPass1 = (clip) => Boolean(clip?.has_pass2 && flippedPass1Ids.has(clip.clip_id));
+    const togglePassFlip = (clip) => {
+        if (!clip?.has_pass2) return;
+        if (flippedPass1Ids.has(clip.clip_id)) flippedPass1Ids.delete(clip.clip_id);
+        else flippedPass1Ids.add(clip.clip_id);
+        stopCanvasHoverVideo();
+        if (currentView === "tree") requestCanvasDraw();
+        else loadClips();
+    };
+    const passStackBackLabel = (clip, flipped) => {
+        if (flipped) {
+            return t("passStackBackP2", { res: formatRes(clip?.pass2_resolution || clip?.resolution) || "HD" });
+        }
+        const key = clip?.two_pass_mode === "truncated_x0" ? "passStackBackP1Derived" : "passStackBackP1";
+        return t(key, { res: formatRes(clip?.pass1_resolution || clip?.resolution) || "P1" });
+    };
     let cachedProjectCounts = new Map();
     let lastLoadedClips = [];
     const bridgeSuccessors = new Map();
@@ -2669,9 +2700,9 @@ function setupClipBinPickerWidget(node) {
     locks.style.setProperty?.("--mask-rail", MASK_RAIL_W + "px");
     const TREE_STAR_STEP = 15;
     const TREE_COL_GAP = 54;
-    const TREE_ROW_GAP = 24;
+    const TREE_ROW_GAP = 36;
     const TREE_PAD_X = 28;
-    const TREE_PAD_Y = 28;
+    const TREE_PAD_Y = 36;
     const NAME_EDITOR_HEIGHT = 30;
 
     let camX = 0;
@@ -3079,7 +3110,9 @@ function setupClipBinPickerWidget(node) {
 
     function scheduleCanvasHoverVideo(entry) {
         const clip = entry?.item?.clip;
-        if (!clip?.has_video || !clip?.video_url) {
+        const flipped = isFlippedPass1(clip);
+        const hoverUrl = flipped ? clip?.pass1_video_url : (clip?.has_video ? clip?.video_url : "");
+        if (!hoverUrl) {
             stopCanvasHoverVideo();
             return;
         }
@@ -3093,7 +3126,7 @@ function setupClipBinPickerWidget(node) {
             scrubVidClipId = null;
             pendingScrubSeekSec = null;
             hoverVidClipId = entry.item.id;
-            canvasHoverVideo.src = clip.video_url;
+            canvasHoverVideo.src = hoverUrl;
             canvasHoverVideo.play?.().catch?.(() => {});
             requestCanvasDraw();
         }, 160);
@@ -3290,12 +3323,12 @@ function setupClipBinPickerWidget(node) {
             if (cRect && worldX >= cRect.x && worldX <= cRect.x + cRect.w && worldY >= cRect.y && worldY <= cRect.y + cRect.h) {
                 return { kind: "collapse", entry };
             }
-            if (clip.has_pass2 && worldX >= entry.x + 10 && worldX <= entry.x + TREE_CARD_W - 10 && worldY >= entry.y - 9 && worldY < entry.y) {
+            if (clip.has_pass2 && worldX >= entry.x + 9 && worldX <= entry.x + TREE_CARD_W - 9 && worldY >= entry.y - 23 && worldY < entry.y) {
                 return { kind: "pass_stack", entry };
             }
             if (worldX >= entry.x && worldX <= entry.x + TREE_CARD_W && worldY >= entry.y && worldY <= entry.y + TREE_CARD_H) {
                 if (clip.has_pass2 && worldX >= entry.x + TREE_CARD_W - 68 && worldX <= entry.x + TREE_CARD_W - 6 && worldY >= entry.y + 6 && worldY <= entry.y + 28) {
-                    return { kind: "pass_stack", entry };
+                    return { kind: "pass_compare", entry };
                 }
                 const titleY = entry.y + TREE_POSTER_H;
                 if (worldY >= titleY && worldY < titleY + TREE_TITLE_H) {
@@ -3831,24 +3864,38 @@ function setupClipBinPickerWidget(node) {
                 ctx.shadowOffsetY = 3;
             }
 
+            const flipped = isFlippedPass1(clip);
             if (clip.has_pass2) {
                 const isDerivedStack = clip.two_pass_mode === "truncated_x0";
                 const isStackHot = isHovered && hoveredAction?.kind === "pass_stack";
-                const peek = isStackHot ? 8 : (isHovered ? 6 : 5);
+                const tabH = isStackHot ? 22 : (isHovered ? 20 : 19);
+                const tabX = x + 9;
+                const tabY = y - tabH;
+                const tabW = TREE_CARD_W - 18;
                 ctx.save();
-                roundRectPath(ctx, x + 10, y - peek, TREE_CARD_W - 20, 16, 8);
-                if (isDerivedStack) {
-                    ctx.fillStyle = isStackHot ? "#3e2f16" : (isHovered ? "#302514" : "#241d11");
+                roundRectPath(ctx, tabX, tabY, tabW, tabH + 8, 9);
+                if (flipped) {
+                    ctx.fillStyle = isStackHot ? "#213f82" : (isHovered ? "#1b336b" : "#182b57");
+                    ctx.fill();
+                    ctx.strokeStyle = isStackHot ? "#93c5fd" : (isHovered ? "#60a5fa" : "rgba(96, 165, 250, 0.72)");
+                } else if (isDerivedStack) {
+                    ctx.fillStyle = isStackHot ? "#473517" : (isHovered ? "#362813" : "#292112");
                     ctx.fill();
                     ctx.setLineDash([4, 3]);
-                    ctx.strokeStyle = isStackHot ? "#fcd34d" : (isHovered ? "rgba(252, 211, 77, 0.78)" : "rgba(251, 191, 36, 0.48)");
+                    ctx.strokeStyle = isStackHot ? "#fde68a" : (isHovered ? "#fcd34d" : "rgba(251, 191, 36, 0.72)");
                 } else {
-                    ctx.fillStyle = isStackHot ? "#263a66" : (isHovered ? "#1e2e4f" : "#17223a");
+                    ctx.fillStyle = isStackHot ? "#2c3a54" : (isHovered ? "#232f44" : "#1b2434");
                     ctx.fill();
-                    ctx.strokeStyle = isStackHot ? "#93c5fd" : (isHovered ? "rgba(147, 197, 253, 0.78)" : "rgba(96, 165, 250, 0.48)");
+                    ctx.strokeStyle = isStackHot ? "#93c5fd" : (isHovered ? "#94a3b8" : "rgba(148, 163, 184, 0.62)");
                 }
-                ctx.lineWidth = isStackHot ? 1.5 : 1.1;
+                ctx.lineWidth = isStackHot ? 1.5 : 1.15;
                 ctx.stroke();
+                ctx.setLineDash([]);
+                ctx.font = "700 10px 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif";
+                ctx.fillStyle = flipped ? "#dbeafe" : (isDerivedStack ? "#fde68a" : "#e2e8f0");
+                ctx.textAlign = "center";
+                ctx.textBaseline = "middle";
+                ctx.fillText(passStackBackLabel(clip, flipped), tabX + tabW / 2, tabY + tabH / 2, tabW - 12);
                 ctx.restore();
             }
 
@@ -3886,6 +3933,36 @@ function setupClipBinPickerWidget(node) {
                 const dw = vw * sc;
                 const dh = vh * sc;
                 ctx.drawImage(canvasHoverVideo, x + (TREE_CARD_W - dw) / 2, y + (TREE_POSTER_H - dh) / 2, dw, dh);
+            } else if (flipped) {
+                const p1PosterUrl = clip.pass1_tail_frame_url || clip.pass1_first_frame_url || "";
+                const p1Img = p1PosterUrl ? getCachedPoster(p1PosterUrl) : null;
+                if (p1Img) {
+                    drawImageCover(ctx, p1Img, x, y, TREE_CARD_W, TREE_POSTER_H);
+                } else {
+                    const fallbackUrl = clip.tail_frame_url || clip.thumbnail_url;
+                    const fbImg = fallbackUrl ? getCachedPoster(fallbackUrl) : null;
+                    if (fbImg) {
+                        ctx.save();
+                        ctx.globalAlpha = 0.28;
+                        drawImageCover(ctx, fbImg, x, y, TREE_CARD_W, TREE_POSTER_H);
+                        ctx.restore();
+                    } else {
+                        ctx.fillStyle = "#0f1522";
+                        ctx.fillRect(x, y, TREE_CARD_W, TREE_POSTER_H);
+                    }
+                    ctx.save();
+                    ctx.fillStyle = "rgba(9, 13, 22, 0.56)";
+                    ctx.fillRect(x, y, TREE_CARD_W, TREE_POSTER_H);
+                    ctx.fillStyle = clip.two_pass_mode === "truncated_x0" ? "#fde68a" : "#e2e8f0";
+                    ctx.font = "700 12px 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif";
+                    ctx.textAlign = "center";
+                    ctx.textBaseline = "middle";
+                    ctx.fillText(t("passCardP1LatentOverlay"), x + TREE_CARD_W / 2, y + TREE_POSTER_H / 2 - 8, TREE_CARD_W - 20);
+                    ctx.fillStyle = "#94a3b8";
+                    ctx.font = "500 10px 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif";
+                    ctx.fillText(t("passCardP1DecodeHint"), x + TREE_CARD_W / 2, y + TREE_POSTER_H / 2 + 12, TREE_CARD_W - 20);
+                    ctx.restore();
+                }
             } else {
                 const posterUrl = clip.tail_frame_url || clip.thumbnail_url;
                 const img = getCachedPoster(posterUrl);
@@ -3921,8 +3998,9 @@ function setupClipBinPickerWidget(node) {
             {
                 const isP2 = Boolean(clip.has_pass2);
                 const isSplit = !isP2 && clip.two_pass_mode === "split_warmup";
-                const isStackHot = isP2 && isHovered && hoveredAction?.kind === "pass_stack";
-                const passText = t(isUpgradeTarget ? "passBadgeUpgrading" : (isP2 ? "passBadge2" : (isSplit ? "passBadgeSplit" : "passBadge1")));
+                const isCmpHot = isP2 && isHovered && hoveredAction?.kind === "pass_compare";
+                const showP1Front = isP2 && flipped;
+                const passText = t(isUpgradeTarget ? "passBadgeUpgrading" : (showP1Front ? "passBadge1" : (isP2 ? "passBadge2" : (isSplit ? "passBadgeSplit" : "passBadge1"))));
                 ctx.save();
                 ctx.font = "800 10px 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif";
                 const pw = Math.ceil(ctx.measureText(passText).width) + 12;
@@ -3930,12 +4008,12 @@ function setupClipBinPickerWidget(node) {
                 const px = x + TREE_CARD_W - pw - 8;
                 const py = y + 8;
                 roundRectPath(ctx, px, py, pw, ph, 5);
-                ctx.fillStyle = isUpgradeTarget ? "#0f766e" : (isStackHot ? "rgba(37, 99, 235, 0.98)" : (isP2 ? "rgba(29, 78, 216, 0.90)" : (isSplit ? "rgba(109, 40, 217, 0.88)" : "rgba(15, 23, 42, 0.80)")));
+                ctx.fillStyle = isUpgradeTarget ? "#0f766e" : (showP1Front ? (isCmpHot ? "rgba(71, 85, 105, 0.98)" : "rgba(30, 41, 59, 0.92)") : (isCmpHot ? "rgba(37, 99, 235, 0.98)" : (isP2 ? "rgba(29, 78, 216, 0.90)" : (isSplit ? "rgba(109, 40, 217, 0.88)" : "rgba(15, 23, 42, 0.80)"))));
                 ctx.fill();
-                ctx.strokeStyle = isUpgradeTarget ? "#2dd4bf" : (isStackHot ? "#93c5fd" : (isP2 ? "rgba(147, 197, 253, 0.72)" : (isSplit ? "rgba(196, 181, 253, 0.72)" : "rgba(148, 163, 184, 0.35)")));
-                ctx.lineWidth = (isUpgradeTarget || isStackHot) ? 1.5 : 1;
+                ctx.strokeStyle = isUpgradeTarget ? "#2dd4bf" : (showP1Front ? (clip.two_pass_mode === "truncated_x0" ? "#fbbf24" : "#94a3b8") : (isCmpHot ? "#93c5fd" : (isP2 ? "rgba(147, 197, 253, 0.72)" : (isSplit ? "rgba(196, 181, 253, 0.72)" : "rgba(148, 163, 184, 0.35)"))));
+                ctx.lineWidth = (isUpgradeTarget || isCmpHot) ? 1.5 : 1;
                 ctx.stroke();
-                ctx.fillStyle = isUpgradeTarget ? "#f0fdfa" : (isP2 ? "#eff6ff" : (isSplit ? "#f5f3ff" : "#cbd5e1"));
+                ctx.fillStyle = isUpgradeTarget ? "#f0fdfa" : (showP1Front ? (clip.two_pass_mode === "truncated_x0" ? "#fef3c7" : "#f1f5f9") : (isP2 ? "#eff6ff" : (isSplit ? "#f5f3ff" : "#cbd5e1")));
                 ctx.textAlign = "center";
                 ctx.textBaseline = "middle";
                 ctx.fillText(passText, px + pw / 2, py + ph / 2 + 0.5);
@@ -4076,7 +4154,9 @@ function setupClipBinPickerWidget(node) {
             const durationWidth = Math.min(40, ctx.measureText(durText).width);
             ctx.fillStyle = "#9eaab9";
             ctx.fillText(durText, durationRight, metaY, durationWidth);
-            const resTag = formatResTag(clip);
+            const resTag = flipped
+                ? (formatRes(clip.pass1_resolution || clip.resolution) || "")
+                : formatResTag(clip);
             const version = versionLabel(clip);
             if (version && !sourceLabel) {
                 const versionX = x + 94;
@@ -4088,7 +4168,7 @@ function setupClipBinPickerWidget(node) {
                 if (availW >= 34) {
                     ctx.save();
                     ctx.font = "500 10px 'SFMono-Regular', Consolas, monospace";
-                    ctx.fillStyle = clip.has_pass2 ? "#93c5fd" : "#7c8899";
+                    ctx.fillStyle = flipped ? (clip.two_pass_mode === "truncated_x0" ? "#fcd34d" : "#cbd5e1") : (clip.has_pass2 ? "#93c5fd" : "#7c8899");
                     ctx.textAlign = "left";
                     ctx.fillText(resTag, resX, metaY, availW);
                     ctx.restore();
@@ -4101,6 +4181,9 @@ function setupClipBinPickerWidget(node) {
             if (isUpgradeTarget) {
                 ctx.strokeStyle = "#2dd4bf";
                 ctx.lineWidth = 2.2;
+            } else if (flipped) {
+                ctx.strokeStyle = clip.two_pass_mode === "truncated_x0" ? "rgba(251, 191, 36, 0.72)" : "rgba(148, 163, 184, 0.78)";
+                ctx.lineWidth = 1.9;
             } else if (isActive) {
                 ctx.strokeStyle = pulseActive ? "#93c5fd" : "#709bd9";
                 ctx.lineWidth = pulseActive ? 2.6 : 1.8;
@@ -5042,7 +5125,12 @@ function setupClipBinPickerWidget(node) {
         hoveredAction = hit;
         treeCanvas.style.cursor = ["ghost_tail_port", "order_port"].includes(hit?.kind) ? "crosshair" : (hit ? "pointer" : "grab");
         treeCanvas.title = hit?.kind === "ghost_import" ? t(hit.ghost.spec.parentClip ? "importAfter" : "importVideo")
-            : hit?.kind === "pass_stack" ? t("passStackCompareHint", {
+            : hit?.kind === "pass_stack" ? t(isFlippedPass1(hit.entry.item.clip) ? "passStackFlipToP2Hint" : "passStackFlipToP1Hint", {
+                res: formatRes(isFlippedPass1(hit.entry.item.clip)
+                    ? (hit.entry.item.clip?.pass2_resolution || hit.entry.item.clip?.resolution)
+                    : (hit.entry.item.clip?.pass1_resolution || hit.entry.item.clip?.resolution)) || "?",
+            })
+            : hit?.kind === "pass_compare" ? t("passStackCompareHint", {
                 p1: formatRes(hit.entry.item.clip?.pass1_resolution || hit.entry.item.clip?.resolution) || "?",
                 p2: formatRes(hit.entry.item.clip?.pass2_resolution || hit.entry.item.clip?.resolution) || "?",
             })
@@ -5105,11 +5193,13 @@ function setupClipBinPickerWidget(node) {
             showCanvasToast(isStartNode ? t("toastRestoreFullChain") : t("toastSetExportStart", { tag: clipName(clip) || clip.clip_id.slice(-6) }));
             loadClips();
         } else if (hit.kind === "pass_stack") {
+            togglePassFlip(clip);
+        } else if (hit.kind === "pass_compare") {
             stopCanvasHoverVideo();
-            openVideoModal(clip, treeScene.projectName, { initialCompareMode: "wipe" });
+            openVideoModal(clip, treeScene.projectName, { initialCompareMode: isFlippedPass1(clip) ? "pass1" : "wipe" });
         } else if (hit.kind === "detail") {
             stopCanvasHoverVideo();
-            openVideoModal(clip, treeScene.projectName);
+            openVideoModal(clip, treeScene.projectName, isFlippedPass1(clip) ? { initialCompareMode: "pass1" } : {});
         } else if (hit.kind === "bridge") {
             stopCanvasHoverVideo();
             openBridgeShortcut(clip, treeScene.projectName);
@@ -8066,16 +8156,35 @@ function setupClipBinPickerWidget(node) {
             const isActive = currentSelection === clip.clip_id || (isAutoActive && filteredClips[0]?.clip_id === clip.clip_id);
             const isUpgradeTarget = spec?.kind === "pass2_upgrade" && spec?.upgradeTargetClip?.clip_id === clip.clip_id;
             const isDerivedStack = Boolean(clip.has_pass2 && clip.two_pass_mode === "truncated_x0");
-            card.className = `minimax-clip-card ${isActive ? "active" : ""}${isUpgradeTarget ? " is-pass2-upgrade-target" : ""}${clip.has_pass2 ? " is-pass2-stack" : ""}${isDerivedStack ? " is-truncated-stack" : ""}`;
+            const flipped = isFlippedPass1(clip);
+            card.className = `minimax-clip-card ${isActive ? "active" : ""}${isUpgradeTarget ? " is-pass2-upgrade-target" : ""}${clip.has_pass2 ? " is-pass2-stack" : ""}${isDerivedStack ? " is-truncated-stack" : ""}${flipped ? " is-flipped-p1" : ""}`;
+
+            if (clip.has_pass2) {
+                const backTab = document.createElement("button");
+                backTab.type = "button";
+                backTab.className = "minimax-stack-back-tab " + (flipped ? "is-back-p2" : (isDerivedStack ? "is-back-p1 is-derived" : "is-back-p1"));
+                backTab.innerText = passStackBackLabel(clip, flipped);
+                backTab.title = t(flipped ? "passStackFlipToP2Hint" : "passStackFlipToP1Hint", {
+                    res: formatRes(flipped ? (clip.pass2_resolution || clip.resolution) : (clip.pass1_resolution || clip.resolution)) || "?",
+                });
+                backTab.onclick = (e) => {
+                    e.stopPropagation();
+                    togglePassFlip(clip);
+                };
+                backTab.ondblclick = (e) => e.stopPropagation();
+                card.appendChild(backTab);
+            }
 
             // Thumbnail
             const thumbWrap = document.createElement("div");
             thumbWrap.className = "minimax-clip-thumb-wrap";
 
-            if (clip.thumbnail_url) {
+            const p1PosterUrl = flipped ? (clip.pass1_tail_frame_url || clip.pass1_first_frame_url || "") : "";
+            const displayThumbUrl = flipped ? (p1PosterUrl || clip.thumbnail_url || "") : (clip.thumbnail_url || "");
+            if (displayThumbUrl) {
                 const img = document.createElement("img");
-                img.className = "minimax-clip-thumb";
-                img.src = clip.thumbnail_url;
+                img.className = "minimax-clip-thumb" + (flipped && !p1PosterUrl ? " is-dimmed" : "");
+                img.src = displayThumbUrl;
                 img.loading = "lazy";
                 img.onerror = () => {
                     thumbWrap.innerHTML = `<div class="minimax-clip-thumb-placeholder">🎬</div>`;
@@ -8084,9 +8193,16 @@ function setupClipBinPickerWidget(node) {
             } else {
                 thumbWrap.innerHTML = `<div class="minimax-clip-thumb-placeholder">🎬</div>`;
             }
+            if (flipped && !p1PosterUrl) {
+                const p1Overlay = document.createElement("div");
+                p1Overlay.className = "minimax-p1-card-overlay" + (isDerivedStack ? " is-derived" : "");
+                p1Overlay.innerHTML = `<strong>${escapeHTML(t("passCardP1LatentOverlay"))}</strong><span>${escapeHTML(t("passCardP1DecodeHint"))}</span>`;
+                thumbWrap.appendChild(p1Overlay);
+            }
 
             // Hover preview and corner play control
             let stopHoverPreview;
+            const hoverVideoUrl = flipped ? clip.pass1_video_url : (clip.has_video ? clip.video_url : "");
             if (clip.has_video && clip.video_url) {
                 const playOverlay = document.createElement("button");
                 playOverlay.type = "button";
@@ -8096,58 +8212,60 @@ function setupClipBinPickerWidget(node) {
                 playOverlay.setAttribute("aria-label", playOverlay.title);
                 playOverlay.onclick = (e) => {
                     e.stopPropagation();
-                    openVideoModal(clip, currentProject);
+                    openVideoModal(clip, currentProject, flipped ? { initialCompareMode: "pass1" } : {});
                 };
                 thumbWrap.appendChild(playOverlay);
 
-                // Hover-to-Play dynamic preview (muted, lightweight loop)
-                let hoverVideo = null;
-                let hoverTimer = null;
+                if (hoverVideoUrl) {
+                    // Hover-to-Play dynamic preview (muted, lightweight loop)
+                    let hoverVideo = null;
+                    let hoverTimer = null;
 
-                card.addEventListener("mouseenter", () => {
-                    hoverTimer = setTimeout(() => {
-                        if (!hoverVideo) {
-                            hoverVideo = document.createElement("video");
-                            hoverVideo.className = "minimax-clip-hover-video";
-                            hoverVideo.src = clip.video_url;
-                            hoverVideo.muted = true;
-                            hoverVideo.loop = true;
-                            hoverVideo.playsInline = true;
-                            hoverVideo.autoplay = true;
-                            const currentVideo = hoverVideo;
-                            currentVideo.addEventListener("playing", () => {
-                                if (hoverVideo === currentVideo) card.classList.add("is-previewing");
-                            });
-                            thumbWrap.appendChild(hoverVideo);
-                        }
-                        hoverVideo.play().catch(() => {});
-                        hoverVideo.style.opacity = "1";
-                    }, 180);
-                });
-
-                stopHoverPreview = () => {
-                    card.classList.remove("is-previewing");
-                    if (hoverTimer) {
-                        clearTimeout(hoverTimer);
-                        hoverTimer = null;
-                    }
-                    if (hoverVideo) {
-                        hoverVideo.pause();
-                        hoverVideo.style.opacity = "0";
-                        const vRef = hoverVideo;
-                        hoverVideo = null;
-                        setTimeout(() => {
-                            if (vRef && vRef.parentNode) {
-                                vRef.remove();
+                    card.addEventListener("mouseenter", () => {
+                        hoverTimer = setTimeout(() => {
+                            if (!hoverVideo) {
+                                hoverVideo = document.createElement("video");
+                                hoverVideo.className = "minimax-clip-hover-video";
+                                hoverVideo.src = hoverVideoUrl;
+                                hoverVideo.muted = true;
+                                hoverVideo.loop = true;
+                                hoverVideo.playsInline = true;
+                                hoverVideo.autoplay = true;
+                                const currentVideo = hoverVideo;
+                                currentVideo.addEventListener("playing", () => {
+                                    if (hoverVideo === currentVideo) card.classList.add("is-previewing");
+                                });
+                                thumbWrap.appendChild(hoverVideo);
                             }
-                        }, 200);
-                    }
-                };
-                card.addEventListener("mouseleave", stopHoverPreview);
+                            hoverVideo.play().catch(() => {});
+                            hoverVideo.style.opacity = "1";
+                        }, 180);
+                    });
+
+                    stopHoverPreview = () => {
+                        card.classList.remove("is-previewing");
+                        if (hoverTimer) {
+                            clearTimeout(hoverTimer);
+                            hoverTimer = null;
+                        }
+                        if (hoverVideo) {
+                            hoverVideo.pause();
+                            hoverVideo.style.opacity = "0";
+                            const vRef = hoverVideo;
+                            hoverVideo = null;
+                            setTimeout(() => {
+                                if (vRef && vRef.parentNode) {
+                                    vRef.remove();
+                                }
+                            }, 200);
+                        }
+                    };
+                    card.addEventListener("mouseleave", stopHoverPreview);
+                }
             }
             card.ondblclick = (e) => {
                 e.stopPropagation();
-                openVideoModal(clip, currentProject);
+                openVideoModal(clip, currentProject, flipped ? { initialCompareMode: "pass1" } : {});
             };
 
             if (isActive) {
@@ -8163,8 +8281,8 @@ function setupClipBinPickerWidget(node) {
                 const canClickCompare = Boolean(clip.has_pass2 && !isUpgradeTarget);
                 const passBadge = document.createElement(canClickCompare ? "button" : "div");
                 if (canClickCompare) passBadge.type = "button";
-                passBadge.className = "minimax-pass-badge " + (isUpgradeTarget ? "is-upgrading" : (clip.has_pass2 ? "is-pass2 is-clickable" : (isSplit ? "is-split" : "is-pass1")));
-                passBadge.innerText = t(isUpgradeTarget ? "passBadgeUpgrading" : (clip.has_pass2 ? "passBadge2" : (isSplit ? "passBadgeSplit" : "passBadge1")));
+                passBadge.className = "minimax-pass-badge " + (isUpgradeTarget ? "is-upgrading" : (flipped ? "is-pass1 is-clickable" : (clip.has_pass2 ? "is-pass2 is-clickable" : (isSplit ? "is-split" : "is-pass1"))));
+                passBadge.innerText = t(isUpgradeTarget ? "passBadgeUpgrading" : (flipped ? "passBadge1" : (clip.has_pass2 ? "passBadge2" : (isSplit ? "passBadgeSplit" : "passBadge1"))));
                 passBadge.title = canClickCompare
                     ? t("passStackCompareHint", {
                         p1: formatRes(clip.pass1_resolution || clip.resolution) || "?",
@@ -8174,7 +8292,7 @@ function setupClipBinPickerWidget(node) {
                 if (canClickCompare) {
                     passBadge.onclick = (e) => {
                         e.stopPropagation();
-                        openVideoModal(clip, currentProject, { initialCompareMode: "wipe" });
+                        openVideoModal(clip, currentProject, { initialCompareMode: flipped ? "pass1" : "wipe" });
                     };
                     passBadge.ondblclick = (e) => e.stopPropagation();
                 }
@@ -8293,8 +8411,10 @@ function setupClipBinPickerWidget(node) {
             // Metrics
             const metrics = document.createElement("div");
             metrics.className = "minimax-clip-metrics with-details";
-            const deckResTag = formatResTag(clip);
-            metrics.innerHTML = `<span>${escapeHTML(t("deckFramesUnit", { frames: clip.frames || 124 }))}</span><span>${escapeHTML(clip.duration_seconds || 5.2)}s</span>${deckResTag ? `<span class="minimax-clip-res-tag${clip.has_pass2 ? " is-pass2" : ""}">${escapeHTML(deckResTag)}</span>` : ""}`;
+            const deckResTag = flipped
+                ? (formatRes(clip.pass1_resolution || clip.resolution) || "")
+                : formatResTag(clip);
+            metrics.innerHTML = `<span>${escapeHTML(t("deckFramesUnit", { frames: clip.frames || 124 }))}</span><span>${escapeHTML(clip.duration_seconds || 5.2)}s</span>${deckResTag ? `<span class="minimax-clip-res-tag${clip.has_pass2 && !flipped ? " is-pass2" : ""}">${escapeHTML(deckResTag)}</span>` : ""}`;
             const detailsBtn = document.createElement("button");
             detailsBtn.type = "button";
             detailsBtn.className = "minimax-clip-detail-btn";

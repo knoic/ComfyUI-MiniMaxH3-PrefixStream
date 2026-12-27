@@ -793,11 +793,11 @@ dialog.minimax-import {
     flex: 1;
     width: 100%;
     height: 100%;
-    padding: 20px;
+    padding: 28px 20px 20px;
     display: flex;
     flex-wrap: wrap;
     align-content: flex-start;
-    gap: 20px 16px;
+    gap: 32px 16px;
     overflow-y: auto;
     background-color: #090b10;
     background-image: radial-gradient(rgba(148, 163, 184, 0.13) 1px, transparent 1px);
@@ -834,40 +834,109 @@ dialog.minimax-import {
     overflow: visible;
 }
 
-.minimax-clip-card.is-pass2-stack::before {
-    content: "";
+.minimax-clip-card.is-flipped-p1 {
+    border-color: rgba(148, 163, 184, 0.72);
+}
+
+.minimax-clip-card.is-flipped-p1.is-truncated-stack {
+    border-color: rgba(251, 191, 36, 0.68);
+}
+
+.minimax-stack-back-tab {
     position: absolute;
-    left: 10px;
-    right: 10px;
-    top: -6px;
-    height: 9px;
+    left: 9px;
+    right: 9px;
+    top: -21px;
+    height: 22px;
+    padding: 0 8px;
     border-radius: 8px 8px 0 0;
-    background: #17223a;
-    border: 1px solid rgba(96, 165, 250, 0.52);
-    border-bottom: none;
-    z-index: -1;
+    font-size: 10.5px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    cursor: pointer;
+    z-index: 1;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    border-bottom: none !important;
+    transition: top 0.16s ease, background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+
+.minimax-stack-back-tab.is-back-p1 {
+    background: #1b2434;
+    border: 1px solid rgba(148, 163, 184, 0.62);
+    color: #e2e8f0;
+}
+
+.minimax-stack-back-tab.is-back-p1:hover {
+    top: -23px;
+    background: #27354d;
+    border-color: #93c5fd;
+    color: #ffffff;
+}
+
+.minimax-stack-back-tab.is-back-p1.is-derived {
+    background: #292112;
+    border: 1px dashed rgba(251, 191, 36, 0.72);
+    color: #fde68a;
+}
+
+.minimax-stack-back-tab.is-back-p1.is-derived:hover {
+    top: -23px;
+    background: #3d3017;
+    border-color: #fde68a;
+    color: #fef3c7;
+}
+
+.minimax-stack-back-tab.is-back-p2 {
+    background: #182b57;
+    border: 1px solid rgba(96, 165, 250, 0.75);
+    color: #dbeafe;
+}
+
+.minimax-stack-back-tab.is-back-p2:hover {
+    top: -23px;
+    background: #213f82;
+    border-color: #93c5fd;
+    color: #ffffff;
+}
+
+.minimax-clip-thumb.is-dimmed {
+    opacity: 0.28;
+}
+
+.minimax-p1-card-overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 3;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    padding: 8px 10px;
+    background: rgba(9, 13, 22, 0.56);
+    text-align: center;
     pointer-events: none;
-    transition: top 0.18s ease, background 0.18s ease, border-color 0.18s ease;
 }
 
-.minimax-clip-card.is-pass2-stack:hover::before,
-.minimax-clip-card.is-pass2-stack:focus-within::before {
-    top: -8px;
-    background: #22355c;
-    border-color: rgba(147, 197, 253, 0.85);
+.minimax-p1-card-overlay strong {
+    font-size: 11.5px;
+    font-weight: 700;
+    color: #e2e8f0;
 }
 
-.minimax-clip-card.is-pass2-stack.is-truncated-stack::before {
-    background: #241d11;
-    border: 1px dashed rgba(251, 191, 36, 0.52);
-    border-bottom: none;
+.minimax-p1-card-overlay.is-derived strong {
+    color: #fde68a;
 }
 
-.minimax-clip-card.is-pass2-stack.is-truncated-stack:hover::before,
-.minimax-clip-card.is-pass2-stack.is-truncated-stack:focus-within::before {
-    top: -8px;
-    background: #362914;
-    border-color: rgba(252, 211, 77, 0.85);
+.minimax-p1-card-overlay span {
+    font-size: 10px;
+    color: #94a3b8;
+    line-height: 1.3;
 }
 
 .minimax-clip-thumb-wrap {

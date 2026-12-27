@@ -1340,8 +1340,9 @@ class Element {
     assert.ok(pickerCssSrc.includes('.minimax-p1-decode-btn.is-loading'), 'stage Pass-1 decode button has loading style');
     assert.ok(pickerCssSrc.includes('.minimax-pass-micro-btn.is-loading'), 'micro Pass-1 decode button has loading style');
     assert.ok(pickerCssSrc.includes('@keyframes minimax-p1-spin'), 'Pass-1 decode spinner keyframes exist');
-    assert.ok(pickerCssSrc.includes('.minimax-clip-card.is-pass2-stack::before'), 'Pass-2 deck card stack ledge is styled');
-    assert.ok(pickerCssSrc.includes('.minimax-clip-card.is-pass2-stack.is-truncated-stack::before'), 'truncated_x0 dashed stack ledge is styled');
+    assert.ok(pickerCssSrc.includes('.minimax-stack-back-tab'), 'flippable stack back tab is styled');
+    assert.ok(pickerCssSrc.includes('.minimax-stack-back-tab.is-back-p1.is-derived'), 'truncated_x0 dashed flip tab is styled');
+    assert.ok(pickerCssSrc.includes('.minimax-p1-card-overlay'), 'undecoded Pass-1 card overlay is styled');
     assert.ok(pickerCssSrc.includes('.minimax-pass-badge.is-clickable'), 'clickable 2-pass compare badge is styled');
 
     // Test 14: Head-to-Tail (Tail Context) ghost port hit-test, sidebar arming, loop badge, and clear
@@ -1748,10 +1749,27 @@ class Element {
     assert.ok(m3Html.includes('连续轨迹'), 'split_warmup modal clarifies continuous trajectory');
     elements.slice(beforeM3Els).find(e => e.className === 'minimax-modal-close-btn')?.onclick?.();
 
-    // Test 19: Light-stack card classes, 1-click Wipe Compare badge, and Tree stack hit-test
+    // Test 19: Flippable Pass-1/2 card stack, labeled back tab, 1-click Wipe Compare badge, and Tree hit-tests
     assert.ok(layoutEls.some(e => e.className?.includes('is-pass2-stack') && e.className?.includes('is-truncated-stack')), 'truncated_x0 deck card gets stacked dashed classes');
     assert.ok(!layoutEls.some(e => e.className?.includes('is-pass2-stack') && e.children.some(c => c.className?.includes('minimax-pass-badge is-split'))), 'split_warmup card stays single-layer');
-    const clickableBadge = layoutEls.find(e => e.className?.includes('minimax-pass-badge is-pass2 is-clickable'));
+    const backTabEl = layoutEls.find(e => e.className?.includes('minimax-stack-back-tab is-back-p1 is-derived'));
+    assert.ok(backTabEl && backTabEl.innerText.includes('1采'), 'Pass-2 deck card displays labeled Pass-1 back tab');
+
+    // Click back tab -> flips Pass-1 card to the front in place (shows overlay & Pass-2 HD back tab)
+    const beforeFlipEls = elements.length;
+    backTabEl.onclick({ stopPropagation() {} });
+    await drainTimers();
+    const flippedEls = elements.slice(beforeFlipEls);
+    assert.ok(flippedEls.some(e => e.className?.includes('is-flipped-p1')), 'clicking back tab flips card to Pass-1 front');
+    assert.ok(flippedEls.some(e => e.className?.includes('minimax-p1-card-overlay')), 'undecoded flipped Pass-1 card displays latent overlay');
+    const flipBackTab = flippedEls.find(e => e.className?.includes('minimax-stack-back-tab is-back-p2'));
+    assert.ok(flipBackTab && flipBackTab.innerText.includes('2采 HD'), 'flipped Pass-1 card displays Pass-2 HD back tab');
+
+    // Flip back to Pass-2 HD, then click corner badge to open Wipe Compare modal directly
+    const beforeFlip2Els = elements.length;
+    flipBackTab.onclick({ stopPropagation() {} });
+    await drainTimers();
+    const clickableBadge = elements.slice(beforeFlip2Els).find(e => e.className?.includes('minimax-pass-badge is-pass2 is-clickable'));
     assert.ok(clickableBadge, 'Pass-2 card renders clickable 2-pass HD compare badge');
     const beforeWipeEls = elements.length;
     clickableBadge.onclick({ stopPropagation() {} });
@@ -1761,14 +1779,15 @@ class Element {
     assert.ok(wipeStage && wipeStage.className.includes('is-wipe'), 'clicking 2-pass badge opens modal directly in wipe compare mode');
     wipeModalEls.find(e => e.className === 'minimax-modal-close-btn')?.onclick?.();
 
-    // Verify Tree Canvas hitTestCanvas hits pass_stack on the top stack ledge of the Pass-2 clip
+    // Verify Tree Canvas hitTestCanvas hits pass_stack (flip tab) and pass_compare (corner badge) separately
     const treeToggleBtn = layoutEls.find(e => e.className?.includes('minimax-view-btn') && e.innerText === '关系树');
     treeToggleBtn.onclick({ stopPropagation() {} });
     await drainTimers();
     const p2Entry = layoutNode._minimaxTreeScene.placed.find(p => p.item.id === 'clip_m2_trunc');
     const m3Entry = layoutNode._minimaxTreeScene.placed.find(p => p.item.id === 'clip_m3_split');
-    assert.equal(layoutNode._minimaxHitTestTree(p2Entry.x + 112, p2Entry.y - 5)?.kind, 'pass_stack', 'Pass-2 tree card top stack ledge hits pass_stack');
-    assert.notEqual(layoutNode._minimaxHitTestTree(m3Entry.x + 112, m3Entry.y - 5)?.kind, 'pass_stack', 'single-layer split_warmup card has no stack hit ledge');
+    assert.equal(layoutNode._minimaxHitTestTree(p2Entry.x + 112, p2Entry.y - 10)?.kind, 'pass_stack', 'Pass-2 tree card labeled back tab hits pass_stack (flip)');
+    assert.equal(layoutNode._minimaxHitTestTree(p2Entry.x + TREE_CARD_WIDTH - 24, p2Entry.y + 16)?.kind, 'pass_compare', 'Pass-2 tree card corner badge hits pass_compare (wipe modal)');
+    assert.notEqual(layoutNode._minimaxHitTestTree(m3Entry.x + 112, m3Entry.y - 10)?.kind, 'pass_stack', 'single-layer split_warmup card has no stack hit tab');
 
     layoutNode.onRemoved();
     await drainTimers();
