@@ -38,7 +38,9 @@ class TreeFrameTests(unittest.TestCase):
         return self.picker.pick_clip(**inputs, **kwargs)["result"]
 
     def test_output_demand_and_cache_key(self):
-        self.assertEqual(self.picker.RETURN_NAMES[:FRAME_SLOT], nodes.MiniMaxClipBinPickerNode.RETURN_NAMES)
+        self.assertEqual(self.picker.RETURN_NAMES[:FRAME_SLOT], nodes.MiniMaxClipBinPickerNode.RETURN_NAMES[:FRAME_SLOT])
+        self.assertEqual(nodes.MiniMaxClipBinPickerNode.RETURN_NAMES[FRAME_SLOT], "pass2_latent")
+        self.assertEqual(self.picker.RETURN_NAMES[FRAME_SLOT + 1], "pass2_latent")
         self.assertEqual(self.picker.RETURN_NAMES[FRAME_SLOT], "video_frames")
         self.assertEqual(self.picker.RETURN_TYPES[FRAME_SLOT], "IMAGE")
         self.assertTrue(mark_frame_requests(self.graph)["prompt"]["1"]["inputs"]["frames_requested"])

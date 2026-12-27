@@ -194,7 +194,7 @@ class TestNodesAndPipeline(unittest.TestCase):
 
         # Appending widgets preserves existing workflow widget indices.
         original = list(picker_types["optional"])
-        self.assertEqual(original[-4:], ["view_mode", "export_replacement", "bridge_selection", "mask_locks"])
+        self.assertEqual(original[-5:], ["view_mode", "export_replacement", "bridge_selection", "mask_locks", "sampling_stage"])
         self.assertEqual(list(tree_types["optional"]), original + ["video_vae", "audio_vae"])
         for port in ("video_vae", "audio_vae"):
             self.assertEqual(tree_types["optional"][port][0], "VAE")
@@ -291,6 +291,34 @@ class TestNodesAndPipeline(unittest.TestCase):
                     self.assertTrue(out_entry.get("tooltip"), f"locales/{lang} {node_key}.outputs.{out_idx} missing tooltip")
 
         self.assertEqual(set(locale_data["zh"].keys()), set(locale_data["en"].keys()))
+
+    def test_example_workflows_bilingual_and_no_hardcoded_cjk_ports(self):
+        import json, re
+        cjk_re = re.compile(r"[\u4e00-\u9fff]")
+        ascii_word_re = re.compile(r"[A-Za-z]{2,}")
+        examples_dir = os.path.join(_repo_dir, "examples")
+        wf_files = sorted(f for f in os.listdir(examples_dir) if f.endswith(".json"))
+        self.assertGreaterEqual(len(wf_files), 7)
+        for fname in wf_files:
+            with open(os.path.join(examples_dir, fname), "r", encoding="utf-8") as fh:
+                wf = json.load(fh)
+            for g in wf.get("groups", []):
+                gt = str(g.get("title") or "")
+                if cjk_re.search(gt):
+                    self.assertTrue(ascii_word_re.search(gt), f"{fname}: group title not bilingual: {gt!r}")
+            for n in wf.get("nodes", []):
+                for arr in (n.get("inputs", []), n.get("outputs", [])):
+                    for item in arr or []:
+                        if isinstance(item, dict):
+                            ln = str(item.get("localized_name") or "")
+                            self.assertFalse(cjk_re.search(ln), f"{fname}: node {n.get('id')} has hardcoded CJK localized_name: {ln!r}")
+                nt = str(n.get("title") or "")
+                if cjk_re.search(nt):
+                    self.assertTrue(ascii_word_re.search(nt), f"{fname}: node {n.get('id')} title not bilingual: {nt!r}")
+                if n.get("type") in ("Note", "MarkdownNote"):
+                    body = str((n.get("widgets_values") or [""])[0] or "")
+                    if cjk_re.search(body):
+                        self.assertTrue(ascii_word_re.search(body), f"{fname}: note {n.get('id')} body not bilingual")
 
 
 if __name__ == "__main__":

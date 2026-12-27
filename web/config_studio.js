@@ -81,6 +81,41 @@ const CONFIG_I18N = {
         advSummaryAudioGuide: "音频引导",
         advSummaryFeather: "羽化{n}",
         advSummaryDenoise: "重绘{v}",
+        p2SumScale: "倍率 {f}×",
+        p2SumFixed: "固定 {w}×{h}",
+        p2SumSame: "1.0× 原尺寸",
+        p2SumAudioAuto: "音频自动",
+        p2SumAudioLock: "锁一采音",
+        p2SumAudioJoint: "音画联合",
+        p2LinkUp: "超分已接",
+        p2LinkBilinear: "双线性",
+        p2LinkSwap: "双模型",
+        p2LinkSingle: "复用主模",
+        p2Preset15: "✨ 1.5× 均衡 ★",
+        p2Preset15Title: "常用高清精修：1.5× 倍率放大 + 自动音频策略（一采结束自动锁音，分段模式联合去噪）",
+        p2Preset20: "🚀 2.0× 超清",
+        p2Preset20Title: "高倍超分放大：2.0× 倍率 + 自动音频策略，适合 512→1024 级别精修",
+        p2Preset10: "⚡ 1.0× 换模",
+        p2Preset10Title: "同分辨率精修或 SplitWarmup 换模续跑（1.0× 不改变分辨率）",
+        p2SecRes: "放大倍率与目标尺寸",
+        p2TabScale: "倍率模式",
+        p2TabFixed: "固定 W×H",
+        p2HintScale: "续写段自动对齐父段高清尺寸；0×0 时按倍率计算",
+        p2HintFixed: "非零宽高自动对齐 32 的倍数；设为 0 切回自动/倍率",
+        p2LabelW: "宽 W",
+        p2LabelH: "高 H",
+        p2SwapTitle: "互换宽高",
+        p2ResetAuto: "自动 (0)",
+        p2SecAudio: "二采音频策略",
+        p2AudioAuto: "🤖 自动选择",
+        p2AudioAutoSub: "默认推荐",
+        p2AudioAutoTitle: "一采已收尾到 sigma=0 时锁定一采音频专注画质；SplitSigmas 分段时继续音画联合去噪",
+        p2AudioLock: "🔒 锁定一采音频",
+        p2AudioLockSub: "仅修画面",
+        p2AudioLockTitle: "严格冻结一采音频，二采仅重采样和细化视频画面",
+        p2AudioJoint: "🎧 音画联合精修",
+        p2AudioJointSub: "分段/联采",
+        p2AudioJointTitle: "允许二采继续对音频与画面同步去噪（适合 SplitWarmup 或重绘音频）",
     },
     en: {
         presetFixed: "🎯 Talking Head",
@@ -152,6 +187,41 @@ const CONFIG_I18N = {
         advSummaryAudioGuide: "Guide",
         advSummaryFeather: "Feather {n}",
         advSummaryDenoise: "Denoise {v}",
+        p2SumScale: "Scale {f}×",
+        p2SumFixed: "Fixed {w}×{h}",
+        p2SumSame: "1.0× Same-Res",
+        p2SumAudioAuto: "Audio Auto",
+        p2SumAudioLock: "Audio Locked",
+        p2SumAudioJoint: "Joint Audio",
+        p2LinkUp: "Upscaler",
+        p2LinkBilinear: "Bilinear",
+        p2LinkSwap: "2-Model",
+        p2LinkSingle: "1-Model",
+        p2Preset15: "✨ 1.5× Balanced ★",
+        p2Preset15Title: "Recommended HD refine: 1.5× upscale + Auto audio policy (locks clean Pass-1 audio, joint denoise on split)",
+        p2Preset20: "🚀 2.0× Ultra",
+        p2Preset20Title: "High-ratio upscale: 2.0× factor + Auto audio policy for 512→1024 style refinement",
+        p2Preset10: "⚡ 1.0× Refine",
+        p2Preset10Title: "Same-resolution refine or SplitWarmup model swap (1.0× keeps original size)",
+        p2SecRes: "Scale & Target Resolution",
+        p2TabScale: "Scale",
+        p2TabFixed: "Fixed W×H",
+        p2HintScale: "Continuations auto-match parent HD size; 0×0 uses scale factor",
+        p2HintFixed: "Non-zero values snap to multiples of 32; 0 restores auto/scale",
+        p2LabelW: "Width",
+        p2LabelH: "Height",
+        p2SwapTitle: "Swap width & height",
+        p2ResetAuto: "Auto (0)",
+        p2SecAudio: "Pass-2 Audio Policy",
+        p2AudioAuto: "🤖 Auto",
+        p2AudioAutoSub: "Recommended",
+        p2AudioAutoTitle: "Locks Pass-1 audio when Pass 1 reached sigma=0; continues joint A/V denoise on split schedules",
+        p2AudioLock: "🔒 Lock Pass-1",
+        p2AudioLockSub: "Video only",
+        p2AudioLockTitle: "Freezes Pass-1 audio strictly; Pass 2 refines video only",
+        p2AudioJoint: "🎧 Joint A/V",
+        p2AudioJointSub: "Split / Joint",
+        p2AudioJointTitle: "Allows Pass 2 to keep denoising audio alongside video (SplitWarmup / joint refine)",
     },
 };
 
@@ -217,6 +287,20 @@ const TAIL_AUG_CHIPS = [0.0, 0.05, 0.08, 0.12];
 const SPECTRAL_CLAMP_CHIPS = [0.0, 0.35, 0.55, 0.75];
 const FEATURE_GUARD_CHIPS = [0.0, 0.35, 0.55, 0.80];
 const REF_LIGHT_CHIPS = [1.0, 1.4, 1.6, 2.0];
+
+const RAW_PASS2_AUDIO_MODES = {
+    auto: "Auto (Recommended)",
+    lock: "Lock Pass 1 Audio (Video Refine Only)",
+    joint: "Continue Audio Denoise (Split / Joint Refine)",
+};
+
+const PASS2_SCALE_CHIPS = [1.0, 1.25, 1.5, 2.0];
+const PASS2_WH_PRESETS = [
+    { key: "1280x704", w: 1280, h: 704, label: "1280×704" },
+    { key: "1344x768", w: 1344, h: 768, label: "1344×768" },
+    { key: "1920x1088", w: 1920, h: 1088, label: "1920×1088" },
+    { key: "0x0", w: 0, h: 0, labelKey: "p2ResetAuto" },
+];
 
 function hideNativeConfigWidget(widget) {
     if (!widget) return;
@@ -888,29 +972,459 @@ function setupCacheConfigWidget(node) {
     scheduleResize();
 }
 
+function snapPass2DimTo32(val) {
+    const n = Math.round(Number(val) || 0);
+    if (n <= 0) return 0;
+    return Math.max(32, Math.min(8192, Math.round(n / 32) * 32));
+}
+
+function setupSecondPassPrepareWidget(node) {
+    if (!node || node._minimaxSecondPassUI) return;
+    node._minimaxSecondPassUI = true;
+
+    const getWidget = (name) => node.widgets?.find(w => w.name === name);
+    const managedNames = ["upscale_factor", "width", "height", "audio_mode"];
+    managedNames.forEach(name => hideNativeConfigWidget(getWidget(name)));
+
+    const setWidgetVal = (name, val) => {
+        const w = getWidget(name);
+        if (!w) return;
+        w.value = val;
+        w.callback?.(val);
+    };
+
+    const hasInputLink = (slotName) => {
+        const inp = node.inputs?.find?.(i => i?.name === slotName);
+        return inp ? inp.link !== null && inp.link !== undefined : false;
+    };
+
+    const curWInit = snapPass2DimTo32(getWidget("width")?.value ?? 0);
+    const curHInit = snapPass2DimTo32(getWidget("height")?.value ?? 0);
+    let resTab = (curWInit > 0 || curHInit > 0) ? "fixed" : "scale";
+
+    const container = document.createElement("div");
+    container.className = "minimax-config-studio minimax-pass2-studio";
+
+    // 1. Header: summary pill + live link status chip
+    const head = document.createElement("div");
+    head.className = "minimax-cfg-head";
+    const summaryBadge = document.createElement("div");
+    summaryBadge.className = "minimax-cfg-summary";
+    const linkChip = document.createElement("div");
+    linkChip.className = "minimax-p2-link-chip";
+    head.appendChild(summaryBadge);
+    head.appendChild(linkChip);
+    container.appendChild(head);
+
+    // 2. Quick presets (1.5× / 2.0× / 1.0×)
+    const presetsBar = document.createElement("div");
+    presetsBar.className = "minimax-cfg-presets";
+    const presetDefs = [
+        { key: "1.5", factor: 1.5, labelKey: "p2Preset15", titleKey: "p2Preset15Title" },
+        { key: "2.0", factor: 2.0, labelKey: "p2Preset20", titleKey: "p2Preset20Title" },
+        { key: "1.0", factor: 1.0, labelKey: "p2Preset10", titleKey: "p2Preset10Title" },
+    ];
+    const presetBtns = presetDefs.map(def => {
+        const btn = document.createElement("button");
+        btn.className = "minimax-cfg-preset-btn";
+        if (btn.dataset) btn.dataset.p2Preset = def.key;
+        stopCanvasPointer(btn);
+        btn.onclick = (e) => {
+            e?.stopPropagation?.();
+            setWidgetVal("upscale_factor", def.factor);
+            setWidgetVal("width", 0);
+            setWidgetVal("height", 0);
+            setWidgetVal("audio_mode", RAW_PASS2_AUDIO_MODES.auto);
+            resTab = "scale";
+            syncUIFromWidgets();
+            scheduleResize();
+        };
+        presetsBar.appendChild(btn);
+        return { btn, def };
+    });
+    container.appendChild(presetsBar);
+
+    // 3. Scale & Target Resolution section
+    const resSec = document.createElement("div");
+    resSec.className = "minimax-cfg-section";
+    const resHead = document.createElement("div");
+    resHead.className = "minimax-cfg-sec-head";
+    const resLabel = document.createElement("span");
+    resLabel.className = "minimax-cfg-sec-label";
+
+    const resTabs = document.createElement("div");
+    resTabs.className = "minimax-p2-res-tabs";
+    const tabBtns = ["scale", "fixed"].map(tabKey => {
+        const btn = document.createElement("button");
+        btn.className = "minimax-p2-res-tab";
+        if (btn.dataset) btn.dataset.p2Tab = tabKey;
+        stopCanvasPointer(btn);
+        btn.onclick = (e) => {
+            e?.stopPropagation?.();
+            resTab = tabKey;
+            syncUIFromWidgets();
+            scheduleResize();
+        };
+        resTabs.appendChild(btn);
+        return { btn, tabKey };
+    });
+    resHead.appendChild(resLabel);
+    resHead.appendChild(resTabs);
+    resSec.appendChild(resHead);
+
+    // Scale pane
+    const scalePane = document.createElement("div");
+    scalePane.className = "minimax-cfg-seg-row";
+    const scaleRow = document.createElement("div");
+    scaleRow.className = "minimax-cfg-slider-row";
+    const scaleSlider = document.createElement("input");
+    scaleSlider.type = "range";
+    scaleSlider.min = "1.0";
+    scaleSlider.max = "3.0";
+    scaleSlider.step = "0.05";
+    scaleSlider.className = "minimax-cfg-slider";
+    stopCanvasPointer(scaleSlider);
+    scaleSlider.oninput = () => {
+        const v = Math.round(Number(scaleSlider.value) * 20) / 20;
+        setWidgetVal("upscale_factor", v);
+        setWidgetVal("width", 0);
+        setWidgetVal("height", 0);
+        syncUIFromWidgets();
+    };
+    const scalePills = document.createElement("div");
+    scalePills.className = "minimax-cfg-mini-pills";
+    const scaleChipItems = PASS2_SCALE_CHIPS.map(v => {
+        const btn = document.createElement("button");
+        btn.className = "minimax-cfg-mini-pill";
+        if (btn.dataset) btn.dataset.p2Scale = String(v);
+        btn.textContent = `${v}×`;
+        stopCanvasPointer(btn);
+        btn.onclick = (e) => {
+            e?.stopPropagation?.();
+            setWidgetVal("upscale_factor", v);
+            setWidgetVal("width", 0);
+            setWidgetVal("height", 0);
+            syncUIFromWidgets();
+        };
+        scalePills.appendChild(btn);
+        return { btn, val: v };
+    });
+    scaleRow.appendChild(scaleSlider);
+    scaleRow.appendChild(scalePills);
+    const scaleHint = document.createElement("div");
+    scaleHint.className = "minimax-p2-hint";
+    scalePane.appendChild(scaleRow);
+    scalePane.appendChild(scaleHint);
+    resSec.appendChild(scalePane);
+
+    // Fixed W×H pane
+    const fixedPane = document.createElement("div");
+    fixedPane.className = "minimax-cfg-seg-row";
+    const whRow = document.createElement("div");
+    whRow.className = "minimax-p2-wh-row";
+
+    const createWhField = (slotName) => {
+        const wrap = document.createElement("div");
+        wrap.className = "minimax-p2-wh-field";
+        const lbl = document.createElement("span");
+        lbl.className = "minimax-p2-wh-label";
+        const input = document.createElement("input");
+        input.type = "number";
+        input.min = "0";
+        input.max = "8192";
+        input.step = "32";
+        input.className = "minimax-p2-wh-input";
+        if (input.dataset) input.dataset.p2Wh = slotName;
+        stopCanvasPointer(input);
+        input.addEventListener?.("wheel", (e) => e?.stopPropagation?.());
+        const commit = () => {
+            const snapped = snapPass2DimTo32(input.value);
+            setWidgetVal(slotName, snapped);
+            syncUIFromWidgets();
+        };
+        input.onchange = commit;
+        input.onblur = commit;
+        wrap.appendChild(lbl);
+        wrap.appendChild(input);
+        return { wrap, lbl, input };
+    };
+
+    const wField = createWhField("width");
+    const hField = createWhField("height");
+    const swapBtn = document.createElement("button");
+    swapBtn.className = "minimax-p2-swap-btn";
+    swapBtn.textContent = "⇄";
+    if (swapBtn.dataset) swapBtn.dataset.p2Swap = "1";
+    stopCanvasPointer(swapBtn);
+    swapBtn.onclick = (e) => {
+        e?.stopPropagation?.();
+        const curW = snapPass2DimTo32(getWidget("width")?.value ?? 0);
+        const curH = snapPass2DimTo32(getWidget("height")?.value ?? 0);
+        setWidgetVal("width", curH);
+        setWidgetVal("height", curW);
+        syncUIFromWidgets();
+    };
+    whRow.appendChild(wField.wrap);
+    whRow.appendChild(swapBtn);
+    whRow.appendChild(hField.wrap);
+
+    const whPresets = document.createElement("div");
+    whPresets.className = "minimax-p2-wh-presets";
+    const whPresetItems = PASS2_WH_PRESETS.map(p => {
+        const btn = document.createElement("button");
+        btn.className = "minimax-cfg-mini-pill";
+        if (btn.dataset) btn.dataset.p2WhPreset = p.key;
+        if (p.label) btn.textContent = p.label;
+        stopCanvasPointer(btn);
+        btn.onclick = (e) => {
+            e?.stopPropagation?.();
+            setWidgetVal("width", p.w);
+            setWidgetVal("height", p.h);
+            if (p.w === 0 && p.h === 0) resTab = "scale";
+            syncUIFromWidgets();
+            scheduleResize();
+        };
+        whPresets.appendChild(btn);
+        return { btn, preset: p };
+    });
+
+    const fixedHint = document.createElement("div");
+    fixedHint.className = "minimax-p2-hint";
+    fixedPane.appendChild(whRow);
+    fixedPane.appendChild(whPresets);
+    fixedPane.appendChild(fixedHint);
+    resSec.appendChild(fixedPane);
+    container.appendChild(resSec);
+
+    // 4. Audio Policy section
+    const audioSec = document.createElement("div");
+    audioSec.className = "minimax-cfg-section";
+    const audioHead = document.createElement("div");
+    audioHead.className = "minimax-cfg-sec-head";
+    const audioLabel = document.createElement("span");
+    audioLabel.className = "minimax-cfg-sec-label";
+    audioHead.appendChild(audioLabel);
+    audioSec.appendChild(audioHead);
+
+    const audioList = document.createElement("div");
+    audioList.className = "minimax-cfg-anchor-list";
+    const audioDefs = [
+        { key: "auto", value: RAW_PASS2_AUDIO_MODES.auto, labelKey: "p2AudioAuto", subKey: "p2AudioAutoSub", titleKey: "p2AudioAutoTitle" },
+        { key: "lock", value: RAW_PASS2_AUDIO_MODES.lock, labelKey: "p2AudioLock", subKey: "p2AudioLockSub", titleKey: "p2AudioLockTitle" },
+        { key: "joint", value: RAW_PASS2_AUDIO_MODES.joint, labelKey: "p2AudioJoint", subKey: "p2AudioJointSub", titleKey: "p2AudioJointTitle" },
+    ];
+    const audioBtns = audioDefs.map(def => {
+        const btn = document.createElement("button");
+        btn.className = "minimax-cfg-anchor-btn";
+        if (btn.dataset) btn.dataset.p2Audio = def.key;
+        const leftSpan = document.createElement("span");
+        const rightSpan = document.createElement("span");
+        rightSpan.className = "minimax-cfg-anchor-sub";
+        btn.appendChild(leftSpan);
+        btn.appendChild(rightSpan);
+        stopCanvasPointer(btn);
+        btn.onclick = (e) => {
+            e?.stopPropagation?.();
+            setWidgetVal("audio_mode", def.value);
+            syncUIFromWidgets();
+        };
+        audioList.appendChild(btn);
+        return { btn, leftSpan, rightSpan, def };
+    });
+    audioSec.appendChild(audioList);
+    container.appendChild(audioSec);
+
+    function syncUIFromWidgets() {
+        const factorRaw = Number(getWidget("upscale_factor")?.value ?? 1.5);
+        const factor = Number.isFinite(factorRaw) ? Math.max(1.0, Math.min(4.0, factorRaw)) : 1.5;
+        const w = snapPass2DimTo32(getWidget("width")?.value ?? 0);
+        const h = snapPass2DimTo32(getWidget("height")?.value ?? 0);
+        const audioRaw = String(getWidget("audio_mode")?.value || RAW_PASS2_AUDIO_MODES.auto);
+        const audioKey = audioRaw === RAW_PASS2_AUDIO_MODES.lock
+            ? "lock"
+            : (audioRaw === RAW_PASS2_AUDIO_MODES.joint ? "joint" : "auto");
+
+        const isFixedActive = w > 0 || h > 0;
+        const resSummary = isFixedActive
+            ? tc("p2SumFixed", { w, h })
+            : (Math.abs(factor - 1.0) < 1e-3 ? tc("p2SumSame") : tc("p2SumScale", { f: factor.toFixed(2) }));
+        const audioSummary = audioKey === "lock"
+            ? tc("p2SumAudioLock")
+            : (audioKey === "joint" ? tc("p2SumAudioJoint") : tc("p2SumAudioAuto"));
+        summaryBadge.textContent = `${resSummary} · ${audioSummary}`;
+
+        const upLinked = hasInputLink("upscale_model");
+        const swapLinked = hasInputLink("pass2_model");
+        linkChip.textContent = `${upLinked ? tc("p2LinkUp") : tc("p2LinkBilinear")} · ${swapLinked ? tc("p2LinkSwap") : tc("p2LinkSingle")}`;
+        linkChip.classList?.toggle?.("is-linked", upLinked || swapLinked);
+
+        for (const { btn, def } of presetBtns) {
+            btn.textContent = tc(def.labelKey);
+            btn.title = tc(def.titleKey);
+            const active = !isFixedActive && audioKey === "auto" && Math.abs(factor - def.factor) < 0.01;
+            btn.classList?.toggle?.("active", active);
+        }
+
+        resLabel.textContent = tc("p2SecRes");
+        for (const { btn, tabKey } of tabBtns) {
+            btn.textContent = tabKey === "scale" ? tc("p2TabScale") : tc("p2TabFixed");
+            btn.classList?.toggle?.("active", resTab === tabKey);
+        }
+        scalePane.style.display = resTab === "scale" ? "flex" : "none";
+        fixedPane.style.display = resTab === "fixed" ? "flex" : "none";
+
+        scaleSlider.value = String(Math.min(3.0, Math.max(1.0, factor)));
+        for (const { btn, val } of scaleChipItems) {
+            btn.classList?.toggle?.("active", !isFixedActive && Math.abs(factor - val) < 0.01);
+        }
+        scaleHint.textContent = tc("p2HintScale");
+
+        wField.lbl.textContent = tc("p2LabelW");
+        hField.lbl.textContent = tc("p2LabelH");
+        wField.input.value = String(w);
+        hField.input.value = String(h);
+        swapBtn.title = tc("p2SwapTitle");
+        for (const { btn, preset } of whPresetItems) {
+            if (preset.labelKey) btn.textContent = tc(preset.labelKey);
+            const active = w === preset.w && h === preset.h && (preset.w > 0 || resTab === "fixed");
+            btn.classList?.toggle?.("active", active);
+        }
+        fixedHint.textContent = tc("p2HintFixed");
+
+        audioLabel.textContent = tc("p2SecAudio");
+        for (const { btn, leftSpan, rightSpan, def } of audioBtns) {
+            leftSpan.textContent = tc(def.labelKey);
+            rightSpan.textContent = tc(def.subKey);
+            btn.title = tc(def.titleKey);
+            btn.classList?.toggle?.("active", audioKey === def.key);
+        }
+    }
+
+    function estimatedDomHeight() {
+        return resTab === "fixed" ? 316 : 304;
+    }
+
+    function measureDomHeight() {
+        const sh = Number(container.scrollHeight || 0);
+        const oh = Number(container.offsetHeight || 0);
+        const rectH = Number(container.getBoundingClientRect?.().height || 0);
+        const measured = Math.max(sh, oh, rectH);
+        return measured > 80 ? Math.ceil(measured) : estimatedDomHeight();
+    }
+
+    let domWidget = null;
+
+    function updateNodeSize() {
+        const MIN_W = 396;
+        const domH = measureDomHeight();
+        const targetH = domH + 10;
+        if (domWidget) {
+            domWidget.computeSize = () => [MIN_W, targetH];
+            domWidget.computeLayoutSize = () => ({ minHeight: targetH, maxHeight: targetH, minWidth: MIN_W });
+        }
+        const computed = typeof node.computeSize === "function" ? node.computeSize() : [MIN_W, targetH + 148];
+        const curW = Array.isArray(node.size) && node.size[0] ? node.size[0] : MIN_W;
+        const nextW = Math.max(curW, computed?.[0] || MIN_W, MIN_W);
+        const nextH = Math.max(computed?.[1] || 0, targetH + 148);
+        node.setSize?.([nextW, nextH]);
+        node.setDirtyCanvas?.(true, true);
+    }
+
+    function scheduleResize() {
+        updateNodeSize();
+        if (typeof requestAnimationFrame === "function") {
+            requestAnimationFrame(() => updateNodeSize());
+        }
+    }
+
+    domWidget = node.addDOMWidget?.("second_pass_studio_ui", "custom", container, {
+        serialize: false,
+        getValue() { return ""; },
+        setValue() {},
+    });
+    if (domWidget) {
+        domWidget.serialize = false;
+        if (domWidget.options) domWidget.options.serialize = false;
+    }
+
+    if (typeof ResizeObserver === "function") {
+        let lastObservedH = 0;
+        const ro = new ResizeObserver(() => {
+            const h = measureDomHeight();
+            if (Math.abs(h - lastObservedH) >= 2) {
+                lastObservedH = h;
+                updateNodeSize();
+            }
+        });
+        ro.observe(container);
+        const origOnRemoved = node.onRemoved;
+        node.onRemoved = function () {
+            try { ro.disconnect(); } catch (_) {}
+            return origOnRemoved ? origOnRemoved.apply(this, arguments) : undefined;
+        };
+    }
+
+    node._syncSecondPassStudio = () => {
+        managedNames.forEach(name => hideNativeConfigWidget(getWidget(name)));
+        const curW = snapPass2DimTo32(getWidget("width")?.value ?? 0);
+        const curH = snapPass2DimTo32(getWidget("height")?.value ?? 0);
+        if (curW > 0 || curH > 0) resTab = "fixed";
+        syncUIFromWidgets();
+        scheduleResize();
+    };
+
+    syncUIFromWidgets();
+    scheduleResize();
+}
+
 if (app?.registerExtension) {
     app.registerExtension({
         name: "MiniMaxH3.ConfigStudio",
         beforeRegisterNodeDef(nodeType, nodeData) {
-            if (nodeData?.name !== "MiniMaxPrefixCacheConfig") return;
-            const onNodeCreated = nodeType.prototype.onNodeCreated;
-            nodeType.prototype.onNodeCreated = function () {
-                const res = onNodeCreated ? onNodeCreated.apply(this, arguments) : undefined;
-                setupCacheConfigWidget(this);
-                return res;
-            };
-            const onConfigure = nodeType.prototype.onConfigure;
-            nodeType.prototype.onConfigure = function () {
-                const res = onConfigure ? onConfigure.apply(this, arguments) : undefined;
-                setupCacheConfigWidget(this);
-                this._syncConfigStudio?.();
-                return res;
-            };
+            if (nodeData?.name === "MiniMaxPrefixCacheConfig") {
+                const onNodeCreated = nodeType.prototype.onNodeCreated;
+                nodeType.prototype.onNodeCreated = function () {
+                    const res = onNodeCreated ? onNodeCreated.apply(this, arguments) : undefined;
+                    setupCacheConfigWidget(this);
+                    return res;
+                };
+                const onConfigure = nodeType.prototype.onConfigure;
+                nodeType.prototype.onConfigure = function () {
+                    const res = onConfigure ? onConfigure.apply(this, arguments) : undefined;
+                    setupCacheConfigWidget(this);
+                    this._syncConfigStudio?.();
+                    return res;
+                };
+            } else if (nodeData?.name === "MiniMaxSecondPassPrepare") {
+                const onNodeCreated = nodeType.prototype.onNodeCreated;
+                nodeType.prototype.onNodeCreated = function () {
+                    const res = onNodeCreated ? onNodeCreated.apply(this, arguments) : undefined;
+                    setupSecondPassPrepareWidget(this);
+                    return res;
+                };
+                const onConfigure = nodeType.prototype.onConfigure;
+                nodeType.prototype.onConfigure = function () {
+                    const res = onConfigure ? onConfigure.apply(this, arguments) : undefined;
+                    setupSecondPassPrepareWidget(this);
+                    this._syncSecondPassStudio?.();
+                    return res;
+                };
+                const onConnectionsChange = nodeType.prototype.onConnectionsChange;
+                nodeType.prototype.onConnectionsChange = function () {
+                    const res = onConnectionsChange ? onConnectionsChange.apply(this, arguments) : undefined;
+                    this._syncSecondPassStudio?.();
+                    return res;
+                };
+            }
         },
         loadedGraphNode(node) {
-            if (node?.comfyClass === "MiniMaxPrefixCacheConfig" || node?.type === "MiniMaxPrefixCacheConfig") {
+            const cls = node?.comfyClass || node?.type;
+            if (cls === "MiniMaxPrefixCacheConfig") {
                 setupCacheConfigWidget(node);
                 node._syncConfigStudio?.();
+            } else if (cls === "MiniMaxSecondPassPrepare") {
+                setupSecondPassPrepareWidget(node);
+                node._syncSecondPassStudio?.();
             }
         },
     });

@@ -20,10 +20,10 @@
       "mode": 0,
       "inputs": [],
       "outputs": [],
-      "title": "从这里开始  ·  Mask Edit",
+      "title": "从这里开始 / Start Here · Mask Edit",
       "properties": {},
       "widgets_values": [
-        "① 在下方树谱中切换已有项目并选中镜头，或点击“导入视频”导入自己的短片并选中。\n② 在右侧两处修改文字：SAM 写原片中已有的物体，H3 写想要的效果。\n③ 保持“遮罩重绘”模式，点击运行。原片保留，新版会出现在树谱中。切回“自动续写”无需断线。"
+        "① 在下方树谱切换项目并选中镜头（或点击「导入视频」）。② 右侧分别填写 SAM 目标词与 H3 期望效果。③ 保持「遮罩重绘」模式运行，原片保留并生成新版。\n① Pick/import a clip in the Tree Picker below. ② Set the SAM target prompt & H3 edit prompt. ③ Run in Mask Edit mode; the original stays intact and a new take is added."
       ],
       "color": "#1A3A59",
       "bgcolor": "#18283D"
@@ -221,7 +221,7 @@
           "label": "① 视频帧 · IMAGE"
         }
       ],
-      "title": "01   媒体库故事板树谱  ·  选中原片",
+      "title": "01 媒体库故事板树谱 / Clip Bin Tree Picker",
       "properties": {
         "Node name for S&R": "MiniMaxClipBinTreePicker",
         "aux_id": "knoic/ComfyUI-MiniMaxH3-PrefixStream",
@@ -295,7 +295,7 @@
           "slot_index": 0
         }
       ],
-      "title": "H3   视频 VAE",
+      "title": "H3 视频 VAE / Video VAE",
       "properties": {
         "Node name for S&R": "VAELoader",
         "cnr_id": "comfy-core"
@@ -346,7 +346,7 @@
           "slot_index": 0
         }
       ],
-      "title": "H3   音频 VAE",
+      "title": "H3 音频 VAE / Audio VAE",
       "properties": {
         "Node name for S&R": "VAELoader",
         "cnr_id": "comfy-core"
@@ -376,10 +376,10 @@
       "mode": 0,
       "inputs": [],
       "outputs": [],
-      "title": "首次使用  ·  模型检查",
+      "title": "首次使用 / First Run · Model Check",
       "properties": {},
       "widgets_values": [
-        "请确认两个 H3 VAE、H3 扩散模型、文本编码器及 SAM 3.1 权重均已正确选择。\n\n使用已有项目时，先在树谱中切换项目再选中镜头。空项目需要先导入视频。\n\n重绘长度由所选原片决定。参考转视频的 length 可以保留默认值。"
+        "请确认 H3 视频/音频 VAE、扩散模型、文本编码器与 SAM 3.1 权重均已就绪；空项目需先导入视频；重绘时长由原片自动决定。\nConfirm both H3 VAEs, UNET, CLIP, and SAM 3.1 weights are loaded. Empty projects need an imported clip first. Output length follows the source clip."
       ],
       "color": "#253344",
       "bgcolor": "#192330"
@@ -432,7 +432,7 @@
           "slot_index": 2
         }
       ],
-      "title": "SAM 3.1   分割模型",
+      "title": "SAM 3.1 分割模型 / Checkpoint Loader",
       "properties": {
         "Node name for S&R": "CheckpointLoaderSimple",
         "cnr_id": "comfy-core"
@@ -485,7 +485,7 @@
           "slot_index": 0
         }
       ],
-      "title": "02   要选中什么？  ·  SAM",
+      "title": "02 要选中什么？/ SAM Target Prompt",
       "properties": {
         "Node name for S&R": "CLIPTextEncode",
         "cnr_id": "comfy-core"
@@ -515,10 +515,10 @@
       "mode": 0,
       "inputs": [],
       "outputs": [],
-      "title": "只改这处识别词",
+      "title": "只改此处识别词 / Edit Target Text Here",
       "properties": {},
       "widgets_values": [
-        "识别词用原片里已经存在的物体，例如 red sail、jacket 或 hat。\n\n右侧预览显示所有追踪目标的编号。object_indices 留空代表合并全部目标。只改一个时，填写对应编号。"
+        "填写原片中已有物体（如 red sail / jacket）。object_indices 留空合并全部目标，指定编号则只改该目标。\nName an existing object in the clip (e.g. red sail, jacket). Leave object_indices empty to merge all tracks, or enter IDs to edit specific targets."
       ],
       "color": "#12433E",
       "bgcolor": "#122F31"
@@ -597,7 +597,7 @@
           "slot_index": 0
         }
       ],
-      "title": "SAM 3.1   视频追踪",
+      "title": "SAM 3.1 视频追踪 / Video Track",
       "properties": {
         "Node name for S&R": "SAM3_VideoTrack",
         "cnr_id": "comfy-core"
@@ -655,7 +655,7 @@
           "label": "② 重绘遮罩 · MASK"
         }
       ],
-      "title": "提取目标  ·  Track to Mask",
+      "title": "提取目标遮罩 / Track to Mask",
       "properties": {
         "Node name for S&R": "SAM3_TrackToMask",
         "cnr_id": "comfy-core"
@@ -713,7 +713,7 @@
         }
       ],
       "outputs": [],
-      "title": "追踪预览  ·  对象编号",
+      "title": "追踪预览 / Track Preview (IDs)",
       "properties": {
         "Node name for S&R": "SAM3_TrackPreview",
         "cnr_id": "comfy-core"
@@ -745,10 +745,10 @@
       "mode": 0,
       "inputs": [],
       "outputs": [],
-      "title": "替换遮罩生成器  ·  两根线",
+      "title": "替换遮罩生成器 / Swap Mask Generator (2 Wires)",
       "properties": {},
       "widgets_values": [
-        "① 树谱的视频帧 → 生成器的图像输入。\n\n② 生成器的 MASK → 续写应用器的重绘遮罩。\n\n白色重绘，黑色保留。树谱原有的 Latent 接线不用动。"
+        "① 树谱 video_frames → 遮罩生成器图像输入。② 遮罩输出 MASK → 应用器重绘遮罩（白=重绘，黑=保留）。\n① Tree Picker video_frames → mask generator image input. ② MASK → Applier edit mask (white = repaint, black = keep)."
       ],
       "color": "#12433E",
       "bgcolor": "#122F31"
@@ -795,7 +795,7 @@
           "slot_index": 0
         }
       ],
-      "title": "H3   Ref2VA 扩散模型",
+      "title": "H3 Ref2VA 扩散模型 / UNET Loader",
       "properties": {
         "Node name for S&R": "UNETLoader",
         "cnr_id": "comfy-core"
@@ -925,7 +925,7 @@
           "slot_index": 0
         }
       ],
-      "title": "H3   文本编码器",
+      "title": "H3 文本编码器 / CLIP Loader",
       "properties": {
         "Node name for S&R": "CLIPLoader",
         "cnr_id": "comfy-core"
@@ -978,7 +978,7 @@
           "slot_index": 0
         }
       ],
-      "title": "03   想改成什么？  ·  H3",
+      "title": "03 想改成什么？/ H3 Edit Prompt",
       "properties": {
         "Node name for S&R": "PrimitiveStringMultiline",
         "cnr_id": "comfy-core"
@@ -1107,7 +1107,7 @@
           "slot_index": 1
         }
       ],
-      "title": "H3   参考转视频  ·  保留空目标",
+      "title": "H3 参考转视频 / Reference to Video",
       "properties": {
         "Node name for S&R": "MiniMaxH3ReferenceToVideo",
         "cnr_id": "comfy-core",
@@ -1313,7 +1313,7 @@
           "slot_index": 0
         }
       ],
-      "title": "H3   重绘设置  ·  高级设置内可调羽化",
+      "title": "H3 重绘设置 / Edit Config (Feather in Advanced)",
       "properties": {
         "Node name for S&R": "MiniMaxPrefixCacheConfig",
         "aux_id": "knoic/ComfyUI-MiniMaxH3-PrefixStream"
@@ -1455,7 +1455,7 @@
           "slot_index": 3
         }
       ],
-      "title": "04   续写应用器  ·  原片 + 遮罩",
+      "title": "04 续写应用器 / Applier (Source + Mask)",
       "properties": {
         "Node name for S&R": "MiniMaxPrefixCacheApplier",
         "aux_id": "knoic/ComfyUI-MiniMaxH3-PrefixStream"
@@ -1481,10 +1481,10 @@
       "mode": 0,
       "inputs": [],
       "outputs": [],
-      "title": "重绘与续写  ·  树谱左侧切换",
+      "title": "重绘与续写 / Edit vs Continue (Left Rail)",
       "properties": {},
       "widgets_values": [
-        "重绘时，应用器会使用树谱中选中的原片作为底图。默认自动裁剪，回贴由解码器和归档器完成。\n\n锁前、锁后在待重绘卡片两侧切换。没有相邻镜头时会置灰，不影响单段重绘。\n\n自动续写时跳过绿色遮罩分支。生成新镜头前，请检查 H3 画面尺寸和提示词。"
+        "遮罩重绘时自动复用原片底图与音频，待重绘卡片两侧可切换锁前/锁后；切回「自动续写」跳过遮罩分支。\nMask Edit preserves source layout & audio; toggle left/right locks beside the pending take card. Switch back to Auto Continue to bypass the mask branch."
       ],
       "color": "#283460",
       "bgcolor": "#1F253D"
@@ -1523,7 +1523,7 @@
           "slot_index": 0
         }
       ],
-      "title": "随机种子  ·  Fixed",
+      "title": "随机种子 / Random Noise (Fixed)",
       "properties": {
         "Node name for S&R": "RandomNoise",
         "cnr_id": "comfy-core"
@@ -1573,7 +1573,7 @@
           "slot_index": 0
         }
       ],
-      "title": "采样器",
+      "title": "采样器 / KSampler Select",
       "properties": {
         "Node name for S&R": "KSamplerSelect",
         "cnr_id": "comfy-core"
@@ -1642,7 +1642,7 @@
           "slot_index": 0
         }
       ],
-      "title": "调度器  ·  20 步",
+      "title": "调度器 / Basic Scheduler (20 Steps)",
       "properties": {
         "Node name for S&R": "BasicScheduler",
         "cnr_id": "comfy-core"
@@ -1696,7 +1696,7 @@
           "slot_index": 0
         }
       ],
-      "title": "引导  ·  Basic Guider",
+      "title": "引导器 / Basic Guider",
       "properties": {
         "Node name for S&R": "BasicGuider",
         "cnr_id": "comfy-core"
@@ -1764,7 +1764,7 @@
           "slot_index": 1
         }
       ],
-      "title": "05   H3 采样  ·  Advanced",
+      "title": "05 H3 采样 / SamplerCustomAdvanced",
       "properties": {
         "Node name for S&R": "SamplerCustomAdvanced",
         "cnr_id": "comfy-core"
@@ -1843,7 +1843,7 @@
           "slot_index": 2
         }
       ],
-      "title": "上下文音视频解码  ·  自动回贴",
+      "title": "上下文音视频解码 / Context AV VAE Decode",
       "properties": {
         "Node name for S&R": "MiniMaxContextAVVAEDecode",
         "aux_id": "knoic/ComfyUI-MiniMaxH3-PrefixStream"
@@ -1982,7 +1982,7 @@
           "slot_index": 0
         }
       ],
-      "title": "06   MP4 预览与保存  ·  24 fps",
+      "title": "06 MP4 预览与保存 / VHS VideoCombine (24 fps)",
       "properties": {
         "Node name for S&R": "VHS_VideoCombine",
         "cnr_id": "comfyui-videohelpersuite"
@@ -2087,7 +2087,7 @@
           "slot_index": 2
         }
       ],
-      "title": "另存为新版本  ·  不覆盖原片",
+      "title": "另存为新版本 / Save New Take (Keep Original)",
       "properties": {
         "Node name for S&R": "MiniMaxClipBinSaver",
         "aux_id": "knoic/ComfyUI-MiniMaxH3-PrefixStream"
@@ -2172,7 +2172,7 @@
           "slot_index": 3
         }
       ],
-      "title": "主线解码  ·  仅导出时自动启用",
+      "title": "主线解码 / Lineage Decode (Export-Only)",
       "properties": {
         "Node name for S&R": "MiniMaxClipBinLineageDecode",
         "aux_id": "knoic/ComfyUI-MiniMaxH3-PrefixStream"
@@ -2313,7 +2313,7 @@
           "slot_index": 0
         }
       ],
-      "title": "整片 MP4  ·  仅导出时自动启用",
+      "title": "整片 MP4 / Full MP4 (Export-Only)",
       "properties": {
         "Node name for S&R": "VHS_VideoCombine",
         "cnr_id": "comfyui-videohelpersuite"
@@ -2361,10 +2361,10 @@
       "mode": 0,
       "inputs": [],
       "outputs": [],
-      "title": "此区域默认静音",
+      "title": "默认静音 / Muted by Default",
       "properties": {},
       "widgets_values": [
-        "想导出整条路线时，在树谱选中终点，再点击“仅导出”。无需手动启用这两个节点。"
+        "导出整条路线时，在树谱选中终点并点击「仅导出」，无需手动启用这两个节点。\nTo export the full chain, select an endpoint in the Tree Picker and click Export Only; no need to unmute these nodes."
       ],
       "color": "#253344",
       "bgcolor": "#192330"
@@ -2727,7 +2727,7 @@
   "groups": [
     {
       "id": 1,
-      "title": "01   原片  /  选择或导入视频",
+      "title": "01 原片 / Source Clip",
       "bounding": [
         0,
         0,
@@ -2740,7 +2740,7 @@
     },
     {
       "id": 2,
-      "title": "模型  /  导入与解码",
+      "title": "模型 / Models & VAEs",
       "bounding": [
         -565,
         0,
@@ -2753,7 +2753,7 @@
     },
     {
       "id": 3,
-      "title": "02   SAM 3.1  /  找到原片中的目标",
+      "title": "02 SAM 3.1 / Locate Target",
       "bounding": [
         1230,
         360,
@@ -2766,7 +2766,7 @@
     },
     {
       "id": 4,
-      "title": "03   H3  /  描述重绘后的画面",
+      "title": "03 H3 / Describe Edited Result",
       "bounding": [
         1230,
         -452,
@@ -2779,7 +2779,7 @@
     },
     {
       "id": 5,
-      "title": "04   重绘  /  保留画幅和原音",
+      "title": "04 重绘 / Masked Edit (Preserve Layout & Audio)",
       "bounding": [
         2400,
         -452,
@@ -2792,7 +2792,7 @@
     },
     {
       "id": 6,
-      "title": "05   采样  /  Native Masked AV",
+      "title": "05 采样 / Sampling (Native Masked AV)",
       "bounding": [
         3015,
         -452,
@@ -2805,7 +2805,7 @@
     },
     {
       "id": 7,
-      "title": "06   预览和归档  /  另存重绘版",
+      "title": "06 预览与归档 / Preview & Save New Take",
       "bounding": [
         3857,
         -452,
@@ -2818,7 +2818,7 @@
     },
     {
       "id": 8,
-      "title": "可选   整条路线导出  /  点击树谱的「仅导出」",
+      "title": "可选 整条路线导出 / Optional Full Lineage Export",
       "bounding": [
         0,
         1158,

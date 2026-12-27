@@ -432,6 +432,7 @@ def _apply_tail_noise_augmentation(
         or prefix_steps <= 0
         or denoise_mask is None
         or sigma_v <= 1e-5
+        or tuple(video_x.shape[3:]) != tuple(clean_video_prefix.shape[3:])
     ):
         return video_x, denoise_mask
 
@@ -1331,6 +1332,13 @@ def make_root_calibrated_outer_sample_wrapper(
     def _outer_wrapper(executor, *args, **kwargs):
         out = executor(*args, **kwargs)
         try:
+            from .two_pass import extract_sigmas_from_outer_args, is_final_sigma_grid
+        except (ImportError, ValueError):
+            from pipeline.two_pass import extract_sigmas_from_outer_args, is_final_sigma_grid
+        if not is_final_sigma_grid(extract_sigmas_from_outer_args(args, kwargs)):
+            logger.debug("[Root Calibration] Intermediate pass (sigma_end>0); skipping outer calibration")
+            return out
+        try:
             shapes = kwargs.get("latent_shapes", None)
             multi = shapes is not None and len(shapes) > 1
             if multi:
@@ -1803,6 +1811,13 @@ def make_keystone_outer_sample_wrapper(
 
     def _outer_wrapper(executor, *args, **kwargs):
         out = executor(*args, **kwargs)
+        try:
+            from .two_pass import extract_sigmas_from_outer_args, is_final_sigma_grid
+        except (ImportError, ValueError):
+            from pipeline.two_pass import extract_sigmas_from_outer_args, is_final_sigma_grid
+        if not is_final_sigma_grid(extract_sigmas_from_outer_args(args, kwargs)):
+            logger.debug("[Fixed Shot Keystone] Intermediate pass (sigma_end>0); skipping outer join match")
+            return out
         try:
             shapes = kwargs.get("latent_shapes", None)
             multi = shapes is not None and len(shapes) > 1
@@ -2351,9 +2366,13 @@ def _make_lighting_attn_override(
         transformer_options=None,
         **kw,
     ):
-        b_idx = int(state.get("block_idx", 0))
-        state["block_idx"] = b_idx + 1
         topts = transformer_options if isinstance(transformer_options, dict) else {}
+        explicit_b = topts.get("block_index", None)
+        if explicit_b is not None:
+            b_idx = int(explicit_b)
+        else:
+            b_idx = int(state.get("block_idx", 0))
+            state["block_idx"] = b_idx + 1
         if (
             b_idx not in active_blocks
             or lse_disabled["flag"]
@@ -3521,6 +3540,13 @@ def make_bridge_outer_sample_wrapper(
     def _outer_wrapper(executor, *args, **kwargs):
         out = executor(*args, **kwargs)
         try:
+            from .two_pass import extract_sigmas_from_outer_args, is_final_sigma_grid
+        except (ImportError, ValueError):
+            from pipeline.two_pass import extract_sigmas_from_outer_args, is_final_sigma_grid
+        if not is_final_sigma_grid(extract_sigmas_from_outer_args(args, kwargs)):
+            logger.debug("[Bridge Calibration] Intermediate pass (sigma_end>0); skipping outer calibration")
+            return out
+        try:
             shapes = kwargs.get("latent_shapes", None)
             multi = shapes is not None and len(shapes) > 1
             if multi:
@@ -3653,4 +3679,62 @@ def attach_bridge_anchor_wrapper(
         skip_first=False,
         bridge_keep_steps=k_steps,
     )
+    return cloned
+
+
+def clear_anchor_sink_patches(model_patcher: Any) -> Any:
+    """Remove all PrefixStream anchor-sink wrappers, lighting overrides, and feature-guard patches on a clone."""
+    if model_patcher is None:
+        return model_patcher
+    cloned = model_patcher.clone() if hasattr(model_patcher, "clone") else model_patcher
+    try:
+        from comfy.patcher_extension import WrappersMP
+        dm_key = WrappersMP.DIFFUSION_MODEL
+        outer_key = WrappersMP.OUTER_SAMPLE
+    except ImportError:
+        dm_key = "diffusion_model"
+        outer_key = "outer_sample"
+
+    if hasattr(cloned, "remove_wrappers_with_key"):
+        cloned.remove_wrappers_with_key(dm_key, "minimax_h3_anchor_sink")
+        cloned.remove_wrappers_with_key(dm_key, "minimax_h3_lighting_block_reset")
+        cloned.remove_wrappers_with_key(outer_key, "minimax_h3_keystone_outer")
+        cloned.remove_wrappers_with_key(outer_key, "minimax_h3_root_calib_outer")
+        cloned.remove_wrappers_with_key(outer_key, "minimax_h3_bridge_calib_outer")
+
+    if hasattr(cloned, "model_options") and isinstance(cloned.model_options, dict):
+        cloned.model_options = dict(cloned.model_options)
+        topts = dict(cloned.model_options.get("transformer_options") or {})
+        prev_ov = topts.get("optimized_attention_override")
+        changed_ov = False
+        while prev_ov is not None and getattr(prev_ov, "_minimax_h3_lighting_override", False):
+            prev_ov = getattr(prev_ov, "_minimax_prev_override", None)
+            changed_ov = True
+        if changed_ov:
+            if prev_ov is None:
+                topts.pop("optimized_attention_override", None)
+            else:
+                topts["optimized_attention_override"] = prev_ov
+        topts["minimax_h3_keystone_active"] = False
+        topts["minimax_h3_ref_lighting_active"] = False
+        topts["minimax_h3_bridge_lighting_active"] = False
+        cloned.model_options["transformer_options"] = topts
+
+    obj_patches = getattr(cloned, "object_patches", None)
+    if isinstance(obj_patches, dict):
+        for key_name in list(obj_patches.keys()):
+            if not (isinstance(key_name, str) and key_name.endswith(".attn.forward")):
+                continue
+            prev = obj_patches.get(key_name)
+            changed = False
+            while prev is not None and getattr(getattr(prev, "__func__", prev), "_minimax_h3_lighting_attn", False):
+                prev = getattr(getattr(prev, "__func__", prev), "_minimax_prev_forward", None)
+                changed = True
+            if changed:
+                if prev is None:
+                    obj_patches.pop(key_name, None)
+                else:
+                    obj_patches[key_name] = prev
+
+    remove_dit_feature_guard_patches(cloned)
     return cloned

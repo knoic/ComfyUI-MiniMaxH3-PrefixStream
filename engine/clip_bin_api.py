@@ -30,6 +30,10 @@ from .clip_bin_manager import (
     reparent_clip_asset,
     update_clip_order,
     get_merge_parents,
+    delete_pass2_for_clip,
+    render_pass1_preview_for_clip,
+    PASS2_LATENT_FILENAME,
+    _sync_pass2_meta_fields,
     VIDEO_EXTENSIONS,
     resolve_source_video_path,
 )
@@ -41,7 +45,13 @@ from .timeline_session_manager import (
 )
 
 _CLIP_ASSET_EXTENSIONS = tuple(VIDEO_EXTENSIONS) + (".png", ".jpg", ".jpeg", ".webp", ".gif")
-_CLIP_IMAGE_ASSETS = ("preview.png", "first_frame.png", "tail_frame.png")
+_CLIP_IMAGE_ASSETS = (
+    "preview.png",
+    "first_frame.png",
+    "tail_frame.png",
+    "pass1_first_frame.png",
+    "pass1_tail_frame.png",
+)
 
 
 def _safe_asset_basename(name: Any) -> bool:
@@ -54,11 +64,14 @@ def _clip_asset_names(clip_entry: Dict[str, Any]) -> List[str]:
     """Files this plugin itself stores for a clip (never arbitrary media)."""
     names = list(_CLIP_IMAGE_ASSETS)
     names.extend("video" + ext for ext in VIDEO_EXTENSIONS)
-    video_file = clip_entry.get("video_file") if isinstance(clip_entry, dict) else None
-    if isinstance(video_file, str):
-        candidate = video_file.strip()
-        if _safe_asset_basename(candidate) and candidate.lower().endswith(VIDEO_EXTENSIONS):
-            names.append(candidate)
+    names.extend("video_pass1" + ext for ext in VIDEO_EXTENSIONS)
+    if isinstance(clip_entry, dict):
+        for key in ("video_file", "pass1_video_file"):
+            val = clip_entry.get(key)
+            if isinstance(val, str):
+                candidate = val.strip()
+                if _safe_asset_basename(candidate) and candidate.lower().endswith(VIDEO_EXTENSIONS):
+                    names.append(candidate)
     return names
 
 
@@ -104,17 +117,23 @@ def _find_clip_entry_for_asset(project_name: str, clip_id: str) -> Optional[Dict
     return None
 
 
-def _clip_asset_url(project_name: str, clip_id: str, filename: str) -> str:
+def _clip_asset_url(project_name: str, clip_id: str, filename: str, file_path: Optional[str] = None) -> str:
     """Same-origin URL for a clip asset under the active library root.
 
     This works whether the library lives inside ComfyUI's output directory or
     on an entirely different drive, where /view would not be able to serve it.
     """
-    return "/minimax/clip_bin/asset?" + urlencode({
+    params = {
         "project": project_name,
         "clip": clip_id,
         "file": filename,
-    })
+    }
+    if file_path:
+        try:
+            params["v"] = str(os.stat(file_path).st_mtime_ns)
+        except OSError:
+            pass
+    return "/minimax/clip_bin/asset?" + urlencode(params)
 
 
 @project_locked
@@ -168,7 +187,10 @@ def _get_single_project_clips_locked(project_name: str) -> Dict[str, Any]:
                     break
             if not video_file and os.path.isdir(clip_dir):
                 for fn in os.listdir(clip_dir):
-                    if any(fn.lower().endswith(e) for e in VIDEO_EXTENSIONS):
+                    low = fn.lower()
+                    if low.startswith("video_pass1."):
+                        continue
+                    if any(low.endswith(e) for e in VIDEO_EXTENSIONS):
                         video_file = fn
                         break
 
@@ -190,20 +212,61 @@ def _get_single_project_clips_locked(project_name: str) -> Dict[str, Any]:
                         except Exception:
                             pass
 
-        has_video = bool(video_file and os.path.isfile(os.path.join(clip_dir, video_file)))
-        video_url = _clip_asset_url(p_name, clip_id, video_file) if has_video else ""
+        video_disk_path = os.path.join(clip_dir, video_file) if video_file else ""
+        has_video = bool(video_file and os.path.isfile(video_disk_path))
+        video_url = _clip_asset_url(p_name, clip_id, video_file, video_disk_path) if has_video else ""
+        video_bytes = os.path.getsize(video_disk_path) if has_video else 0
+
+        p1_latent_path = os.path.join(clip_dir, "latent.safetensors")
+        p2_latent_path = os.path.join(clip_dir, PASS2_LATENT_FILENAME)
+        has_pass1_latent = os.path.isfile(p1_latent_path)
+        has_pass2_latent = os.path.isfile(p2_latent_path)
+        pass1_latent_bytes = os.path.getsize(p1_latent_path) if has_pass1_latent else 0
+        pass2_latent_bytes = os.path.getsize(p2_latent_path) if has_pass2_latent else 0
+
+        p1_video_file = str(c.get("pass1_video_file") or "").strip()
+        if p1_video_file and (not _safe_asset_basename(p1_video_file) or not p1_video_file.lower().endswith(VIDEO_EXTENSIONS) or not os.path.isfile(os.path.join(clip_dir, p1_video_file))):
+            p1_video_file = ""
+        if not p1_video_file:
+            for ext in VIDEO_EXTENSIONS:
+                cand = f"video_pass1{ext}"
+                if os.path.isfile(os.path.join(clip_dir, cand)):
+                    p1_video_file = cand
+                    break
+        p1_video_disk_path = os.path.join(clip_dir, p1_video_file) if p1_video_file else ""
+        has_pass1_video = bool(p1_video_file and os.path.isfile(p1_video_disk_path))
+        pass1_video_bytes = os.path.getsize(p1_video_disk_path) if has_pass1_video else 0
+        pass1_first_path = os.path.join(clip_dir, "pass1_first_frame.png")
+        pass1_tail_path = os.path.join(clip_dir, "pass1_tail_frame.png")
+        preview_disk_path = os.path.join(clip_dir, preview_file) if preview_file else ""
 
         enriched = dict(c)
+        if not ("has_pass2" in enriched and "pass1_resolution" in enriched) or (
+            bool(enriched.get("has_pass2")) != has_pass2_latent
+        ):
+            _sync_pass2_meta_fields(clip_dir, enriched)
         enriched["order_editable"] = can_edit_clip_order(c)
         enriched["merge_parent_clip_ids"] = merge_parents.get(clip_id, [])
         enriched["thumbnail_file"] = preview_file
         enriched["subfolder"] = subfolder
-        enriched["thumbnail_url"] = _clip_asset_url(p_name, clip_id, preview_file) if preview_file else ""
-        enriched["tail_frame_url"] = _clip_asset_url(p_name, clip_id, "tail_frame.png") if os.path.isfile(tail_path) else ""
-        enriched["first_frame_url"] = _clip_asset_url(p_name, clip_id, "first_frame.png") if os.path.isfile(first_path) else ""
+        enriched["thumbnail_url"] = _clip_asset_url(p_name, clip_id, preview_file, preview_disk_path) if preview_file else ""
+        enriched["tail_frame_url"] = _clip_asset_url(p_name, clip_id, "tail_frame.png", tail_path) if os.path.isfile(tail_path) else ""
+        enriched["first_frame_url"] = _clip_asset_url(p_name, clip_id, "first_frame.png", first_path) if os.path.isfile(first_path) else ""
         enriched["has_video"] = has_video
         enriched["video_file"] = video_file if has_video else ""
         enriched["video_url"] = video_url
+        enriched["video_bytes"] = video_bytes
+        enriched["has_pass1_latent"] = has_pass1_latent
+        enriched["pass1_latent_bytes"] = pass1_latent_bytes
+        enriched["has_pass2_latent"] = has_pass2_latent
+        enriched["pass2_latent_bytes"] = pass2_latent_bytes
+        enriched["two_pass_mode"] = enriched.get("two_pass_mode") or ("full_refine" if enriched.get("has_pass2") else None)
+        enriched["has_pass1_video"] = has_pass1_video
+        enriched["pass1_video_file"] = p1_video_file if has_pass1_video else ""
+        enriched["pass1_video_url"] = _clip_asset_url(p_name, clip_id, p1_video_file, p1_video_disk_path) if has_pass1_video else ""
+        enriched["pass1_video_bytes"] = pass1_video_bytes
+        enriched["pass1_first_frame_url"] = _clip_asset_url(p_name, clip_id, "pass1_first_frame.png", pass1_first_path) if os.path.isfile(pass1_first_path) else ""
+        enriched["pass1_tail_frame_url"] = _clip_asset_url(p_name, clip_id, "pass1_tail_frame.png", pass1_tail_path) if os.path.isfile(pass1_tail_path) else ""
         enriched_clips.append(enriched)
 
     return {
@@ -460,6 +523,77 @@ def register_clip_bin_routes() -> None:
         except Exception as e:
             logger.exception("[Clip Bin API] Request failed")
             return web.json_response({"success": False, "error": "Storage operation failed; see server log"}, status=500)
+
+    @routes.post("/minimax/clip_bin/delete_pass2")
+    async def handle_delete_pass2(request):
+        try:
+            body = await request.json()
+            if not isinstance(body, dict):
+                raise ValueError("Expected a JSON object")
+            project = body.get("project", "Default_Project")
+            clip_id = body.get("clip_id")
+            if not clip_id:
+                return web.json_response({"success": False, "error": "Missing clip_id"}, status=400)
+            updated = await asyncio.to_thread(delete_pass2_for_clip, project, clip_id)
+            return web.json_response({"success": True, "clip": updated})
+        except FileNotFoundError as e:
+            return web.json_response({"success": False, "error": str(e)}, status=404)
+        except (ValueError, TypeError) as e:
+            return web.json_response({"success": False, "error": str(e)}, status=400)
+        except Exception:
+            logger.exception("[Clip Bin API] Request failed")
+            return web.json_response({"success": False, "error": "Storage operation failed; see server log"}, status=500)
+
+    _pass1_render_lock = asyncio.Lock()
+
+    @routes.post("/minimax/clip_bin/render_pass1_preview")
+    async def handle_render_pass1_preview(request):
+        try:
+            body = await request.json()
+            if not isinstance(body, dict):
+                raise ValueError("Expected a JSON object")
+            project = body.get("project", "Default_Project")
+            clip_id = body.get("clip_id")
+            vae_name = str(body.get("vae_name") or "").strip()
+            if not clip_id:
+                return web.json_response({"success": False, "error": "Missing clip_id"}, status=400)
+            p_queue = getattr(prompt_server, "prompt_queue", None)
+            if p_queue is not None and hasattr(p_queue, "get_current_queue"):
+                try:
+                    running, _ = p_queue.get_current_queue()
+                    if running:
+                        return web.json_response(
+                            {"success": False, "error": "当前队列正在生成中，请等待任务完成后再解码一采预览（防止抢占显存）。"},
+                            status=409,
+                        )
+                except Exception:
+                    pass
+            async with _pass1_render_lock:
+                updated = await asyncio.to_thread(
+                    render_pass1_preview_for_clip, project, clip_id, vae_name=vae_name
+                )
+            clip_dir = await asyncio.to_thread(get_clip_dir, project, clip_id, False)
+            p1_vfile = str(updated.get("pass1_video_file") or "video_pass1.mp4").strip()
+            p1_vpath = os.path.join(clip_dir, p1_vfile)
+            p1_first = os.path.join(clip_dir, "pass1_first_frame.png")
+            p1_tail = os.path.join(clip_dir, "pass1_tail_frame.png")
+            return web.json_response({
+                "success": True,
+                "clip": updated,
+                "pass1_video_url": _clip_asset_url(project, clip_id, p1_vfile, p1_vpath) if os.path.isfile(p1_vpath) else "",
+                "pass1_first_frame_url": _clip_asset_url(project, clip_id, "pass1_first_frame.png", p1_first) if os.path.isfile(p1_first) else "",
+                "pass1_tail_frame_url": _clip_asset_url(project, clip_id, "pass1_tail_frame.png", p1_tail) if os.path.isfile(p1_tail) else "",
+                "pass1_video_bytes": os.path.getsize(p1_vpath) if os.path.isfile(p1_vpath) else 0,
+            })
+        except FileNotFoundError as e:
+            return web.json_response({"success": False, "error": str(e)}, status=404)
+        except (ValueError, TypeError) as e:
+            return web.json_response({"success": False, "error": str(e)}, status=400)
+        except RuntimeError as e:
+            return web.json_response({"success": False, "error": str(e)}, status=500)
+        except Exception:
+            logger.exception("[Clip Bin API] Failed to render Pass-1 preview")
+            return web.json_response({"success": False, "error": "Failed to decode Pass-1 preview; see server log"}, status=500)
 
     @routes.post("/minimax/clip_bin/rescan")
     async def handle_rescan_project(request):

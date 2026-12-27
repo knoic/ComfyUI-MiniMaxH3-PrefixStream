@@ -364,3 +364,156 @@
     background: #2563eb;
     color: #ffffff;
 }
+
+/* ==========================================================================
+   MiniMax H3 Second Pass Prepare — Compact Studio Card
+   ========================================================================== */
+
+.minimax-pass2-studio {
+    padding: 10px 11px 12px 11px;
+    gap: 8px;
+}
+
+.minimax-pass2-studio .minimax-cfg-section {
+    padding: 8px 9px;
+    gap: 6px;
+}
+
+.minimax-pass2-studio .minimax-cfg-anchor-btn {
+    height: 28px;
+    font-size: 12px;
+}
+
+.minimax-p2-link-chip {
+    font-size: 10.5px;
+    font-weight: 600;
+    color: #94a3b8;
+    background: #1c1f27;
+    border: 1px solid #303645;
+    border-radius: 999px;
+    padding: 2px 8px;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.minimax-p2-link-chip.is-linked {
+    color: #86efac;
+    background: rgba(22, 163, 74, 0.14);
+    border-color: rgba(74, 222, 128, 0.35);
+}
+
+.minimax-p2-res-tabs {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    background: #111216;
+    border: 1px solid #262a35;
+    border-radius: 6px;
+    flex-shrink: 0;
+}
+
+.minimax-p2-res-tab {
+    height: 22px;
+    padding: 0 8px;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: #94a3b8;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.14s ease, color 0.14s ease;
+}
+
+.minimax-p2-res-tab:hover {
+    background: #22252e;
+    color: #f8fafc;
+}
+
+.minimax-p2-res-tab.active {
+    background: #2563eb;
+    color: #ffffff;
+}
+
+.minimax-p2-hint {
+    font-size: 10.5px;
+    color: #64748b;
+    line-height: 1.3;
+    padding: 0 2px;
+}
+
+.minimax-p2-wh-row {
+    display: grid;
+    grid-template-columns: 1fr 28px 1fr;
+    align-items: end;
+    gap: 6px;
+}
+
+.minimax-p2-wh-field {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+}
+
+.minimax-p2-wh-label {
+    font-size: 10.5px;
+    font-weight: 600;
+    color: #94a3b8;
+}
+
+.minimax-p2-wh-input {
+    width: 100%;
+    height: 28px;
+    padding: 0 8px;
+    border-radius: 6px;
+    background: #111216;
+    border: 1px solid #353b4a;
+    color: #f8fafc;
+    font-size: 12px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    outline: none;
+}
+
+.minimax-p2-wh-input:focus {
+    border-color: #3b82f6;
+}
+
+.minimax-p2-swap-btn {
+    width: 28px;
+    height: 28px;
+    border-radius: 6px;
+    background: #22252e;
+    border: 1px solid #353b4a;
+    color: #cbd5e1;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.minimax-p2-swap-btn:hover {
+    background: #2c313d;
+    border-color: #60a5fa;
+    color: #ffffff;
+}
+
+.minimax-p2-wh-presets {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+
+.minimax-p2-wh-presets .minimax-cfg-mini-pill {
+    flex: 1 1 auto;
+    height: 22px;
+    padding: 0 6px;
+    text-align: center;
+}

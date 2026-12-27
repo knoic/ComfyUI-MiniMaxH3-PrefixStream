@@ -98,22 +98,25 @@ def make_auto(root, window, prefix, total, mode, first, last, gap, full_middle):
 
     def outer(executor, noise, latent_image, sampler, sigmas, *args, **kwargs):
         import comfy.utils
+        from .two_pass import is_final_sigma_grid
         shapes = kwargs.get("latent_shapes")
         solver = getattr(getattr(sampler,"sampler_function",None),"__name__","unknown")
         if (not shapes or len(shapes)!=2 or len(shapes[0])!=5 or shapes[0][2]!=total
+                or tuple(shapes[0][3:])!=tuple(window.shape[3:])
                 or sigmas.ndim!=1 or sigma_plan(sigmas) is None):
             log.warning("[Refresh Auto] Unsupported AV layout or sigma grid, bypassing")
             return executor(noise,latent_image,sampler,sigmas,*args,**kwargs)
         run = Run(sigmas,solver,drift)
         if drift and mode in ("B","C") and not run.correct:
             log.warning("[Refresh Auto] No verified single-stage Euler trajectory; prediction correction disabled")
-        original = comfy.utils.unpack_latents(latent_image,shapes)[0][:,:,:prefix].clone()
+        ends_clean = is_final_sigma_grid(sigmas)
+        original = comfy.utils.unpack_latents(latent_image,shapes)[0][:,:,:prefix].clone() if ends_clean else None
         token = state.set(run)
         try:
             out = executor(noise,latent_image,sampler,sigmas,*args,**kwargs)
         finally:
             state.reset(token)
-        if run.warned:
+        if run.warned or not ends_clean or original is None:
             return out
         parts = list(comfy.utils.unpack_latents(out,shapes))
         parts[0] = parts[0].clone()

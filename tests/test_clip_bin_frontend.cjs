@@ -21,6 +21,12 @@ class Element {
             add: name => added.add(name),
             remove: name => added.delete(name),
             contains: name => added.has(name) || this.className?.split(/\s+/).includes(name),
+            toggle: (name, force) => {
+                const has = added.has(name) || Boolean(this.className?.split(/\s+/).includes(name));
+                const next = force === undefined ? !has : Boolean(force);
+                if (next) added.add(name); else added.delete(name);
+                return next;
+            },
         };
         elements.push(this);
     }
@@ -101,7 +107,11 @@ class Element {
     const oldSlots = restored.outputs.slice();
     restored.onConfigure();
     restored.onConfigure();
-    assert.deepEqual(restored.outputs, [...oldSlots, {name: 'video_frames', type: 'IMAGE'}]);
+    assert.deepEqual(restored.outputs, [
+        ...oldSlots,
+        {name: 'video_frames', type: 'IMAGE'},
+        {name: 'pass2_latent', type: 'LATENT'},
+    ]);
     for (const [edge, picture, canvas] of [
         [0, [432, 768], [1344, 768]],
         [-1, [1088, 1934], [1088, 1920]],
@@ -768,7 +778,13 @@ class Element {
     const modal = modalEls.find(e => e.className === 'minimax-video-modal');
     const metadata = modalEls.find(e => e.className === 'minimax-modal-meta');
     const modalBody = modalEls.find(e => e.className === 'minimax-modal-body');
-    assert.equal(modalBody.children[0], modalVideo.parentNode, 'the preview is in the left column');
+    const isInside = (root, target) => {
+        for (let cur = target; cur; cur = cur.parentNode) {
+            if (cur === root) return true;
+        }
+        return false;
+    };
+    assert.ok(isInside(modalBody.children[0], modalVideo), 'the preview is in the left column');
     assert.equal(modalBody.children[1], metadata, 'details are in the right column from the first frame');
     assert.ok(!metadata.hidden, 'the prompt and metadata are visible immediately');
     assert.ok(!modalEls.some(e => e.className === 'minimax-modal-details-btn'), 'the preview does not require another Details click');
@@ -982,6 +998,94 @@ class Element {
     cfgStudioNode._syncConfigStudio();
     assert.ok(!/[\u4e00-\u9fff]/.test(fixedPresetBtn.textContent), 'English mode must render pure English preset button');
 
+    // Test 9b: MiniMaxSecondPassPrepare Studio Card UI (web/config_studio.js)
+    currentLocale = 'zh';
+    const beforeP2Els = elements.length;
+    const p2Node = {
+        id: 381,
+        type: 'MiniMaxSecondPassPrepare',
+        size: [380, 290],
+        inputs: [
+            { name: 'model', type: 'MODEL', link: 1 },
+            { name: 'conditioning', type: 'CONDITIONING', link: 2 },
+            { name: 'first_pass_latent', type: 'LATENT', link: 3 },
+            { name: 'clip_context', type: 'MINIMAX_CLIP_CONTEXT', link: 4 },
+            { name: 'upscale_model', type: 'LATENT_UPSCALE_MODEL', link: 5 },
+            { name: 'pass2_model', type: 'MODEL', link: null },
+        ],
+        addDOMWidget() {},
+        setSize(sz) { this.size = sz; },
+        setDirtyCanvas() {},
+        widgets: [
+            { name: 'upscale_factor', type: 'number', value: 1.5 },
+            { name: 'width', type: 'number', value: 0 },
+            { name: 'height', type: 'number', value: 0 },
+            { name: 'audio_mode', type: 'combo', value: 'Auto (Recommended)' },
+        ],
+    };
+    cfgCtx.setupSecondPassPrepareWidget(p2Node);
+    for (const w of p2Node.widgets) {
+        assert.equal(w.type, 'hidden', `second pass widget ${w.name} should be hidden by Studio card`);
+    }
+    assert.ok(p2Node.size[0] >= 396 && p2Node.size[1] >= 460, `second pass node size should expand for Studio card, got ${p2Node.size}`);
+    const p2Els = elements.slice(beforeP2Els);
+    const p2LinkChip = p2Els.find(e => e.className === 'minimax-p2-link-chip');
+    assert.ok(p2LinkChip && p2LinkChip.textContent.includes('超分已接') && p2LinkChip.textContent.includes('复用主模'), 'link chip reflects connected upscaler and single model');
+
+    // Quick presets 1.5x, 2.0x, 1.0x
+    const p2Preset20 = p2Els.find(e => e.dataset?.p2Preset === '2.0');
+    const p2Preset10 = p2Els.find(e => e.dataset?.p2Preset === '1.0');
+    const p2Preset15 = p2Els.find(e => e.dataset?.p2Preset === '1.5');
+    assert.ok(p2Preset15 && p2Preset20 && p2Preset10, 'all three pass2 presets render');
+    p2Preset20.onclick({ stopPropagation() {} });
+    assert.equal(p2Node.widgets.find(w => w.name === 'upscale_factor').value, 2.0);
+    assert.equal(p2Node.widgets.find(w => w.name === 'width').value, 0);
+    assert.equal(p2Node.widgets.find(w => w.name === 'height').value, 0);
+    assert.equal(p2Node.widgets.find(w => w.name === 'audio_mode').value, 'Auto (Recommended)');
+    p2Preset10.onclick({ stopPropagation() {} });
+    assert.equal(p2Node.widgets.find(w => w.name === 'upscale_factor').value, 1.0);
+    p2Preset15.onclick({ stopPropagation() {} });
+    assert.equal(p2Node.widgets.find(w => w.name === 'upscale_factor').value, 1.5);
+
+    // Fixed W×H tab, 1344×768 preset, and Swap button
+    const p2FixedTab = p2Els.find(e => e.dataset?.p2Tab === 'fixed');
+    assert.ok(p2FixedTab, 'fixed WxH tab button renders');
+    p2FixedTab.onclick({ stopPropagation() {} });
+    const wh1344 = p2Els.find(e => e.dataset?.p2WhPreset === '1344x768');
+    assert.ok(wh1344, '1344x768 preset button renders');
+    wh1344.onclick({ stopPropagation() {} });
+    assert.equal(p2Node.widgets.find(w => w.name === 'width').value, 1344);
+    assert.equal(p2Node.widgets.find(w => w.name === 'height').value, 768);
+    const swapBtn = p2Els.find(e => e.dataset?.p2Swap === '1');
+    assert.ok(swapBtn, 'swap W/H button renders');
+    swapBtn.onclick({ stopPropagation() {} });
+    assert.equal(p2Node.widgets.find(w => w.name === 'width').value, 768);
+    assert.equal(p2Node.widgets.find(w => w.name === 'height').value, 1344);
+    // Input snapping to multiple of 32
+    const wInput = p2Els.find(e => e.dataset?.p2Wh === 'width');
+    wInput.value = '1000';
+    wInput.onchange();
+    assert.equal(p2Node.widgets.find(w => w.name === 'width').value, 992, 'non-zero width snaps to multiple of 32');
+
+    // Audio policy buttons write exact PASS2_AUDIO_MODES strings
+    const audioLockBtn = p2Els.find(e => e.dataset?.p2Audio === 'lock');
+    const audioJointBtn = p2Els.find(e => e.dataset?.p2Audio === 'joint');
+    const audioAutoBtn = p2Els.find(e => e.dataset?.p2Audio === 'auto');
+    audioLockBtn.onclick({ stopPropagation() {} });
+    assert.equal(p2Node.widgets.find(w => w.name === 'audio_mode').value, 'Lock Pass 1 Audio (Video Refine Only)');
+    audioJointBtn.onclick({ stopPropagation() {} });
+    assert.equal(p2Node.widgets.find(w => w.name === 'audio_mode').value, 'Continue Audio Denoise (Split / Joint Refine)');
+    audioAutoBtn.onclick({ stopPropagation() {} });
+    assert.equal(p2Node.widgets.find(w => w.name === 'audio_mode').value, 'Auto (Recommended)');
+
+    // Connection change updates link chip live + English locale has zero CJK
+    p2Node.inputs.find(i => i.name === 'pass2_model').link = 99;
+    currentLocale = 'en';
+    p2Node._syncSecondPassStudio();
+    assert.ok(p2LinkChip.textContent.includes('2-Model'), 'link chip updates to 2-Model when pass2_model linked');
+    assert.ok(!/[\u4e00-\u9fff]/.test(p2Preset15.textContent), 'English mode must render pure English pass2 preset');
+    assert.ok(!/[\u4e00-\u9fff]/.test(p2LinkChip.textContent), 'English mode must render pure English link chip');
+
     // Test 10: Scene Cut (切镜新场景) rail pill, tree dashed edge, auto-resume, and reparent dropdown
     currentLocale = 'zh';
     let sceneClipsPayload = [
@@ -1097,8 +1201,11 @@ class Element {
         const modalEls = elements.slice(before);
         const sidebar = modalEls.find(e => e.className === 'minimax-modal-meta');
         const order = modalEls.find(e => e.className === 'minimax-modal-order');
-        assert.deepEqual(sidebar.children.map(e => e.className), ['minimax-modal-order', 'minimax-modal-meta-content'],
-            'timeline controls are above and outside the scrolling details');
+        assert.deepEqual(sidebar.children.map(e => e.className), [
+            'minimax-modal-pass-card',
+            'minimax-modal-order',
+            'minimax-modal-meta-content',
+        ], 'pass telemetry and timeline controls are above and outside the scrolling details');
         return {
             select: order.children.find(e => e.tag === 'select'),
             reset: modalEls.find(e => e.className === 'minimax-modal-order-reset'),
@@ -1316,6 +1423,20 @@ class Element {
     }
     assert.ok(/\.minimax-project-pills\s*\{[^}]*flex-wrap:\s*wrap/s.test(pickerCssSrc), 'project pills wrap inside the popover');
     assert.ok(elements.some(e => e.className === 'minimax-project-add-btn'), 'add-project button uses the styled class');
+    assert.ok(pickerCssSrc.includes('.minimax-rail-pass-grid .minimax-filter-chip'), 'pass filter chips have base button styling');
+    assert.ok(pickerCssSrc.includes('.minimax-rail-pass-grid .minimax-filter-chip.active'), 'pass filter chips have active button styling');
+    assert.ok(pickerCssSrc.includes('.minimax-p1-decode-btn.is-loading'), 'stage Pass-1 decode button has loading style');
+    assert.ok(pickerCssSrc.includes('.minimax-pass-micro-btn.is-loading'), 'micro Pass-1 decode button has loading style');
+    assert.ok(pickerCssSrc.includes('@keyframes minimax-p1-spin'), 'Pass-1 decode spinner keyframes exist');
+    assert.ok(pickerCssSrc.includes('.minimax-ios-back-card'), 'iOS peeking back card is styled');
+    assert.ok(pickerCssSrc.includes('.minimax-ios-back-card.is-back-p1.is-derived'), 'truncated_x0 dashed peeking back card is styled');
+    assert.ok(pickerCssSrc.includes('.minimax-ios-front-surface'), 'iOS front surface wrapper is styled');
+    assert.ok(pickerCssSrc.includes('.minimax-ios-flip-btn'), 'iOS bottom-right flip button is styled');
+    assert.ok(pickerCssSrc.includes('@keyframes minimax-ios-front-in'), 'iOS front-in swap animation exists');
+    assert.ok(pickerCssSrc.includes('@keyframes minimax-ios-back-tuck'), 'iOS back-tuck swap animation exists');
+    assert.ok(pickerCssSrc.includes('@keyframes minimax-ios-flip-spin'), 'iOS flip-spin icon animation exists');
+    assert.ok(pickerCssSrc.includes('.minimax-p1-card-overlay'), 'undecoded Pass-1 card overlay is styled');
+    assert.ok(pickerCssSrc.includes('.minimax-pass-badge.is-clickable'), 'clickable 2-pass compare badge is styled');
 
     // Test 14: Head-to-Tail (Tail Context) ghost port hit-test, sidebar arming, loop badge, and clear
     const origFetchTail = context.api.fetchApi;
@@ -1415,6 +1536,408 @@ class Element {
     tailNode.onRemoved();
     await drainTimers();
     context.api.fetchApi = origFetchTail;
+
+    // Verify Two-Pass stage control visibility, pass filter, badges, ghost upgrade spec, and delete_pass2 modal call
+    let deletedPass2Req = null;
+    const tpClips = [
+        { clip_id: 'clip_p1', shot_tag: 'Draft 1', parent_clip_id: '', rating: 4, has_pass2: false, pass1_resolution: [576, 320], resolution: [576, 320], frames: 124, duration_seconds: 5.16, fps: 24 },
+        { clip_id: 'clip_p2', shot_tag: 'HD 2', parent_clip_id: 'clip_p1', rating: 5, has_pass2: true, pass1_resolution: [576, 320], pass2_resolution: [864, 480], resolution: [864, 480], frames: 124, duration_seconds: 5.16, fps: 24 },
+    ];
+    const origFetchTp = context.api.fetchApi;
+    context.api.fetchApi = async (url, opts) => {
+        if (url === '/minimax/clip_bin/delete_pass2') {
+            deletedPass2Req = JSON.parse(opts.body);
+            return { ok: true, json: async () => ({ success: true, clip: { ...tpClips[1], has_pass2: false } }) };
+        }
+        return { ok: true, json: async () => ({ clips: tpClips }) };
+    };
+    const origConfirmTp = context.confirm;
+    context.confirm = () => true;
+    const tpWidgets = [
+        { name: 'project_name', value: 'TPProj' },
+        { name: 'mode', value: 'Auto (首段全新 / 后续自动接力)' },
+        { name: 'filter_rating', value: 'All (1-5 ⭐)' },
+        { name: 'clip_selection', value: 'clip_p1' },
+        { name: 'sampling_stage', value: 'two_pass' },
+        { name: 'view_mode', value: 'Deck (卡片流)' },
+    ];
+    const tpGraph = { _nodes: [{ type: 'MiniMaxSecondPassPrepare', mode: 0 }] };
+    const tpNode = {
+        type: 'MiniMaxClipBinTreePicker',
+        comfyClass: 'MiniMaxClipBinTreePicker',
+        widgets: tpWidgets,
+        graph: tpGraph,
+        properties: { clip_bin_view: 'deck' },
+        size: [1060, 640],
+        addDOMWidget() {},
+        setSize() {},
+        setDirtyCanvas() {},
+    };
+    const beforeTpEls = elements.length;
+    context.setupClipBinPickerWidget(tpNode);
+    await drainTimers();
+    const tpEls = elements.slice(beforeTpEls);
+    const stageSection = tpEls.find(e => e.className?.includes('minimax-rail-stage-section'));
+    assert.ok(stageSection && stageSection.style.display === 'flex', 'stage controls show when MiniMaxSecondPassPrepare is active');
+    const passBadges = tpEls.filter(e => e.className?.includes('minimax-pass-badge'));
+    assert.ok(passBadges.some(b => b.className.includes('is-pass2')) && passBadges.some(b => b.className.includes('is-pass1')), 'deck cards render P1 and P2 HD badges');
+    const p1QuickBtn = passBadges.find(b => b.className.includes('is-upgrade-action'));
+    assert.ok(p1QuickBtn && p1QuickBtn.tag === 'button', 'P1-only card badge is a clickable quick-upgrade button when two-pass is active');
+    p1QuickBtn.onclick({ stopPropagation() {} });
+    await drainTimers();
+    assert.equal(tpWidgets.find(w => w.name === 'sampling_stage').value, 'pass2_only', 'clicking quick P2 badge arms pass2_only');
+    assert.equal(tpWidgets.find(w => w.name === 'clip_selection').value, 'clip_p1', 'quick P2 badge targets clip_p1');
+    const p1CancelBtn = elements.slice(beforeTpEls).filter(e => e.className?.includes('minimax-pass-badge') && e.className.includes('is-upgrade-action')).at(-1);
+    p1CancelBtn.onclick({ stopPropagation() {} });
+    await drainTimers();
+    assert.equal(tpWidgets.find(w => w.name === 'sampling_stage').value, 'two_pass', 'clicking armed quick P2 badge again cancels back to two_pass');
+
+    // Filter to P1 only
+    const p1Chip = tpEls.find(e => e.dataset?.passFilter === 'pass1');
+    assert.ok(p1Chip, 'pass filter chips exist');
+    p1Chip.onclick({ stopPropagation() {} });
+    await drainTimers();
+    // Switch to pass2_only and verify in-place highlight (NO next-shot ghost card in Deck or Tree)
+    const upgradeBtn = tpEls.find(e => e.dataset?.stageKey === 'pass2_only');
+    assert.ok(upgradeBtn, 'pass2_only stage button exists');
+    const beforeUpgradeEls = elements.length;
+    upgradeBtn.onclick({ stopPropagation() {} });
+    await drainTimers();
+    assert.equal(tpWidgets.find(w => w.name === 'sampling_stage').value, 'pass2_only');
+    const afterUpgradeEls = elements.slice(beforeUpgradeEls);
+    const upgradeHint = tpEls.find(e => e.className?.includes('minimax-stage-upgrade-hint'));
+    assert.ok(upgradeHint && upgradeHint.style.display === 'block' && upgradeHint.textContent.includes('Draft 1'), 'left rail shows in-place upgrade target hint');
+    const deckGhostHidden = afterUpgradeEls.filter(e => e.className?.includes('ghost-next-card')).at(-1);
+    assert.ok(deckGhostHidden && deckGhostHidden.style.display === 'none', 'deck hides next-shot ghost card in pass2_only');
+    assert.ok(afterUpgradeEls.some(e => e.className?.includes('is-pass2-upgrade-target')), 'target deck card gets in-place upgrade highlight');
+    assert.ok(afterUpgradeEls.some(e => e.className?.includes('minimax-pass-upgrade-ribbon')), 'target deck card renders upgrade ribbon');
+
+    // Switch to Tree view and verify no ghostNode / no ghostEdge
+    const treeViewBtn = tpEls.find(e => e.className?.includes('minimax-view-btn') && e.innerText === '关系树');
+    assert.ok(treeViewBtn, 'tree view toggle exists');
+    treeViewBtn.onclick({ stopPropagation() {} });
+    await drainTimers();
+    assert.equal(tpNode._minimaxTreeScene?.ghostSpec?.kind, 'pass2_upgrade', 'tree ghostSpec is pass2_upgrade');
+    assert.equal(tpNode._minimaxTreeScene?.ghostNode, null, 'tree renders NO next-shot ghost node in pass2_only');
+    assert.equal(tpNode._minimaxTreeScene?.ghostEdge, null, 'tree renders NO dashed next-shot edge in pass2_only');
+    assert.equal(tpNode._minimaxTreeScene?.ghostSpec?.upgradeTargetClip?.clip_id, 'clip_p1', 'tree targets clip_p1 in place');
+    const p1TreeEntry = tpNode._minimaxTreeScene?.placed?.find?.(p => p.item.id === 'clip_p1');
+    assert.ok(p1TreeEntry, 'clip_p1 is placed in tree scene');
+    assert.equal(tpNode._minimaxHitTestTree(p1TreeEntry.x + TREE_CARD_WIDTH - 24, p1TreeEntry.y + 16)?.kind, 'pass_upgrade', 'P1-only tree card corner badge hits pass_upgrade');
+
+    // Hide stage controls when MiniMaxSecondPassPrepare is removed/muted
+    tpGraph._nodes[0].mode = 2;
+    tpNode._minimaxSyncTwoPassStage();
+    assert.equal(stageSection.style.display, 'none', 'stage controls hide when no active MiniMaxSecondPassPrepare exists');
+
+    tpNode.onRemoved();
+    await drainTimers();
+    context.api.fetchApi = origFetchTp;
+    context.confirm = origConfirmTp;
+
+    // Test 16: Stale missing clip_selection resets to latest and clears branch_cut_frames
+    const origFetchStale = context.api.fetchApi;
+    context.api.fetchApi = async (url) => {
+        if (url.startsWith('/minimax/clip_bin/list')) {
+            return {
+                ok: true,
+                json: async () => ({
+                    project: 'StaleProj',
+                    clips: [{ clip_id: 'clip_live_1', shot_tag: 'Shot 1', prompt: 'ok', parent_clip_id: '', created_at: '2026-12-27 11:00:00', frames: 73, duration_seconds: 3.04, fps: 24, rating: 4, has_video: false }],
+                }),
+            };
+        }
+        return origFetchStale(url);
+    };
+    const staleWidgets = [
+        { name: 'project_name', value: 'StaleProj' },
+        { name: 'mode', value: 'Auto (首段全新 / 后续自动接力)' },
+        { name: 'filter_rating', value: 'All (1-5 ⭐)' },
+        { name: 'clip_selection', value: 'clip_20260908_132221_438434_Shot1' },
+        { name: 'branch_cut_frames', value: 39 },
+        { name: 'view_mode', value: 'Tree (关系树)' },
+    ];
+    const staleNode = {
+        type: 'MiniMaxClipBinTreePicker',
+        comfyClass: 'MiniMaxClipBinTreePicker',
+        widgets: staleWidgets,
+        size: [980, 560],
+        properties: {},
+        addDOMWidget() {},
+        setSize() {},
+        setDirtyCanvas() {},
+    };
+    context.setupClipBinPickerWidget(staleNode);
+    await drainTimers();
+    assert.equal(staleWidgets.find(w => w.name === 'clip_selection').value, 'latest', 'stale missing clip_selection resets to latest');
+    assert.equal(staleWidgets.find(w => w.name === 'branch_cut_frames').value, 0, 'stale branch_cut_frames resets to 0');
+    staleNode.onRemoved();
+    await drainTimers();
+    context.api.fetchApi = origFetchStale;
+
+    // Test 17: Pass-1 preview decode debounce + in-flight loading state across both buttons
+    let p1DecodeCalls = 0;
+    let resolveP1Decode = null;
+    const p1Clip = {
+        clip_id: 'clip_p1_debounce',
+        shot_tag: 'Shot D',
+        prompt: 'debounce test',
+        parent_clip_id: '',
+        created_at: '2026-12-27 12:00:00',
+        frames: 73,
+        duration_seconds: 3.04,
+        fps: 24,
+        rating: 5,
+        has_video: true,
+        video_url: '/view?filename=hd.mp4',
+        has_pass2: true,
+        has_pass1_latent: true,
+        has_pass1_video: false,
+        pass1_video_url: '',
+        pass1_resolution: [512, 512],
+        pass2_resolution: [768, 768],
+    };
+    const origFetchDebounce = context.api.fetchApi;
+    context.api.fetchApi = async (url) => {
+        if (url === '/minimax/clip_bin/render_pass1_preview') {
+            p1DecodeCalls += 1;
+            return new Promise((resolve) => { resolveP1Decode = resolve; });
+        }
+        if (url.startsWith('/minimax/clip_bin/list')) {
+            return { ok: true, json: async () => ({ project: 'DebProj', clips: [p1Clip] }) };
+        }
+        return origFetchDebounce(url);
+    };
+    const debWidgets = [
+        { name: 'project_name', value: 'DebProj' },
+        { name: 'mode', value: 'Auto (首段全新 / 后续自动接力)' },
+        { name: 'filter_rating', value: 'All (1-5 ⭐)' },
+        { name: 'clip_selection', value: 'clip_p1_debounce' },
+        { name: 'view_mode', value: 'Deck (卡片流)' },
+    ];
+    const debNode = {
+        type: 'MiniMaxClipBinTreePicker',
+        comfyClass: 'MiniMaxClipBinTreePicker',
+        widgets: debWidgets,
+        size: [1120, 1060],
+        properties: { clip_bin_view: 'deck' },
+        addDOMWidget() {},
+        setSize() {},
+        setDirtyCanvas() {},
+    };
+    const beforeDebEls = elements.length;
+    context.setupClipBinPickerWidget(debNode);
+    await drainTimers();
+    const debEls = elements.slice(beforeDebEls);
+    const debCard = debEls.find(e => e.className?.includes('minimax-clip-card') && !e.className.includes('auto-card') && !e.className.includes('initial-card'));
+    assert.ok(debCard, 'debounce test clip card renders in deck');
+    const beforeModalEls = elements.length;
+    const playOverlayBtn = debEls.find(e => e.className?.includes('minimax-clip-play-overlay'))
+        || debEls.find(e => e.className?.includes('minimax-clip-details-btn'))
+        || debCard;
+    playOverlayBtn.onclick?.({ stopPropagation() {} });
+    await drainTimers();
+    const modalElsDeb = elements.slice(beforeModalEls);
+    const stageDecodeBtn = modalElsDeb.find(e => e.className?.includes('minimax-p1-decode-btn'));
+    const passCardDeb = modalElsDeb.find(e => e.className === 'minimax-modal-pass-card');
+    const findMicroBtn = () => elements.filter(e => e.className?.includes('minimax-pass-micro-btn')).at(-1);
+    assert.ok(stageDecodeBtn && passCardDeb && findMicroBtn(), 'both Pass-1 decode buttons render in modal');
+    const firstMicro = findMicroBtn();
+    stageDecodeBtn.onclick();
+    stageDecodeBtn.onclick();
+    firstMicro.onclick();
+    assert.equal(p1DecodeCalls, 1, 'rapid clicks across both decode buttons send only one request');
+    assert.equal(stageDecodeBtn.disabled, true, 'stage decode button is immediately disabled while decoding');
+    assert.ok(stageDecodeBtn.className.includes('is-loading'), 'stage decode button enters is-loading style');
+    assert.equal(findMicroBtn().disabled, true, 'micro decode button immediately reflects disabled state');
+    assert.ok(findMicroBtn().className.includes('is-loading'), 'micro decode button enters is-loading style');
+    resolveP1Decode({
+        ok: true,
+        json: async () => ({
+            success: true,
+            pass1_video_url: '/view?filename=p1.mp4',
+            pass1_video_bytes: 123456,
+            clip: { ...p1Clip, has_pass1_video: true, pass1_video_url: '/view?filename=p1.mp4' },
+        }),
+    });
+    await drainTimers();
+    assert.equal(stageDecodeBtn.disabled, false, 'stage decode button clears disabled after decode finishes');
+    assert.ok(!stageDecodeBtn.className.includes('is-loading'), 'stage decode button clears is-loading after finish');
+    const resolvedMicro = findMicroBtn();
+    assert.equal(resolvedMicro.disabled, false, 'micro button re-enables as View button after decode finishes');
+    assert.ok(!resolvedMicro.className.includes('is-loading'), 'micro button clears is-loading after finish');
+    const closeDeb = modalElsDeb.find(e => e.className === 'minimax-modal-close-btn');
+    closeDeb?.onclick?.();
+    debNode.onRemoved();
+    await drainTimers();
+    context.api.fetchApi = origFetchDebounce;
+
+    // Test 18: Redesigned studio layout (Top Bar filters, Bottom Bar utils+HUD) & two_pass_mode modal banners
+    const modeUiClips = [
+        {
+            clip_id: 'clip_m2_trunc', shot_tag: 'Shot M2', prompt: 'm2', parent_clip_id: '',
+            created_at: '2026-12-27 12:30:00', frames: 73, duration_seconds: 3.04, fps: 24, rating: 5,
+            has_video: true, video_url: '/view?filename=m2.mp4',
+            has_pass2: true, has_pass1_latent: true, has_pass1_video: false, pass1_video_url: '',
+            pass1_resolution: [512, 512], pass2_resolution: [768, 768], two_pass_mode: 'truncated_x0',
+        },
+        {
+            clip_id: 'clip_m3_split', shot_tag: 'Shot M3', prompt: 'm3', parent_clip_id: 'clip_m2_trunc',
+            created_at: '2026-12-27 12:35:00', frames: 73, duration_seconds: 3.04, fps: 24, rating: 4,
+            has_video: true, video_url: '/view?filename=m3.mp4',
+            has_pass2: false, has_pass1_latent: true, has_pass1_video: false, pass1_video_url: '',
+            pass1_resolution: [512, 512], two_pass_mode: 'split_warmup',
+        },
+    ];
+    const origFetchLayout = context.api.fetchApi;
+    context.api.fetchApi = async (url) => {
+        if (url.startsWith('/minimax/clip_bin/list')) {
+            return { ok: true, json: async () => ({ project: 'LayoutProj', clips: modeUiClips }) };
+        }
+        return origFetchLayout(url);
+    };
+    const beforeLayoutEls = elements.length;
+    const layoutNode = {
+        type: 'MiniMaxClipBinTreePicker',
+        comfyClass: 'MiniMaxClipBinTreePicker',
+        widgets: [
+            { name: 'project_name', value: 'LayoutProj' },
+            { name: 'mode', value: 'Auto (首段全新 / 后续自动接力)' },
+            { name: 'filter_rating', value: 'All (1-5 ⭐)' },
+            { name: 'clip_selection', value: 'clip_m2_trunc' },
+            { name: 'view_mode', value: 'Deck (卡片流)' },
+        ],
+        size: [1120, 860],
+        properties: { clip_bin_view: 'deck' },
+        addDOMWidget() {},
+        setSize() {},
+        setDirtyCanvas() {},
+    };
+    context.setupClipBinPickerWidget(layoutNode);
+    await drainTimers();
+    const layoutEls = elements.slice(beforeLayoutEls);
+    const railEl = layoutEls.find(e => e.className === 'minimax-studio-rail');
+    const mainEl = layoutEls.find(e => e.className === 'minimax-studio-main');
+    const topBarEl = layoutEls.find(e => e.className === 'minimax-canvas-topbar');
+    const bottomBarEl = layoutEls.find(e => e.className === 'minimax-canvas-bottombar');
+    assert.ok(railEl && mainEl && topBarEl && bottomBarEl, 'redesigned shell mounts rail, main column, topbar, and bottombar');
+    assert.ok(topBarEl.children.some(c => c.className === 'minimax-rail-view-grid'), 'view toggle lives in top bar');
+    assert.ok(topBarEl.children.some(c => c.className?.includes('minimax-rail-search')), 'search input lives in top bar');
+    assert.ok(topBarEl.children.some(c => c.className === 'minimax-rail-rating-grid'), 'rating filter lives in top bar');
+    assert.ok(topBarEl.children.some(c => c.className === 'minimax-rail-pass-grid'), 'pass filter lives in top bar');
+    assert.ok(!railEl.children.some(c => c.className === 'minimax-studio-util-row'), 'utility row removed from left rail');
+    const bottomLeftEl = bottomBarEl.children.find(c => c.className === 'minimax-bottombar-left');
+    const bottomRightEl = bottomBarEl.children.find(c => c.className === 'minimax-bottombar-right');
+    assert.ok(bottomLeftEl.children.some(c => c.className === 'minimax-studio-util-row'), 'utility row lives in bottom-left bar');
+    assert.ok(bottomRightEl.children.some(c => c.className === 'minimax-canvas-hud'), 'canvas HUD docked in bottom-right bar');
+    assert.ok(layoutEls.some(e => e.className === 'minimax-pass-badge is-split'), 'deck renders Split badge for split_warmup clip');
+
+    // Open modal for truncated_x0 clip and verify derived banner & subtext
+    const playBtns = layoutEls.filter(e => e.className === 'minimax-clip-play-overlay');
+    const beforeM2Html = htmlWrites.length;
+    const beforeM2Els = elements.length;
+    playBtns[0].onclick({ stopPropagation() {} });
+    await drainTimers();
+    const m2Html = htmlWrites.slice(beforeM2Html).join('\n');
+    const m2Els = elements.slice(beforeM2Els);
+    assert.ok(m2Html.includes('minimax-pass-mode-banner is-truncated_x0'), 'truncated_x0 modal renders mode banner');
+    assert.ok(m2Html.includes('高清派生低清'), 'truncated_x0 modal clarifies HD-derived low-res Pass-1');
+    assert.ok(m2Els.some(e => e.className === 'minimax-p1-empty-sub' && e.textContent.includes('截断 x0')), 'truncated_x0 empty state describes derived low-res');
+    m2Els.find(e => e.className === 'minimax-modal-close-btn')?.onclick?.();
+
+    // Open modal for split_warmup clip and verify continuous trajectory banner
+    const beforeM3Html = htmlWrites.length;
+    const beforeM3Els = elements.length;
+    playBtns[1].onclick({ stopPropagation() {} });
+    await drainTimers();
+    const m3Html = htmlWrites.slice(beforeM3Html).join('\n');
+    assert.ok(m3Html.includes('minimax-pass-mode-banner is-split_warmup'), 'split_warmup modal renders mode banner');
+    assert.ok(m3Html.includes('连续轨迹'), 'split_warmup modal clarifies continuous trajectory');
+    elements.slice(beforeM3Els).find(e => e.className === 'minimax-modal-close-btn')?.onclick?.();
+
+    // Test 19: iOS-style diagonal overlapping Pass-1/2 card stack, bottom-right flip button, Wipe Compare badge, and Tree hit-tests
+    assert.ok(layoutEls.some(e => e.className?.includes('is-pass2-stack') && e.className?.includes('is-truncated-stack')), 'truncated_x0 deck card gets stacked dashed classes');
+    assert.ok(!layoutEls.some(e => e.className?.includes('is-pass2-stack') && e.children.some(c => c.className?.includes('minimax-pass-badge is-split'))), 'split_warmup card stays single-layer');
+    const backCardEl = layoutEls.find(e => e.className?.includes('minimax-ios-back-card is-back-p1 is-derived'));
+    const flipCornerBtn = layoutEls.find(e => e.className?.includes('minimax-ios-flip-btn'));
+    assert.ok(backCardEl && backCardEl.title.includes('切看 1采'), 'Pass-2 deck card back-card tooltip uses action-oriented switch label');
+    assert.ok(flipCornerBtn && flipCornerBtn.innerText === '⇄', 'Pass-2 deck card displays bottom-right flip button');
+    assert.ok(!layoutEls.some(e => e.className?.includes('minimax-stack-back-tab')), 'old top-protruding stack tab is removed');
+
+    // Click peeking back card -> flips Pass-1 card to front in place (shows overlay & blue Pass-2 HD back card)
+    const beforeFlipEls = elements.length;
+    backCardEl.onclick({ stopPropagation() {} });
+    await drainTimers();
+    const flippedEls = elements.slice(beforeFlipEls);
+    assert.ok(flippedEls.some(e => e.className?.includes('is-flipped-p1')), 'clicking back card flips card to Pass-1 front');
+    assert.ok(flippedEls.some(e => e.className?.includes('is-flip-animating')), 'clicking back card triggers iOS swap animation class');
+    assert.ok(flippedEls.some(e => e.className?.includes('minimax-p1-card-overlay')), 'undecoded flipped Pass-1 card displays latent overlay');
+    assert.ok(flippedEls.some(e => e.className?.includes('minimax-pass-badge is-pass1 is-clickable') && e.innerText === '1采'), 'flipped card top-right badge truthfully shows 1采');
+    const flipBackCard = flippedEls.find(e => e.className?.includes('minimax-ios-back-card is-back-p2'));
+    const flipBackCornerBtn = flippedEls.find(e => e.className?.includes('minimax-ios-flip-btn is-flipped-p1'));
+    assert.ok(flipBackCard && flipBackCard.title.includes('切看 2采 HD'), 'flipped Pass-1 card back-card tooltip uses action-oriented switch label');
+    assert.ok(flipBackCornerBtn, 'flipped Pass-1 card highlights bottom-right flip button');
+
+    // Click bottom-right flip button -> flips back to Pass-2 HD, then verify top-right badge stays truthful
+    const beforeFlip2Els = elements.length;
+    flipBackCornerBtn.onclick({ stopPropagation() {} });
+    await drainTimers();
+    const flip2Els = elements.slice(beforeFlip2Els);
+    const clickableBadge = flip2Els.find(e => e.className?.includes('minimax-pass-badge is-pass2 is-clickable'));
+    assert.ok(clickableBadge && clickableBadge.innerText === '2采 HD', 'Pass-2 card renders clickable 2采 HD compare badge');
+
+    // Even when queued in pass2_only (re-run) mode, an existing Pass-2 clip keeps its truthful 2采 HD top-right badge
+    const beforeRerunEls = elements.length;
+    const rerunNode = {
+        type: 'MiniMaxClipBinTreePicker',
+        comfyClass: 'MiniMaxClipBinTreePicker',
+        graph: { _nodes: [{ id: 381, type: 'MiniMaxSecondPassPrepare', mode: 0, inputs: [], outputs: [] }], links: {} },
+        widgets: [
+            { name: 'project_name', value: 'LayoutProj' },
+            { name: 'mode', value: 'Auto (首段全新 / 后续自动接力)' },
+            { name: 'sampling_stage', value: 'pass2_only' },
+            { name: 'filter_rating', value: 'All (1-5 ⭐)' },
+            { name: 'clip_selection', value: 'clip_m2_trunc' },
+            { name: 'view_mode', value: 'Deck (卡片流)' },
+        ],
+        size: [1120, 860],
+        properties: { clip_bin_view: 'deck' },
+        addDOMWidget() {},
+        setSize() {},
+        setDirtyCanvas() {},
+    };
+    context.setupClipBinPickerWidget(rerunNode);
+    await drainTimers();
+    const rerunEls = elements.slice(beforeRerunEls);
+    assert.ok(rerunEls.some(e => e.className?.includes('minimax-pass-badge is-pass2 is-clickable') && e.innerText === '2采 HD'), 're-run Pass-2 target still shows truthful 2采 HD badge');
+    assert.ok(rerunEls.some(e => e.className === 'minimax-pass-upgrade-ribbon' && e.innerText.includes('重跑二采')), 're-run Pass-2 target shows rerun ribbon instead of misleading upgrade badge');
+    rerunNode.onRemoved();
+    await drainTimers();
+    const beforeWipeEls = elements.length;
+    clickableBadge.onclick({ stopPropagation() {} });
+    await drainTimers();
+    const wipeModalEls = elements.slice(beforeWipeEls);
+    const wipeStage = wipeModalEls.find(e => e.className?.includes('minimax-modal-compare-stage'));
+    assert.ok(wipeStage && wipeStage.className.includes('is-wipe'), 'clicking 2-pass badge opens modal directly in wipe compare mode');
+    wipeModalEls.find(e => e.className === 'minimax-modal-close-btn')?.onclick?.();
+
+    // Verify Tree Canvas hitTestCanvas hits iOS top-left L-rim and bottom-right ⇄ button separately from compare badge
+    const treeToggleBtn = layoutEls.find(e => e.className?.includes('minimax-view-btn') && e.innerText === '关系树');
+    treeToggleBtn.onclick({ stopPropagation() {} });
+    await drainTimers();
+    const p2Entry = layoutNode._minimaxTreeScene.placed.find(p => p.item.id === 'clip_m2_trunc');
+    const m3Entry = layoutNode._minimaxTreeScene.placed.find(p => p.item.id === 'clip_m3_split');
+    assert.equal(layoutNode._minimaxHitTestTree(p2Entry.x - 5, p2Entry.y - 5)?.kind, 'pass_stack', 'Pass-2 tree card top-left corner rim hits pass_stack (flip)');
+    assert.equal(layoutNode._minimaxHitTestTree(p2Entry.x - 5, p2Entry.y + 40)?.kind, 'pass_stack', 'Pass-2 tree card left peeking rim hits pass_stack (flip)');
+    assert.equal(layoutNode._minimaxHitTestTree(p2Entry.x + TREE_CARD_WIDTH - 6, p2Entry.y + 172 - 6)?.kind, 'pass_stack', 'Pass-2 tree card bottom-right flip button hits pass_stack');
+    assert.equal(layoutNode._minimaxHitTestTree(p2Entry.x + TREE_CARD_WIDTH - 24, p2Entry.y + 16)?.kind, 'pass_compare', 'Pass-2 tree card corner badge hits pass_compare (wipe modal)');
+    assert.notEqual(layoutNode._minimaxHitTestTree(m3Entry.x - 5, m3Entry.y - 5)?.kind, 'pass_stack', 'single-layer split_warmup card has no top-left stack rim hit');
+    assert.notEqual(layoutNode._minimaxHitTestTree(m3Entry.x + TREE_CARD_WIDTH - 6, m3Entry.y + 172 - 6)?.kind, 'pass_stack', 'single-layer split_warmup card has no bottom-right flip hit');
+    assert.notEqual(layoutNode._minimaxHitTestTree(m3Entry.x + TREE_CARD_WIDTH - 24, m3Entry.y + 16)?.kind, 'pass_upgrade', 'split_warmup card does not expose pass_upgrade hit');
+
+    layoutNode.onRemoved();
+    await drainTimers();
+    context.api.fetchApi = origFetchLayout;
 
     console.log('PASS: inline rename, metadata escaping, node subscription cleanup, export-only isolation, saver context sync, and zh/en locale switching');
 })().catch(error => { console.error(error); process.exitCode = 1; });

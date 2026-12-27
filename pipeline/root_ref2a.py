@@ -91,6 +91,26 @@ def select_root_audio_window(
     return int(best_s0), int(win)
 
 
+def has_active_speech(
+    root_audio: Any,
+    min_mod_rms: float = 0.25,
+    min_peak_ratio: float = 1.20,
+) -> bool:
+    """Return True if ``root_audio`` contains sustained vocal modulation (speech vs flat ambience)."""
+    a = _extract_audio_tensor(root_audio)
+    if a is None or a.ndim != 4 or int(a.shape[0]) != 1 or int(a.shape[1]) != 32 or int(a.shape[-1]) < MIN_REF2A_TICKS:
+        return False
+    if not bool(torch.isfinite(a).all()):
+        return False
+    af = a[0].detach().float().cpu()
+    td = (af[..., 1:] - af[..., :-1]).pow(2).mean(dim=(0, 1)).sqrt()
+    amp = af.pow(2).mean(dim=(0, 1)).sqrt()
+    mod_p75 = float(torch.quantile(td, 0.75).item())
+    amp_p80 = float(torch.quantile(amp, 0.80).item())
+    amp_p20 = float(torch.quantile(amp, 0.20).item())
+    return mod_p75 >= float(min_mod_rms) and (amp_p80 / max(amp_p20, 1e-4)) >= float(min_peak_ratio)
+
+
 def append_root_audio_ref(
     conditioning: List[Any],
     root_audio: Any,
