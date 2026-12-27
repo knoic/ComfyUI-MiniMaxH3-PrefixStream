@@ -1597,6 +1597,89 @@ class TestTwoPass(unittest.TestCase):
             expected_s3 = handle.upscale(v_in, (10, 16, 24), sharpness=3)
             self.assertTrue(torch.allclose(proxy_out, expected_s3, atol=1e-5))
 
+    def test_pass2_exposure_anchor_and_ext_ref_lighting_attenuation(self):
+        from engine.h3_grid import KVCacheConfig
+        from pipeline.root_photo_anchor import (
+            PASS2_PHOTO_ANCHOR_WRAPPER_KEY,
+            ROOT_PHOTO_ANCHOR_WRAPPER_KEY,
+        )
+        from pipeline.two_pass import set_model_two_pass_ctx
+
+        prep = nodes.MiniMaxSecondPassPrepareNode()
+        v1_lo, a1 = _make_av_video_audio(t=22, h=8, w=12, audio_t=122, seed=101)
+        ext_ref = {"kind": "video", "latent": v1_lo[:, :, :7].clone(), "latent_h": 8, "latent_w": 12}
+        ext_cond = [[torch.zeros(1, 2, 4), {"minimax_refs": [ext_ref]}]]
+
+        # 1. Initial shot Pass 2 attaches PASS2_PHOTO_ANCHOR_WRAPPER_KEY on OUTER_SAMPLE
+        m_init = set_model_two_pass_ctx(_FakeModelPatcher("init"), {
+            "is_initial": True,
+            "runtime": {"ended_clean": True},
+        })
+        out_m_init, _, _, _ = prep.prepare(
+            m_init, [[torch.zeros(1, 2, 4), {}]], nodes.pack_av_latent(v1_lo, a1), upscale_factor=1.5
+        )
+        self.assertTrue(
+            any(PASS2_PHOTO_ANCHOR_WRAPPER_KEY in w for w in out_m_init.wrappers.values()),
+            "Initial Pass 2 must attach Pass-2 exposure preservation wrapper",
+        )
+
+        # 2. Continuation Pass 2 (clean Pass 1 + ext ref_video): RootPhoto stays ON,
+        #    while ref_lighting_balance -> 1.0 and dit_feature_guard -> 0.0 (no double darkening).
+        cfg_cont = KVCacheConfig(
+            anchor_sink_mode="One-Take (智能刷新)",
+            rolling_frames=22,
+            dit_feature_guard=0.55,
+            ref_lighting_balance=1.6,
+        )
+        m_cont = set_model_two_pass_ctx(_FakeModelPatcher("cont"), {
+            "is_initial": False,
+            "is_bridge": False,
+            "prefix_steps": 7,
+            "prefix_frames": 22,
+            "parent_hw": (12, 18),
+            "scene_root_hi": torch.randn(1, 24, 22, 12, 18),
+            "source_video_tail_hi": torch.randn(1, 24, 7, 12, 18),
+            "runtime": {"ended_clean": True},
+            "cfg": cfg_cont,
+        })
+        captured = {}
+
+        def _spy_anchor(m, **kw):
+            captured.update(kw)
+            return m
+
+        with mock.patch.object(nodes, "attach_anchor_sink_wrapper", side_effect=_spy_anchor):
+            out_m_cont, _, _, _ = prep.prepare(
+                m_cont, ext_cond, nodes.pack_av_latent(v1_lo, a1), upscale_factor=1.5
+            )
+        self.assertTrue(
+            any(ROOT_PHOTO_ANCHOR_WRAPPER_KEY in w for w in out_m_cont.wrappers.values()),
+            "Continuation Pass 2 with external ref_video must keep RootPhotoAnchor active",
+        )
+        self.assertEqual(captured.get("dit_feature_guard", 0.0), 0.0)
+        self.assertEqual(captured.get("ref_lighting_balance", 1.0), 1.0)
+        # Original cfg object must remain unmutated
+        self.assertAlmostEqual(cfg_cont.dit_feature_guard, 0.55)
+        self.assertAlmostEqual(cfg_cont.ref_lighting_balance, 1.6)
+
+        # 3. Truncated Pass 1 (ended_clean=False): Pass 2 keeps user ref_lighting_balance & dit_feature_guard
+        m_trunc = set_model_two_pass_ctx(_FakeModelPatcher("trunc"), {
+            "is_initial": False,
+            "is_bridge": False,
+            "prefix_steps": 7,
+            "prefix_frames": 22,
+            "parent_hw": (12, 18),
+            "scene_root_hi": torch.randn(1, 24, 22, 12, 18),
+            "source_video_tail_hi": torch.randn(1, 24, 7, 12, 18),
+            "runtime": {"ended_clean": False},
+            "cfg": cfg_cont,
+        })
+        captured.clear()
+        with mock.patch.object(nodes, "attach_anchor_sink_wrapper", side_effect=_spy_anchor):
+            prep.prepare(m_trunc, ext_cond, nodes.pack_av_latent(v1_lo, a1), upscale_factor=1.5)
+        self.assertAlmostEqual(captured.get("dit_feature_guard", 0.0), 0.55)
+        self.assertAlmostEqual(captured.get("ref_lighting_balance", 1.0), 1.6)
+
 
 if __name__ == "__main__":
     unittest.main()

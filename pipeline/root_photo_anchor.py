@@ -39,7 +39,9 @@ except (ImportError, ValueError):
 logger = logging.getLogger("minimax_prefix_stream")
 
 ROOT_PHOTO_ANCHOR_WRAPPER_KEY = "minimax_h3_root_photo_anchor"
+PASS2_PHOTO_ANCHOR_WRAPPER_KEY = "minimax_h3_pass2_photo_anchor"
 DEFAULT_ROOT_PHOTO_STRENGTH = 0.75
+DEFAULT_PASS2_PHOTO_STRENGTH = 0.85
 DEFAULT_ROOT_PHOTO_RAMP_STEPS = 10
 DEFAULT_SPATIAL_FIELD_STRENGTH = 0.75
 
@@ -272,4 +274,178 @@ def attach_root_photo_anchor_wrapper(
 
     if hasattr(cloned, "add_wrapper_with_key"):
         cloned.add_wrapper_with_key(outer_key, ROOT_PHOTO_ANCHOR_WRAPPER_KEY, _outer_wrapper)
+    return cloned
+
+
+def apply_pass2_exposure_preserve(
+    video_latent: torch.Tensor,
+    ref_video: Any,
+    prefix_steps: int = 0,
+    end_steps: Optional[int] = None,
+    strength: float = DEFAULT_PASS2_PHOTO_STRENGTH,
+    ramp_steps: int = 4,
+) -> Tuple[torch.Tensor, Dict[str, Any]]:
+    """Preserve exposure/tone from a clean reference latent strictly inside the 3D-RGB subspace.
+
+    Supports cross-resolution ``ref_video`` (e.g. Pass-1 clean latent anchoring Pass-2 HD output)
+    without spatial resizing/blur and leaves the orthogonal 21D texture/geometry subspace untouched.
+    Uses a two-segment piecewise-linear tonal curve anchored at ``q50`` so shadow/midtone crush
+    is lifted cleanly without blowing out highlights.
+    """
+    skip_stats: Dict[str, Any] = {"applied": False, "mean_drgb": 0.0, "max_d24": 0.0}
+    eff_base_str = float(strength or 0.0)
+    if eff_base_str <= 0.0 or not torch.is_tensor(video_latent):
+        return video_latent, skip_stats
+    r_raw = _extract_video_tensor(ref_video)
+    if (
+        r_raw is None
+        or video_latent.ndim != 5
+        or r_raw.ndim != 5
+        or tuple(video_latent.shape[:2]) != (1, 24)
+        or tuple(r_raw.shape[:2]) != (1, 24)
+        or int(r_raw.shape[2]) < 1
+    ):
+        return video_latent, skip_stats
+
+    total_t = int(video_latent.shape[2])
+    p_steps = max(0, int(prefix_steps or 0))
+    e_steps = total_t if end_steps is None else min(total_t, int(end_steps))
+    if e_steps <= p_steps:
+        return video_latent, skip_stats
+
+    device = video_latent.device
+    orig_dtype = video_latent.dtype
+    r_t = int(r_raw.shape[2])
+    r_clean = (r_raw[:, :, : max(5, r_t - 5)] if r_t >= 10 else r_raw).to(device=device, dtype=torch.float32)
+    v_body = video_latent[:, :, p_steps:e_steps].to(dtype=torch.float32)
+    if not (bool(torch.isfinite(r_clean).all()) and bool(torch.isfinite(v_body).all())):
+        return video_latent, skip_stats
+
+    body_t = int(v_body.shape[2])
+    _, _, f_mat, p_mat = get_subspace_ops(device)
+    r_rgb = torch.einsum("bdthw,dc->bcthw", r_clean, f_mat)
+    v_rgb = torch.einsum("bdthw,dc->bcthw", v_body, f_mat)
+
+    q_levels = torch.tensor([0.10, 0.50, 0.90], device=device, dtype=torch.float32)
+    delta_rgb = torch.zeros_like(v_rgb)
+    applied_any = False
+    r_all_idx = list(range(int(r_rgb.shape[2])))
+
+    for is_p0 in (True, False):
+        b_idx = [t for t in range(body_t) if (((p_steps + t) % 5 == 0) == is_p0)]
+        if not b_idx:
+            continue
+        r_idx = [t for t in r_all_idx if ((t % 5 == 0) == is_p0)] or r_all_idx
+
+        qr = torch.quantile(r_rgb[0, :, r_idx].reshape(3, -1), q_levels, dim=1)
+        qv = torch.quantile(v_rgb[0, :, b_idx].reshape(3, -1), q_levels, dim=1)
+        q10_r, q50_r, q90_r = qr[0], qr[1], qr[2]
+        q10_v, q50_v, q90_v = qv[0], qv[1], qv[2]
+
+        d_mid = q50_r - q50_v
+        chroma_gap = float((d_mid - d_mid.mean()).abs().max().item())
+        eff_str = eff_base_str
+        if chroma_gap > 0.08:
+            eff_str *= max(0.0, 1.0 - (chroma_gap - 0.08) / 0.08)
+        if eff_str <= 1e-4:
+            continue
+
+        mid_shift = d_mid.clamp(-0.22, 0.22).view(1, 3, 1, 1, 1)
+        slope_lo = ((q50_r - q10_r).clamp_min(1e-3) / (q50_v - q10_v).clamp_min(1e-3)).clamp(0.85, 1.15).view(1, 3, 1, 1, 1)
+        slope_hi = ((q90_r - q50_r).clamp_min(1e-3) / (q90_v - q50_v).clamp_min(1e-3)).clamp(0.85, 1.15).view(1, 3, 1, 1, 1)
+        q50_v_view = q50_v.view(1, 3, 1, 1, 1)
+        x_b = v_rgb[:, :, b_idx]
+        centered = x_b - q50_v_view
+        slope = torch.where(centered <= 0.0, slope_lo, slope_hi)
+        delta_rgb[:, :, b_idx] = eff_str * ((slope - 1.0) * centered + mid_shift)
+        applied_any = True
+
+    if not applied_any:
+        return video_latent, skip_stats
+
+    w = torch.ones((body_t,), device=device, dtype=torch.float32)
+    if p_steps > 0:
+        w = w * cosine_seam_ramp(body_t, ramp_steps, device)
+    if e_steps < total_t:
+        w = w * torch.flip(cosine_seam_ramp(body_t, ramp_steps, device), dims=[0])
+    delta_rgb = delta_rgb * w.view(1, 1, body_t, 1, 1)
+
+    delta_24 = torch.einsum("bcthw,cd->bdthw", delta_rgb, p_mat)
+    out = video_latent.clone()
+    out[:, :, p_steps:e_steps] = (v_body + delta_24).to(dtype=orig_dtype)
+    stats = {
+        "applied": True,
+        "mean_drgb": float(delta_rgb.mean().item()),
+        "max_d24": float(delta_24.abs().max().item()),
+    }
+    return out, stats
+
+
+def attach_pass2_exposure_preserve_wrapper(
+    model_patcher: Any,
+    ref_video: Any,
+    prefix_steps: int = 0,
+    end_steps: Optional[int] = None,
+    strength: float = DEFAULT_PASS2_PHOTO_STRENGTH,
+    ramp_steps: int = 4,
+) -> Any:
+    """Attach (or clear when disabled) the Pass-2 3D-RGB exposure preservation OUTER_SAMPLE wrapper."""
+    cloned = model_patcher.clone() if hasattr(model_patcher, "clone") else model_patcher
+    try:
+        from comfy.patcher_extension import WrappersMP
+
+        outer_key = WrappersMP.OUTER_SAMPLE
+    except Exception:
+        outer_key = "outer_sample"
+
+    if hasattr(cloned, "remove_wrappers_with_key"):
+        cloned.remove_wrappers_with_key(outer_key, PASS2_PHOTO_ANCHOR_WRAPPER_KEY)
+
+    r_raw = _extract_video_tensor(ref_video)
+    if r_raw is None or float(strength or 0.0) <= 0.0 or int(r_raw.shape[2]) < 1:
+        return cloned
+
+    ref_v_cpu = r_raw.detach().cpu().contiguous().clone()
+    p_steps = max(0, int(prefix_steps or 0))
+    p_end = None if end_steps is None else int(end_steps)
+    p_str = float(strength)
+    p_ramp = max(1, int(ramp_steps))
+
+    def _outer_wrapper(executor, *args, **kwargs):
+        out = executor(*args, **kwargs)
+        try:
+            from .two_pass import extract_sigmas_from_outer_args, is_final_sigma_grid
+        except (ImportError, ValueError):
+            from pipeline.two_pass import extract_sigmas_from_outer_args, is_final_sigma_grid
+        if not is_final_sigma_grid(extract_sigmas_from_outer_args(args, kwargs)):
+            logger.debug("[Pass2 Exposure Anchor] Intermediate pass (sigma_end>0); skipping outer anchor")
+            return out
+        try:
+            out, stats = apply_outer_sample_stream(
+                out,
+                kwargs,
+                stream_idx=0,
+                fn=lambda vid: apply_pass2_exposure_preserve(
+                    vid,
+                    ref_v_cpu,
+                    prefix_steps=p_steps,
+                    end_steps=p_end,
+                    strength=p_str,
+                    ramp_steps=p_ramp,
+                ),
+            )
+            if stats.get("applied"):
+                logger.info(
+                    "[Pass2 Exposure Anchor] mean_dRGB=%+.4f max_d24=%.4f",
+                    stats["mean_drgb"],
+                    stats["max_d24"],
+                )
+            else:
+                logger.debug("[Pass2 Exposure Anchor] Skipped (chroma guard or incompatible shape)")
+        except Exception as exc:
+            logger.warning("[Pass2 Exposure Anchor] OUTER_SAMPLE fallback: %s", exc)
+        return out
+
+    if hasattr(cloned, "add_wrapper_with_key"):
+        cloned.add_wrapper_with_key(outer_key, PASS2_PHOTO_ANCHOR_WRAPPER_KEY, _outer_wrapper)
     return cloned

@@ -6,6 +6,7 @@ Two-Pass wrapper wiring in one cohesive, testable module.
 """
 from __future__ import annotations
 
+import copy
 import logging
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -56,7 +57,9 @@ try:
     )
     from .refresh_v2 import RefreshV2, select_quiet_window
     from .root_photo_anchor import (
+        DEFAULT_PASS2_PHOTO_STRENGTH,
         DEFAULT_ROOT_PHOTO_STRENGTH,
+        attach_pass2_exposure_preserve_wrapper,
         attach_root_photo_anchor_wrapper,
     )
     from .root_ref2a import append_root_audio_ref
@@ -121,7 +124,9 @@ except (ImportError, ValueError):
     )
     from pipeline.refresh_v2 import RefreshV2, select_quiet_window
     from pipeline.root_photo_anchor import (
+        DEFAULT_PASS2_PHOTO_STRENGTH,
         DEFAULT_ROOT_PHOTO_STRENGTH,
+        attach_pass2_exposure_preserve_wrapper,
         attach_root_photo_anchor_wrapper,
     )
     from pipeline.root_ref2a import append_root_audio_ref
@@ -240,6 +245,7 @@ def clear_all_continuation_wrappers(model_patcher: Any) -> Any:
     m = attach_onetake_invariant_guard_wrapper(m, None, 0, enabled=False)
     m = attach_onetake_seam_identity_attn_wrapper(m, 0, enabled=False)
     m = attach_root_photo_anchor_wrapper(m, None, 0, 0.0)
+    m = attach_pass2_exposure_preserve_wrapper(m, None, 0, strength=0.0)
     return m
 
 
@@ -578,7 +584,23 @@ def attach_native_av_continuation_wrappers(
         model = fn_midblock(model, 0, enabled=False)
         model = fn_ot_inv(model, None, 0, enabled=False)
         model = fn_ot_seam(model, 0, enabled=False)
-        model = fn_root_photo(model, None, 0, 0.0)
+        if (
+            has_ext_ref_video
+            and scene_root is not None
+            and spectral_clamp <= 0.0
+            and one_take_scene_match
+            and not is_fixed_shot_keystone_mode(sink_mode)
+        ):
+            model = fn_root_photo(
+                model,
+                scene_root,
+                prefix_steps=int(prefix_steps),
+                strength=0.85,
+                ramp_steps=4,
+                same_scene_verified=False,
+            )
+        else:
+            model = fn_root_photo(model, None, 0, 0.0)
 
     use_ot_invariant = bool(
         sink_mode == ONE_TAKE_MODE
@@ -791,6 +813,9 @@ def prepare_second_pass_from_ctx(
         spectral_clamp = max(0.0, min(1.0, float(getattr(cfg, "spectral_clamp_strength", 0.0) or 0.0)))
         feature_guard = max(0.0, min(1.0, float(getattr(cfg, "dit_feature_guard", 0.0) or 0.0)))
         ref_balance = max(1.0, min(2.5, float(getattr(cfg, "ref_lighting_balance", 1.0) or 1.0)))
+        if pass1_ended_clean:
+            feature_guard = 0.0
+            ref_balance = min(ref_balance, 1.15)
         root_spec_hi = ctx.get("root_spectral_hi")
         if root_spec_hi is not None and parent_hw != (target_h, target_w) and ctx.get("right_video_hi") is not None:
             rv_resized = resize_video_latent(ctx["right_video_hi"], target_h, target_w)
@@ -815,6 +840,21 @@ def prepare_second_pass_from_ctx(
                 ref_lighting_balance=ref_balance,
                 include_ref_img=False,
             )
+        if pass1_ended_clean and lead_steps < keep_steps:
+            anchor_parts = []
+            if lead_steps > 0:
+                anchor_parts.append(v2[:, :, :lead_steps])
+            if keep_steps < int(v2.shape[2]):
+                anchor_parts.append(v2[:, :, keep_steps:])
+            bridge_photo_ref = torch.cat(anchor_parts, dim=2) if anchor_parts else v1[:, :, lead_steps:keep_steps]
+            out_model = attach_pass2_exposure_preserve_wrapper(
+                out_model,
+                bridge_photo_ref,
+                prefix_steps=lead_steps,
+                end_steps=keep_steps,
+                strength=DEFAULT_PASS2_PHOTO_STRENGTH,
+                ramp_steps=4,
+            )
     elif has_non_initial_ctx and p_steps > 0:
         scene_root_hi = ctx.get("scene_root_hi")
         gliding_root_hi = ctx.get("gliding_root_hi")
@@ -832,6 +872,12 @@ def prepare_second_pass_from_ctx(
         pt5_p2 = resize_video_latent(pt5_hi, target_h, target_w) if pt5_hi is not None else None
         p2_audio_mask = audio_mask if audio_mask is not None else torch.ones((1, 1, 1, 1), device=v2.device, dtype=torch.float32)
 
+        cfg_p2 = cfg
+        if pass1_ended_clean:
+            cfg_p2 = copy.copy(cfg)
+            cfg_p2.ref_lighting_balance = 1.0
+            cfg_p2.dit_feature_guard = 0.0
+
         out_model, out_cond, out_latent, v2, video_mask = attach_native_av_continuation_wrappers(
             model=out_model,
             out_cond=out_cond,
@@ -841,7 +887,7 @@ def prepare_second_pass_from_ctx(
             video_mask=video_mask,
             audio_mask=p2_audio_mask,
             target_latent=out_latent,
-            cfg=cfg,
+            cfg=cfg_p2,
             prefix_steps=p_steps,
             prefix_frames=int(ctx.get("prefix_frames", 0) or 0),
             curr_global_origin=int(ctx.get("curr_global_origin", 0) or 0),
@@ -864,6 +910,22 @@ def prepare_second_pass_from_ctx(
             allow_refresh_v2=(not pass1_ended_clean),
             log_prefix="[Pass2]",
             hooks=hooks,
+        )
+        if sr_p2 is None and pass1_ended_clean and p_steps >= 5:
+            out_model = attach_pass2_exposure_preserve_wrapper(
+                out_model,
+                v2[:, :, :p_steps],
+                prefix_steps=p_steps,
+                strength=DEFAULT_PASS2_PHOTO_STRENGTH,
+                ramp_steps=4,
+            )
+    elif pass1_ended_clean and (is_upscaling or pass2_model is not None):
+        out_model = attach_pass2_exposure_preserve_wrapper(
+            out_model,
+            v1,
+            prefix_steps=0,
+            strength=DEFAULT_PASS2_PHOTO_STRENGTH,
+            ramp_steps=4,
         )
 
     logger.info(
