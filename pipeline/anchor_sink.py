@@ -33,6 +33,8 @@ try:
         attach_override_compat_attrs,
         call_attention_fallback,
         extract_block_preferred_attentions,
+        pause_malloc_graph,
+        resolve_head_chunks,
     )
     from .long_video_director import _pad_keyframe_spatial
 except (ImportError, ValueError):
@@ -41,6 +43,8 @@ except (ImportError, ValueError):
         attach_override_compat_attrs,
         call_attention_fallback,
         extract_block_preferred_attentions,
+        pause_malloc_graph,
+        resolve_head_chunks,
     )
     from pipeline.long_video_director import _pad_keyframe_spatial
 
@@ -1888,9 +1892,6 @@ def _balanced_attention_group(
     q_len = q1 - q0
     qb_sub = qb if (q0 == 0 and q1 == s_len) else qb[:, :, q0:q1]
 
-    kK, vK = kb.index_select(2, ki), vb.index_select(2, ki)
-    kC, vC = kb.index_select(2, ci), vb.index_select(2, ci)
-
     out = oK = oC = lse = lseK = lseC = None
     if qb.is_cuda:
         def _cuda_lse(q_, k_, v_):
@@ -1907,14 +1908,21 @@ def _balanced_attention_group(
             )[:2]
 
         try:
+            # Run Pass 1 before allocating anchor/context slices to minimize peak VRAM.
             out, lse = _cuda_lse(qb, kb, vb)
+            kK, vK = kb.index_select(2, ki), vb.index_select(2, ki)
             oK, lseK = _cuda_lse(qb_sub, kK, vK)
+            del kK, vK
+            kC, vC = kb.index_select(2, ci), vb.index_select(2, ci)
             oC, lseC = _cuda_lse(qb_sub, kC, vC)
+            del kC, vC
             lse_sub = lse.float()[..., q0:q1]
+            del lse
             lseK = lseK.float()[..., :q_len]
             lseC = lseC.float()[..., :q_len]
             pK = torch.exp(lseK - lse_sub).unsqueeze(-1)
             pC = torch.exp(lseC - lse_sub).unsqueeze(-1)
+            del lseK, lseC
         except RuntimeError as exc:
             if "out of memory" in str(exc).lower():
                 raise
@@ -1923,6 +1931,8 @@ def _balanced_attention_group(
     if out is None:
         if s_len > 2048:
             return None
+        kK, vK = kb.index_select(2, ki), vb.index_select(2, ki)
+        kC, vC = kb.index_select(2, ci), vb.index_select(2, ci)
         # Exact reference path for small/CPU tensors in unit tests
         scores = torch.matmul(qb.float(), kb.float().transpose(-2, -1)) * scale
         probs = torch.softmax(scores, dim=-1)
@@ -2238,52 +2248,67 @@ def _classify_head_forcing_balances(
     memory_bal: float = 1.6,
     local_bal: float = 1.05,
 ) -> torch.Tensor:
-    """Classify attention heads into local / memory / anchor roles via fused LSE density."""
+    """Classify attention heads into local / memory / anchor roles via Flash LSE (zero V copies)."""
     _, h_all, s_len, hd = q.shape
     scale = hd ** -0.5
     q0, q1 = max(0, int(q_range[0])), min(s_len, int(q_range[1]))
     n_sub = min(96, max(1, q1 - q0))
     q_sub_idx = torch.linspace(q0, max(q0, q1 - 1), steps=n_sub, device=q.device).long()
     qs = q.index_select(2, q_sub_idx)
-    k_anc = k.index_select(2, ki)
-    k_loc = k.index_select(2, ci_local)
     has_mem = ci_mem is not None and ci_mem.numel() > 0
-    k_mem = k.index_select(2, ci_mem) if has_mem else None
 
     lse_all = lse_anc = lse_loc = lse_mem = None
     if q.is_cuda:
+        def _cuda_lse_only(q_: torch.Tensor, k_: torch.Tensor) -> torch.Tensor:
+            if q_.dtype in (torch.bfloat16, torch.float16):
+                try:
+                    return torch.ops.aten._scaled_dot_product_flash_attention(
+                        q_, k_, k_, 0.0, False, scale=scale
+                    )[1].float()[..., :n_sub]
+                except RuntimeError as exc:
+                    if "out of memory" in str(exc).lower():
+                        raise
+            return torch.ops.aten._scaled_dot_product_efficient_attention(
+                q_, k_, k_, None, True, 0.0, False, scale=scale
+            )[1].float()[..., :n_sub]
+
         try:
-            lse_all = torch.ops.aten._scaled_dot_product_efficient_attention(
-                qs, k, v, None, True, 0.0, False, scale=scale
-            )[1].float()[..., :n_sub]
-            v_anc = v.index_select(2, ki)
-            v_loc = v.index_select(2, ci_local)
-            lse_anc = torch.ops.aten._scaled_dot_product_efficient_attention(
-                qs, k_anc, v_anc, None, True, 0.0, False, scale=scale
-            )[1].float()[..., :n_sub]
-            lse_loc = torch.ops.aten._scaled_dot_product_efficient_attention(
-                qs, k_loc, v_loc, None, True, 0.0, False, scale=scale
-            )[1].float()[..., :n_sub]
-            if has_mem and k_mem is not None:
-                v_mem = v.index_select(2, ci_mem)
-                lse_mem = torch.ops.aten._scaled_dot_product_efficient_attention(
-                    qs, k_mem, v_mem, None, True, 0.0, False, scale=scale
-                )[1].float()[..., :n_sub]
+            lse_all = _cuda_lse_only(qs, k)
+            k_anc = k.index_select(2, ki)
+            lse_anc = _cuda_lse_only(qs, k_anc)
+            del k_anc
+            k_loc = k.index_select(2, ci_local)
+            lse_loc = _cuda_lse_only(qs, k_loc)
+            del k_loc
+            if has_mem:
+                k_mem = k.index_select(2, ci_mem)
+                lse_mem = _cuda_lse_only(qs, k_mem)
+                del k_mem
         except RuntimeError as exc:
             if "out of memory" in str(exc).lower():
                 raise
             lse_all = None
 
     if lse_all is None:
-        scores = torch.matmul(qs.float(), k.float().transpose(-2, -1)) * scale
-        probs = torch.softmax(scores, dim=-1)
-        m_anc = probs.index_select(-1, ki).sum(-1).mean(-1).squeeze(0) / max(1, int(ki.numel()))
-        m_loc = probs.index_select(-1, ci_local).sum(-1).mean(-1).squeeze(0) / max(1, int(ci_local.numel()))
-        m_mem = (
-            probs.index_select(-1, ci_mem).sum(-1).mean(-1).squeeze(0) / max(1, int(ci_mem.numel()))
-            if has_mem
-            else torch.zeros_like(m_loc)
-        )
+        kt = k.float().transpose(-2, -1)
+        q_chunk = 32
+        sum_anc = torch.zeros((h_all,), device=q.device, dtype=torch.float32)
+        sum_loc = torch.zeros((h_all,), device=q.device, dtype=torch.float32)
+        sum_mem = torch.zeros((h_all,), device=q.device, dtype=torch.float32)
+        for c0 in range(0, n_sub, q_chunk):
+            c1 = min(n_sub, c0 + q_chunk)
+            scores_c = torch.matmul(qs[:, :, c0:c1].float(), kt).mul_(scale)
+            probs_c = torch.softmax(scores_c, dim=-1)
+            del scores_c
+            sum_anc = sum_anc + probs_c.index_select(-1, ki).sum(dim=(-1, -2)).squeeze(0)
+            sum_loc = sum_loc + probs_c.index_select(-1, ci_local).sum(dim=(-1, -2)).squeeze(0)
+            if has_mem:
+                sum_mem = sum_mem + probs_c.index_select(-1, ci_mem).sum(dim=(-1, -2)).squeeze(0)
+            del probs_c
+        inv_q = 1.0 / float(max(1, n_sub))
+        m_anc = (sum_anc * inv_q) / max(1, int(ki.numel()))
+        m_loc = (sum_loc * inv_q) / max(1, int(ci_local.numel()))
+        m_mem = (sum_mem * inv_q) / max(1, int(ci_mem.numel())) if has_mem else torch.zeros_like(m_loc)
     else:
         m_anc = torch.exp((lse_anc - lse_all).clamp(max=0.0)).mean(-1).squeeze(0) / max(1, int(ki.numel()))
         m_loc = torch.exp((lse_loc - lse_all).clamp(max=0.0)).mean(-1).squeeze(0) / max(1, int(ci_local.numel()))
@@ -2384,6 +2409,7 @@ def _make_lighting_attn_override(
         else ("minimax_h3_ref_lighting_active" if is_ref_mode else "minimax_h3_keystone_active")
     )
     lse_disabled = {"flag": False}
+    idx_cache: Dict[Tuple[Any, ...], Tuple[torch.Tensor, torch.Tensor]] = {}
 
     def _fallback(func, q, k, v, heads, *args, b_idx: Optional[int] = None, **kwargs):
         return call_attention_fallback(
@@ -2508,63 +2534,9 @@ def _make_lighting_attn_override(
                 transformer_options=transformer_options, **kw,
             )
 
-        device, dtype = q.device, q.dtype
-        _, h_all, s_len, hd = q.shape
-        dc_retain = 1.0
-        temporal_ramp_lr = False
-        if is_bridge_mode:
-            if bridge_keep_steps is None or int(bridge_keep_steps) <= prefix_steps or int(bridge_keep_steps) >= latent_t:
-                return _fallback(
-                    func, q, k, v, heads,
-                    b_idx=b_idx,
-                    mask=mask, attn_precision=attn_precision,
-                    skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
-                    transformer_options=transformer_options, **kw,
-                )
-            k_steps = int(bridge_keep_steps)
-            ki = torch.arange(va + k_steps * frame_tokens, va + latent_t * frame_tokens, device=device, dtype=torch.long)
-            if include_ref_img:
-                ref_idx = _collect_segment_indices(layout, ("ref_img",), device=device)
-                if ref_idx is not None and ref_idx.numel() > 0:
-                    ki = torch.cat([ki, ref_idx], dim=0)
-            ci = torch.arange(va, va + prefix_steps * frame_tokens, device=device, dtype=torch.long)
-            seam_guard = min(3, max(1, (k_steps - prefix_steps) // 6)) if (k_steps > prefix_steps + 1) else 0
-            q_range: Optional[Tuple[int, int]] = (
-                va + (prefix_steps + seam_guard) * frame_tokens,
-                va + k_steps * frame_tokens,
-            )
-            temporal_ramp_lr = True
-        elif is_ref_mode:
-            sink_conds = topts.get("minimax_h3_sink_cond_indices")
-            ki = _collect_ref_and_sink_indices(layout, sink_conds, device=device)
-            if ki is None or ki.numel() == 0:
-                return _fallback(
-                    func, q, k, v, heads,
-                    b_idx=b_idx,
-                    mask=mask, attn_precision=attn_precision,
-                    skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
-                    transformer_options=transformer_options, **kw,
-                )
-            if not _has_root_sink_anchor(layout, sink_conds):
-                dc_retain = 0.0
-            ci = torch.arange(va, va + prefix_steps * frame_tokens, device=device, dtype=torch.long)
-            capstone_appended = bool(topts.get("minimax_h3_capstone_appended", False))
-            gen_end_step = latent_t - 1 if (capstone_appended and latent_t > prefix_steps + 1) else latent_t
-            seam_guard = 1 if (gen_end_step > prefix_steps + 1) else 0
-            q_range = (
-                va + (prefix_steps + seam_guard) * frame_tokens,
-                va + gen_end_step * frame_tokens,
-            )
-        else:
-            ki = torch.arange(va, va + frame_tokens, device=device, dtype=torch.long)
-            if include_ref_img:
-                ref_idx = _collect_segment_indices(layout, ("ref_img",), device=device)
-                if ref_idx is not None and ref_idx.numel() > 0:
-                    ki = torch.cat([ki, ref_idx], dim=0)
-            ci = torch.arange(va + frame_tokens, va + prefix_steps * frame_tokens, device=device, dtype=torch.long)
-            q_range = None
-
-        if q_range is not None and q_range[1] <= q_range[0]:
+        if is_bridge_mode and (
+            bridge_keep_steps is None or int(bridge_keep_steps) <= prefix_steps or int(bridge_keep_steps) >= latent_t
+        ):
             return _fallback(
                 func, q, k, v, heads,
                 b_idx=b_idx,
@@ -2573,59 +2545,149 @@ def _make_lighting_attn_override(
                 transformer_options=transformer_options, **kw,
             )
 
-        v_work = v
-        if ref_valcorr_beta > 0.0 and is_ref_mode:
-            v_work = _apply_seam_safe_ref_value_correction(
-                k, v, ki, ci,
-                frame_tokens=frame_tokens,
-                prefix_steps=prefix_steps,
-                tau=ref_valcorr_tau,
-                beta=ref_valcorr_beta,
-                seam_guard_steps=seam_guard_steps,
-            )
+        device, dtype = q.device, q.dtype
+        _, h_all, s_len, hd = q.shape
+        dc_retain = 1.0
+        temporal_ramp_lr = False
+        out_hnd = None
+        fallback_needed = False
 
-        bal_arg: Any = float(balance)
-        if head_forcing and is_ref_mode and prefix_steps >= 3 and q_range is not None:
-            cached = block_cache.get(b_idx)
-            if cached is None or int(cached.shape[1]) != h_all:
-                local_n = min(3, prefix_steps) * frame_tokens
-                ci_local = torch.arange(va + prefix_steps * frame_tokens - local_n, va + prefix_steps * frame_tokens, device=device, dtype=torch.long)
-                ci_mem = torch.arange(va, va + prefix_steps * frame_tokens - local_n, device=device, dtype=torch.long)
-                cached = _classify_head_forcing_balances(
-                    q, k, v_work, ki, ci_local, ci_mem, q_range,
-                    anchor_bal=max(2.0, float(balance) * 1.375),
-                    memory_bal=float(balance),
-                    local_bal=1.05,
-                )
-                block_cache[b_idx] = cached
-            bal_arg = cached
-
-        n_chunks = max(1, min(int(topts.get("minimax_head_chunks", 4) or 4), h_all))
-        sizes = [h_all // n_chunks + (1 if i < h_all % n_chunks else 0) for i in range(n_chunks)]
-        out_hnd = torch.empty((1, h_all, s_len, hd), dtype=dtype, device=device)
-        hs = 0
-        for sz in sizes:
-            he = hs + sz
-            bg = bal_arg[:, hs:he] if torch.is_tensor(bal_arg) else bal_arg
-            o_g = _balanced_attention_group(
-                q[:, hs:he], k[:, hs:he], v_work[:, hs:he], ki, ci, bg,
-                q_range=q_range,
-                dc_retain=dc_retain,
-                frame_tokens=(frame_tokens if (is_ref_mode or is_bridge_mode) else 0),
-                temporal_ramp_lr=temporal_ramp_lr,
+        with pause_malloc_graph():
+            sink_conds = topts.get("minimax_h3_sink_cond_indices") if is_ref_mode else None
+            sink_key = tuple(sink_conds or ())
+            idx_key = (
+                id(layout),
+                tuple(layout.signature),
+                tuple(tuple(s) for s in layout.segments),
+                str(device),
+                sink_key,
+                is_bridge_mode,
+                is_ref_mode,
+                bool(include_ref_img),
+                int(prefix_steps),
+                int(bridge_keep_steps) if is_bridge_mode else None,
             )
-            if o_g is None:
-                lse_disabled["flag"] = True
-                return _fallback(
-                    func, q, k, v, heads,
-                    b_idx=b_idx,
-                    mask=mask, attn_precision=attn_precision,
-                    skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
-                    transformer_options=transformer_options, **kw,
+            cached_idx = idx_cache.get(idx_key)
+
+            if is_bridge_mode:
+                k_steps = int(bridge_keep_steps)
+                if cached_idx is not None:
+                    ki, ci = cached_idx
+                else:
+                    ki = torch.arange(va + k_steps * frame_tokens, va + latent_t * frame_tokens, device=device, dtype=torch.long)
+                    if include_ref_img:
+                        ref_idx = _collect_segment_indices(layout, ("ref_img",), device=device)
+                        if ref_idx is not None and ref_idx.numel() > 0:
+                            ki = torch.cat([ki, ref_idx], dim=0)
+                    ci = torch.arange(va, va + prefix_steps * frame_tokens, device=device, dtype=torch.long)
+                    idx_cache.clear()
+                    idx_cache[idx_key] = (ki, ci)
+                seam_guard = min(3, max(1, (k_steps - prefix_steps) // 6)) if (k_steps > prefix_steps + 1) else 0
+                q_range: Optional[Tuple[int, int]] = (
+                    va + (prefix_steps + seam_guard) * frame_tokens,
+                    va + k_steps * frame_tokens,
                 )
-            out_hnd[:, hs:he] = o_g.to(dtype)
-            del o_g
-            hs = he
+                temporal_ramp_lr = True
+            elif is_ref_mode:
+                if cached_idx is not None:
+                    ki, ci = cached_idx
+                else:
+                    ki = _collect_ref_and_sink_indices(layout, sink_conds, device=device)
+                    if ki is None or ki.numel() == 0:
+                        fallback_needed = True
+                        ci = None
+                    else:
+                        ci = torch.arange(va, va + prefix_steps * frame_tokens, device=device, dtype=torch.long)
+                        idx_cache.clear()
+                        idx_cache[idx_key] = (ki, ci)
+                if not fallback_needed:
+                    if not _has_root_sink_anchor(layout, sink_conds):
+                        dc_retain = 0.0
+                    capstone_appended = bool(topts.get("minimax_h3_capstone_appended", False))
+                    gen_end_step = latent_t - 1 if (capstone_appended and latent_t > prefix_steps + 1) else latent_t
+                    seam_guard = 1 if (gen_end_step > prefix_steps + 1) else 0
+                    q_range = (
+                        va + (prefix_steps + seam_guard) * frame_tokens,
+                        va + gen_end_step * frame_tokens,
+                    )
+            else:
+                if cached_idx is not None:
+                    ki, ci = cached_idx
+                else:
+                    ki = torch.arange(va, va + frame_tokens, device=device, dtype=torch.long)
+                    if include_ref_img:
+                        ref_idx = _collect_segment_indices(layout, ("ref_img",), device=device)
+                        if ref_idx is not None and ref_idx.numel() > 0:
+                            ki = torch.cat([ki, ref_idx], dim=0)
+                    ci = torch.arange(va + frame_tokens, va + prefix_steps * frame_tokens, device=device, dtype=torch.long)
+                    idx_cache.clear()
+                    idx_cache[idx_key] = (ki, ci)
+                q_range = None
+
+            if not fallback_needed and q_range is not None and q_range[1] <= q_range[0]:
+                fallback_needed = True
+
+            if not fallback_needed:
+                v_work = v
+                if ref_valcorr_beta > 0.0 and is_ref_mode:
+                    v_work = _apply_seam_safe_ref_value_correction(
+                        k, v, ki, ci,
+                        frame_tokens=frame_tokens,
+                        prefix_steps=prefix_steps,
+                        tau=ref_valcorr_tau,
+                        beta=ref_valcorr_beta,
+                        seam_guard_steps=seam_guard_steps,
+                    )
+
+                bal_arg: Any = float(balance)
+                if head_forcing and is_ref_mode and prefix_steps >= 3 and q_range is not None:
+                    cached = block_cache.get(b_idx)
+                    if cached is None or int(cached.shape[1]) != h_all:
+                        local_n = min(3, prefix_steps) * frame_tokens
+                        ci_local = torch.arange(va + prefix_steps * frame_tokens - local_n, va + prefix_steps * frame_tokens, device=device, dtype=torch.long)
+                        ci_mem = torch.arange(va, va + prefix_steps * frame_tokens - local_n, device=device, dtype=torch.long)
+                        cached = _classify_head_forcing_balances(
+                            q, k, v_work, ki, ci_local, ci_mem, q_range,
+                            anchor_bal=max(2.0, float(balance) * 1.375),
+                            memory_bal=float(balance),
+                            local_bal=1.05,
+                        )
+                        block_cache[b_idx] = cached
+                    bal_arg = cached
+
+                n_chunks = resolve_head_chunks(topts, h_all, s_len)
+                sizes = [h_all // n_chunks + (1 if i < h_all % n_chunks else 0) for i in range(n_chunks)]
+                out_hnd = None if n_chunks == 1 else torch.empty((1, h_all, s_len, hd), dtype=dtype, device=device)
+                hs = 0
+                for sz in sizes:
+                    he = hs + sz
+                    bg = bal_arg[:, hs:he] if torch.is_tensor(bal_arg) else bal_arg
+                    o_g = _balanced_attention_group(
+                        q[:, hs:he], k[:, hs:he], v_work[:, hs:he], ki, ci, bg,
+                        q_range=q_range,
+                        dc_retain=dc_retain,
+                        frame_tokens=(frame_tokens if (is_ref_mode or is_bridge_mode) else 0),
+                        temporal_ramp_lr=temporal_ramp_lr,
+                    )
+                    if o_g is None:
+                        lse_disabled["flag"] = True
+                        fallback_needed = True
+                        break
+                    if n_chunks == 1:
+                        out_hnd = o_g if o_g.dtype == dtype else o_g.to(dtype)
+                    else:
+                        out_hnd[:, hs:he] = o_g.to(dtype)
+                    del o_g
+                    hs = he
+
+        if fallback_needed or out_hnd is None:
+            return _fallback(
+                func, q, k, v, heads,
+                b_idx=b_idx,
+                mask=mask, attn_precision=attn_precision,
+                skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
+                transformer_options=transformer_options, **kw,
+            )
         if skip_output_reshape:
             return out_hnd
         return out_hnd.transpose(1, 2).reshape(1, s_len, h_all * hd)
@@ -3344,16 +3406,14 @@ def bridge_calibrate_video_latent(
     strength: float = 0.55,
     max_rgb_shift: float = 0.25,
 ) -> torch.Tensor:
-    """Exact per-phase photometric manifold + macro 2D lighting field calibration for bridge/tail-connect.
+    """Per-phase 3D RGB linear-subspace + macro 2D lighting calibration for bridge/tail-connect.
 
     Leaves both frozen context spans `[0 : lead_steps]` and `[keep_steps : T]` bit-exact untouched.
-    1. Matches each 5-step VAE phase (`0..4`) across the 9 stable photometric/tone latent channels
-       (`ch00..05, ch08, ch09, ch13`) against the exact seam group `[keep_steps : keep_steps + 5]`
-       with a smooth cosine S-curve from left seam to right seam (eliminating both phase 1..4 averaging
-       bias and non-linear green/magenta tint drift missed by 3D minimum-norm pseudoinverse).
-    2. Aligns residual 3D RGB `(mu, std)` and, over the final approach (`u > 0.35` -> `1.0`), smoothly
-       converges the low-frequency 2D spatial RGB lighting field (`~208px` blurred macro field, zero edge
-       ghosting) strictly inside the 3D RGB subspace while leaving motion/detail channels untouched.
+    Aligns each 5-step H3 VAE phase (`0..4`) strictly inside the 3D linear RGB subspace
+    (zero off-manifold per-channel stretching on raw latent channels, preventing blue-channel
+    ringing and luma dips caused by independent 9-channel Stage 1A scaling), with a smooth
+    cosine ramp from left seam to right seam and a gentle zero-mean `kernel=21` macro 2D
+    lighting field over the final approach (`u_end > 0.35`).
     """
     s = max(0.0, min(1.0, float(strength or 0.0)))
     if (
@@ -3386,12 +3446,6 @@ def bridge_calibrate_video_latent(
         a = _H3_LATENT_RGB_FACTORS.to(device=device, dtype=torch.float32)
         bias = _H3_LATENT_RGB_BIAS.to(device=device, dtype=torch.float32)
         pinv = _H3_RGB_RIDGE_PINV.to(device=device, dtype=torch.float32)
-        photo_ch = torch.tensor(_BRIDGE_PHOTOMETRIC_CHANNELS, device=device, dtype=torch.long)
-        non_photo_ch = torch.tensor(
-            [c for c in range(24) if c not in _BRIDGE_PHOTOMETRIC_CHANNELS],
-            device=device,
-            dtype=torch.long,
-        )
 
         def _select_phase(tensor: torch.Tensor, base_offset: int, phase: int) -> Tuple[Optional[torch.Tensor], Optional[int]]:
             tt = int(tensor.shape[2])
@@ -3405,41 +3459,9 @@ def bridge_calibrate_video_latent(
                 return tensor.index_select(2, idx_t), ((base_offset + grp[0]) % 5 if len(grp) == 1 else None)
             return None, None
 
-        def _ch_stats(tensor: torch.Tensor, idx_ch: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
-            sub = tensor.index_select(1, idx_ch)
-            mu = sub.mean(dim=(0, 2, 3, 4))
-            std = sub.std(dim=(0, 2, 3, 4), unbiased=False).clamp_min(1e-4)
-            return mu, std
-
-        # Precompute right-seam stats per exact phase (`0..4`) so phase 1..4 spatial statistics
-        # are never mixed across incompatible VAE temporal phases. Also cache normalized structure
-        # of phase 1 (`f01..04`) to gate out fast-moving regions inside `right[2..4]` during late
-        # medium-scale photometric convergence.
-        r1_struct_norm: Optional[torch.Tensor] = None
-        if use_spatial:
-            r1_sub, r1_p = _select_phase(right, k_steps, 1)
-            if r1_sub is not None and r1_p == 1 and int(r1_sub.shape[2]) == 1:
-                r1_np = r1_sub.index_select(1, non_photo_ch)[0, :, 0]  # [15, H, W]
-                r1_struct_norm = (
-                    (r1_np - r1_np.mean(dim=(1, 2), keepdim=True))
-                    / r1_np.std(dim=(1, 2), unbiased=False, keepdim=True).clamp_min(1e-4)
-                )
-
-        right_phase_cache: Dict[
-            int,
-            Tuple[
-                torch.Tensor,
-                torch.Tensor,
-                torch.Tensor,
-                torch.Tensor,
-                torch.Tensor,
-                torch.Tensor,
-                Optional[torch.Tensor],
-                Optional[torch.Tensor],
-                Optional[torch.Tensor],
-                Optional[torch.Tensor],
-            ],
-        ] = {}
+        # Precompute right-seam stats per exact phase (`0..4`) so incompatible VAE temporal
+        # phases are never mixed across the 5-step group.
+        right_phase_cache: Dict[int, Tuple[torch.Tensor, torch.Tensor, Optional[torch.Tensor]]] = {}
         for p in range(5):
             r_sub, r_exact_p = _select_phase(right, k_steps, p)
             if r_sub is None:
@@ -3447,73 +3469,30 @@ def bridge_calibrate_video_latent(
             r_mu, r_std, _ = _phase_rgb_stats(r_sub)
             if float(r_std.mean().item()) < 0.08:
                 continue
-            r_ch_mu, r_ch_std = _ch_stats(r_sub, photo_ch)
-            r_np_mu, r_np_std = _ch_stats(r_sub, non_photo_ch)
             r_smooth = None
-            r_med_photo = None
-            r_struct = None
-            r_motion_gate = None
             if use_spatial and int(r_sub.shape[2]) == 1 and r_exact_p == p:
                 r_rgb_map = torch.einsum("bcthw,cd->bdthw", r_sub, a) + bias.view(1, 3, 1, 1, 1)
                 r_smooth = _smooth_spatial_2d(r_rgb_map, kernel_size=21)
-                r_med_photo = _smooth_spatial_2d(r_sub.index_select(1, photo_ch), kernel_size=5)
-                r_struct = r_sub.index_select(1, non_photo_ch)[0, :, 0]  # [15, H, W]
-                if r1_struct_norm is not None and p >= 2:
-                    rp_n = (
-                        (r_struct - r_struct.mean(dim=(1, 2), keepdim=True))
-                        / r_struct.std(dim=(1, 2), unbiased=False, keepdim=True).clamp_min(1e-4)
-                    )
-                    r_cos = F.cosine_similarity(rp_n, r1_struct_norm, dim=0)
-                    r_motion_gate = ((r_cos - 0.55) / 0.30).clamp(0.0, 1.0)
-            right_phase_cache[p] = (
-                r_mu,
-                r_std,
-                r_ch_mu,
-                r_ch_std,
-                r_np_mu,
-                r_np_std,
-                r_smooth,
-                r_med_photo,
-                r_struct,
-                r_motion_gate,
-            )
+            right_phase_cache[p] = (r_mu, r_std, r_smooth)
+
+        cap_e = min(0.92, s + 0.30)
+        cap_sp = min(0.50, s)
 
         for p in range(5):
             if p not in right_phase_cache:
                 continue
-            (
-                r_mu,
-                r_std,
-                r_ch_mu,
-                r_ch_std,
-                r_np_mu,
-                r_np_std,
-                r_smooth,
-                r_med_photo,
-                r_struct,
-                r_motion_gate,
-            ) = right_phase_cache[p]
+            r_mu, r_std, r_smooth = right_phase_cache[p]
             l_stats = None
-            l_ch_stats = None
-            l_np_stats = None
             if left is not None and left_t > 0:
                 l_sub, l_matched_p = _select_phase(left, left_base, p)
                 if l_sub is not None:
                     l_mu, l_std, _ = _phase_rgb_stats(l_sub)
                     if float(l_std.mean().item()) >= 0.08:
-                        l_ch_mu, l_ch_std = _ch_stats(l_sub, photo_ch)
-                        l_np_mu, l_np_std = _ch_stats(l_sub, non_photo_ch)
                         if l_matched_p is not None and l_matched_p != p and l_matched_p in right_phase_cache:
                             ref_lm = right_phase_cache[l_matched_p]
                             l_mu = l_mu + (r_mu - ref_lm[0])
                             l_std = (l_std * (r_std / ref_lm[1].clamp_min(1e-4))).clamp_min(1e-4)
-                            l_ch_mu = l_ch_mu + (r_ch_mu - ref_lm[2])
-                            l_ch_std = (l_ch_std * (r_ch_std / ref_lm[3].clamp_min(1e-4))).clamp_min(1e-4)
-                            l_np_mu = l_np_mu + (r_np_mu - ref_lm[4])
-                            l_np_std = (l_np_std * (r_np_std / ref_lm[5].clamp_min(1e-4))).clamp_min(1e-4)
                         l_stats = (l_mu, l_std)
-                        l_ch_stats = (l_ch_mu, l_ch_std)
-                        l_np_stats = (l_np_mu, l_np_std)
 
             b_indices = [i for i in range(body_t) if (l_steps + i) % 5 == p]
             if not b_indices:
@@ -3526,65 +3505,19 @@ def bridge_calibrate_video_latent(
                     l_mu, l_std = l_stats
                     tgt_mu = (1.0 - w) * l_mu + w * r_mu
                     tgt_std = (1.0 - w) * l_std + w * r_std
-                    base_a = min(1.0, max(s * (0.35 + 0.65 * w), w * w) * (0.5 + 0.5 * w))
-                    eff_alpha = min(1.0, base_a + (w ** 4) * (1.0 - base_a))
+                    eff_alpha = min(cap_e, max(s * (0.35 + 0.65 * w), cap_e * w * w) * (0.5 + 0.5 * w))
                 else:
                     tgt_mu = r_mu
                     tgt_std = r_std
-                    eff_alpha = min(1.0, max(s, w * w) * w)
+                    eff_alpha = min(cap_e, max(s, cap_e * w * w) * w)
 
                 step = body[:, :, i:i + 1].clone()
                 cur_mu, cur_std, _ = _phase_rgb_stats(step)
                 if float(cur_std.mean().item()) < 0.08:
                     continue
 
-                # Stage 1A: Direct 9-channel photometric manifold alignment (fixes ch00/ch01/ch04 green-magenta & exposure)
-                ch_alpha = min(1.0, (w ** 2) * max(s, w ** 2))
-                if ch_alpha > 1e-4:
-                    cur_ch_mu, cur_ch_std = _ch_stats(step, photo_ch)
-                    if l_ch_stats is not None:
-                        tgt_ch_mu = (1.0 - w) * l_ch_stats[0] + w * r_ch_mu
-                        tgt_ch_std = (1.0 - w) * l_ch_stats[1] + w * r_ch_std
-                    else:
-                        tgt_ch_mu = r_ch_mu
-                        tgt_ch_std = r_ch_std
-                    d_ch_mu = (tgt_ch_mu - cur_ch_mu).clamp(-0.35, 0.35) * ch_alpha
-                    ch_ratio = (tgt_ch_std / cur_ch_std).clamp(0.88, 1.14)
-                    eff_ch_ratio = 1.0 + (ch_ratio - 1.0) * ch_alpha
-                    sub_p = step.index_select(1, photo_ch)
-                    sub_p = (
-                        (sub_p - cur_ch_mu.view(1, -1, 1, 1, 1)) * eff_ch_ratio.view(1, -1, 1, 1, 1)
-                        + cur_ch_mu.view(1, -1, 1, 1, 1)
-                        + d_ch_mu.view(1, -1, 1, 1, 1)
-                    )
-                    step = step.index_copy(1, photo_ch, sub_p)
-
-                # Stage 1B: Late-approach global alignment on the remaining 15 channels (closes non-linear
-                # decoder manifold drift on ch16/ch18/ch21/ch22 that leaks into dark hair/garment saturation)
-                np_alpha = min(0.85, (w ** 3) * max(s, w ** 3) * 0.85)
-                if np_alpha > 1e-4:
-                    cur_np_mu, cur_np_std = _ch_stats(step, non_photo_ch)
-                    if l_np_stats is not None:
-                        tgt_np_mu = (1.0 - w) * l_np_stats[0] + w * r_np_mu
-                        tgt_np_std = (1.0 - w) * l_np_stats[1] + w * r_np_std
-                    else:
-                        tgt_np_mu = r_np_mu
-                        tgt_np_std = r_np_std
-                    d_np_mu = (tgt_np_mu - cur_np_mu).clamp(-0.50, 0.50) * np_alpha
-                    np_ratio = (tgt_np_std / cur_np_std).clamp(0.88, 1.14)
-                    eff_np_ratio = 1.0 + (np_ratio - 1.0) * np_alpha
-                    sub_np = step.index_select(1, non_photo_ch)
-                    sub_np = (
-                        (sub_np - cur_np_mu.view(1, -1, 1, 1, 1)) * eff_np_ratio.view(1, -1, 1, 1, 1)
-                        + cur_np_mu.view(1, -1, 1, 1, 1)
-                        + d_np_mu.view(1, -1, 1, 1, 1)
-                    )
-                    step = step.index_copy(1, non_photo_ch, sub_np)
-
-                # Stage 2A: Exact residual 3D RGB + wide macro 2D lighting field (kernel=21)
-                cur_mu, cur_std, _ = _phase_rgb_stats(step)
                 d_mu = (tgt_mu - cur_mu).clamp(-float(max_rgb_shift), float(max_rgb_shift)) * eff_alpha
-                ratio = (tgt_std / cur_std).clamp(0.88, 1.15)
+                ratio = (tgt_std / cur_std).clamp(0.92, 1.08)
                 eff_ratio = 1.0 + (ratio - 1.0) * eff_alpha
 
                 rgb_map = torch.einsum("bcthw,cd->bdthw", step, a) + bias.view(1, 3, 1, 1, 1)
@@ -3596,7 +3529,7 @@ def bridge_calibrate_video_latent(
 
                 if r_smooth is not None and u_end > 0.35:
                     w_sp = ((u_end - 0.35) / 0.65) ** 2.5
-                    sp_alpha = min(0.75, w_sp * max(s, w_sp) * 0.75)
+                    sp_alpha = min(cap_sp, w_sp * max(s, cap_sp * w_sp) * 0.55)
                     if sp_alpha > 1e-4:
                         cur_smooth = _smooth_spatial_2d(rgb_new, kernel_size=21)
                         sp_delta = r_smooth - cur_smooth
@@ -3609,31 +3542,7 @@ def bridge_calibrate_video_latent(
 
                 d_rgb_map = rgb_new - rgb_map
                 dz_map = torch.einsum("bdthw,dc->bcthw", d_rgb_map, pinv)
-                step = step + dz_map
-
-                # Stage 2B: Final-approach structure-gated & right-motion-gated medium-scale (k=5)
-                # 9-channel photometric convergence: closes localized hair/subject/garment sheen &
-                # saturation deltas where structure is already aligned to the right seam without
-                # ghosting across misaligned or fast-moving regions.
-                if r_med_photo is not None and r_struct is not None and u_end > 0.65:
-                    w_med = ((u_end - 0.65) / 0.35) ** 2.0
-                    med_alpha = min(0.78, w_med * max(s, w_med) * 0.78)
-                    if med_alpha > 1e-4:
-                        u_struct = step.index_select(1, non_photo_ch)[0, :, 0]
-                        cos_m = F.cosine_similarity(u_struct, r_struct, dim=0)
-                        conf = ((cos_m - 0.72) / 0.18).clamp(0.0, 1.0)
-                        if r_motion_gate is not None:
-                            conf = conf * r_motion_gate
-                        conf5 = _smooth_spatial_2d(
-                            conf.view(1, 1, 1, conf.shape[0], conf.shape[1]),
-                            kernel_size=5,
-                        )
-                        cur_p = step.index_select(1, photo_ch)
-                        cur_med = _smooth_spatial_2d(cur_p, kernel_size=5)
-                        delta_p = (r_med_photo - cur_med).clamp(-0.38, 0.38)
-                        step = step.index_copy(1, photo_ch, cur_p + delta_p * (conf5 * med_alpha))
-
-                body[:, :, i:i + 1] = step
+                body[:, :, i:i + 1] = step + dz_map
 
         out = sampled_video.clone()
         out[:, :, l_steps:k_steps] = body.to(dtype=sampled_video.dtype)

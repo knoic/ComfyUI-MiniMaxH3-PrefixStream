@@ -1,10 +1,11 @@
 """Non-destructive dual-end closed-loop ring seam refinement in MiniMax H3 latent space.
 
 Cuts a phase-aligned window spanning the closing tail and opening head of a closed loop
-(`tail_steps % 5 == 0`, `(tail_steps + head_steps) % 5 == 2`), applies bell-shaped
-raised-cosine `denoise_mask` / `audio_denoise_mask` so outer anchors stay bit-exact while
-the core straddling `F[-1] | F[0]` jointly diffuses on one continuous timeline, and
-writes the refined segments back into a cloned latent pair without touching Clip Bin files.
+(`tail_steps % 5 == 0`, `(tail_steps + head_steps) % 5 == 2`), applies a tail-biased,
+head-preserving raised-cosine `denoise_mask` / `audio_denoise_mask` so outer anchors
+(including `head[2:]` on the opening shot) stay bit-exact while the core straddling
+`F[-1] | F[0]` jointly diffuses on one continuous timeline, and writes the refined
+segments back into a cloned latent pair without touching Clip Bin files.
 """
 from __future__ import annotations
 
@@ -34,12 +35,15 @@ logger = logging.getLogger("prefixstream.loop_ring_refine")
 FPS = 24.0
 AUDIO_HZ = 40.0
 
-# Ordered descending: (tail_steps, head_steps, lock_left, lock_right, core_half)
+# Ordered descending: (tail_steps, head_steps, lock_left, lock_right, core_left, core_right)
 # Every spec guarantees tail_steps % 5 == 0 and (tail_steps + head_steps) % 5 == 2.
-RING_WINDOW_SPECS: Tuple[Tuple[int, int, int, int, int], ...] = (
-    (15, 17, 7, 9, 3),  # 32 steps (107f): tail=51f (exact 85 audio ticks), head=56f
-    (10, 12, 5, 7, 2),  # 22 steps (73f):  tail=34f, head=39f
-    (5, 7, 2, 4, 1),    # 12 steps (39f):  tail=17f, head=22f
+# Tail-biased & head-preserving: absorbs wrap convergence primarily on the closing tail while
+# keeping head[2:] bit-exact locked (only head[0]=1.0 core and head[1]=0.5 ramp are open),
+# preventing front-seam head darkening without introducing a hard 0-ramp discontinuity.
+RING_WINDOW_SPECS: Tuple[Tuple[int, int, int, int, int, int], ...] = (
+    (15, 17, 5, 15, 5, 1),  # 32 steps (107f): tail=51f (85 audio ticks), head=56f (head[2:] locked)
+    (10, 12, 3, 10, 3, 1),  # 22 steps (73f):  tail=34f, head=39f (head[2:] locked)
+    (5, 7, 1, 5, 2, 1),     # 12 steps (39f):  tail=17f, head=22f (head[2:] locked)
 )
 
 
@@ -48,7 +52,7 @@ def resolve_ring_seam_window(body_v_steps: int) -> Optional[Dict[str, int]]:
     total = int(body_v_steps or 0)
     if total < 15:
         return None
-    for tail_steps, head_steps, lock_left, lock_right, core_half in RING_WINDOW_SPECS:
+    for tail_steps, head_steps, lock_left, lock_right, core_left, core_right in RING_WINDOW_SPECS:
         win_steps = tail_steps + head_steps
         if win_steps <= total:
             tail_frames = latent_steps_to_pixel_frames(tail_steps)
@@ -62,7 +66,9 @@ def resolve_ring_seam_window(body_v_steps: int) -> Optional[Dict[str, int]]:
                 "win_steps": win_steps,
                 "lock_left": lock_left,
                 "lock_right": lock_right,
-                "core_half": core_half,
+                "core_left": core_left,
+                "core_right": core_right,
+                "core_half": core_right,
                 "tail_frames": tail_frames,
                 "head_frames": head_frames,
                 "win_frames": win_frames,
@@ -111,9 +117,10 @@ def build_ring_seam_masks(
     tail_steps = int(spec["tail_steps"])
     lock_left = int(spec["lock_left"])
     lock_right = int(spec["lock_right"])
-    core_half = int(spec["core_half"])
-    core_lo = tail_steps - core_half
-    core_hi = tail_steps + core_half
+    core_left = int(spec.get("core_left", spec.get("core_half", 1)))
+    core_right = int(spec.get("core_right", spec.get("core_half", 1)))
+    core_lo = tail_steps - core_left
+    core_hi = tail_steps + core_right
     right_lock_start = win_steps - lock_right
 
     h, w = int(win_v_shape[3]), int(win_v_shape[4])

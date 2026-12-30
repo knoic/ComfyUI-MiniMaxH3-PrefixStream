@@ -560,17 +560,28 @@ class TestLoopUpgrade(unittest.TestCase):
             self.assertEqual(tuple(vm.shape), (1, 1, spec["win_steps"], 4, 6))
             self.assertEqual(tuple(am.shape), (1, 1, 2, spec["win_audio_ticks"]))
             v1 = vm[0, 0, :, 0, 0]
-            ll, lr, ch, ts, ws = (
-                spec["lock_left"], spec["lock_right"], spec["core_half"], spec["tail_steps"], spec["win_steps"],
+            ll, lr, cl, cr, ts, hs, ws = (
+                spec["lock_left"],
+                spec["lock_right"],
+                spec["core_left"],
+                spec["core_right"],
+                spec["tail_steps"],
+                spec["head_steps"],
+                spec["win_steps"],
             )
+            self.assertGreater(cl, cr)
+            self.assertEqual(cr, 1)
+            self.assertEqual(lr, hs - 2)
             self.assertTrue(torch.all(v1[:ll] == 0.0))
             self.assertTrue(torch.all(v1[ws - lr:] == 0.0))
-            self.assertTrue(torch.all(v1[ts - ch:ts + ch] == 1.0))
-            # Monotonic left ramp (0 -> 1) and right ramp (1 -> 0)
-            left_ramp = v1[ll:ts - ch].tolist()
-            right_ramp = v1[ts + ch:ws - lr].tolist()
+            self.assertTrue(torch.all(v1[ts - cl:ts + cr] == 1.0))
+            # Monotonic tail ramp (0 -> 1) and 1-step head ramp ([0.5]) preventing hard-cut discontinuity
+            left_ramp = v1[ll:ts - cl].tolist()
+            right_ramp = v1[ts + cr:ws - lr].tolist()
+            self.assertGreater(len(left_ramp), 0)
             self.assertTrue(all(0.0 < a < b < 1.0 for a, b in zip(left_ramp, left_ramp[1:])))
-            self.assertTrue(all(1.0 > a > b > 0.0 for a, b in zip(right_ramp, right_ramp[1:])))
+            self.assertEqual(len(right_ramp), 1)
+            self.assertAlmostEqual(right_ramp[0], 0.5, places=6)
             a1 = am[0, 0, 0]
             self.assertEqual(float(a1[0].item()), 0.0)
             self.assertEqual(float(a1[-1].item()), 0.0)
@@ -605,8 +616,8 @@ class TestLoopUpgrade(unittest.TestCase):
             rv = lv.clone()
             rv[:, :, 14] = 0.5 * (lv[:, :, 14] + lv[:, :, 15])
             rv[:, :, 15] = 0.5 * (lv[:, :, 14] + lv[:, :, 15])
-            rv[:, :, :7] = lv[:, :, :7] + 9.0
-            rv[:, :, -9:] = lv[:, :, -9:] - 9.0
+            rv[:, :, :5] = lv[:, :, :5] + 9.0
+            rv[:, :, -15:] = lv[:, :, -15:] - 9.0
             ra = la.clone()
             ra = ra * (1.0 - ma) + 0.5 * ma
             ra[..., :5] = la[..., :5] + 7.0
@@ -638,9 +649,9 @@ class TestLoopUpgrade(unittest.TestCase):
             # Inputs untouched (non-destructive).
             self.assertTrue(torch.equal(cv, cv_orig))
             self.assertTrue(torch.equal(ca, ca_orig))
-            # Outer locked slices bit-exact (no +9/-9 corruption leaked).
-            self.assertTrue(torch.equal(out_v[:, :, -15:-15 + 7], cv_orig[:, :, -15:-15 + 7]))
-            self.assertTrue(torch.equal(out_v[:, :, body_v_start + 17 - 9:body_v_start + 17], cv_orig[:, :, body_v_start + 17 - 9:body_v_start + 17]))
+            # Outer locked slices bit-exact (tail[:5] and head[2:] with no +9/-9 corruption leaked).
+            self.assertTrue(torch.equal(out_v[:, :, -15:-15 + 5], cv_orig[:, :, -15:-15 + 5]))
+            self.assertTrue(torch.equal(out_v[:, :, body_v_start + 2:body_v_start + 17], cv_orig[:, :, body_v_start + 2:body_v_start + 17]))
             # Seam values updated.
             self.assertAlmostEqual(float(out_v[:, :, -1].mean().item()), 0.55, places=5)
             self.assertAlmostEqual(float(out_v[:, :, body_v_start].mean().item()), 0.55, places=5)

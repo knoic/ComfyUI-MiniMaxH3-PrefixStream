@@ -13,7 +13,28 @@ cleanly with all ComfyUI & custom-node attention backends:
 """
 from __future__ import annotations
 
+import contextlib
 from typing import Any, Callable, Dict, Optional, Sequence, Tuple
+
+
+def pause_malloc_graph(sync: bool = False):
+    """Pause ComfyUI's malloc_graph recorder around dynamic LSE/cache allocations."""
+    try:
+        from comfy.model_prefetch import pause_malloc_graph as _comfy_pause
+
+        return _comfy_pause(sync=sync)
+    except Exception:
+        return contextlib.nullcontext()
+
+
+def resolve_head_chunks(topts: Any, h_all: int, s_len: int) -> int:
+    """Resolve head chunk count: honors explicit `minimax_head_chunks`, else VRAM-safe `min(4, h)`."""
+    h = max(1, int(h_all))
+    if isinstance(topts, dict):
+        explicit = topts.get("minimax_head_chunks")
+        if explicit:
+            return max(1, min(int(explicit), h))
+    return min(4, h)
 
 
 def _resolve_diffusion_model(model_patcher: Any) -> Optional[Any]:

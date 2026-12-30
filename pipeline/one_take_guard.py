@@ -494,6 +494,8 @@ def attach_onetake_seam_identity_attn_wrapper(
             attach_override_compat_attrs,
             call_attention_fallback,
             extract_block_preferred_attentions,
+            pause_malloc_graph,
+            resolve_head_chunks,
         )
         from .midblock_attn_sink import _sdpa_with_lse, split_ref_and_audio_segments
     except (ImportError, ValueError):
@@ -502,6 +504,8 @@ def attach_onetake_seam_identity_attn_wrapper(
             attach_override_compat_attrs,
             call_attention_fallback,
             extract_block_preferred_attentions,
+            pause_malloc_graph,
+            resolve_head_chunks,
         )
         from pipeline.midblock_attn_sink import _sdpa_with_lse, split_ref_and_audio_segments
 
@@ -586,8 +590,131 @@ def attach_onetake_seam_identity_attn_wrapper(
 
         do_seam = (b_idx in seam_set) and (float(seam_tail_boost) > 1.0 + 1e-3)
         do_id = (b_idx in id_set) and (float(char_ac_balance) > 1.0 + 1e-3 or float(ref2a_balance) > 1.0 + 1e-3)
-        char_i, r2v_i, r2a_i = split_ref_and_audio_segments(layout, ft, dev)
-        if not do_seam and (char_i is None and r2v_i is None and r2a_i is None):
+        out_hnd = None
+        lse_failed = False
+        with pause_malloc_graph():
+            char_i, r2v_i, r2a_i = split_ref_and_audio_segments(layout, ft, dev)
+            if not do_seam and (char_i is None and r2v_i is None and r2a_i is None):
+                lse_failed = True
+            else:
+                tail_n = min(3, p_steps)
+                ci_tail = torch.arange(va + (p_steps - tail_n) * ft, va + p_steps * ft, device=dev, dtype=torch.long)
+                ci_early = torch.arange(va, va + (p_steps - tail_n) * ft, device=dev, dtype=torch.long)
+                seam_q0 = va + p_steps * ft
+                seam_q1 = va + (p_steps + p_seam_n) * ft
+                body_q0 = seam_q1
+                body_q1 = vb
+
+                # Head-role gating for AC-only character sheet boost (local motion heads stay gentle 1.04)
+                char_bal_h = None
+                if do_id and char_i is not None and char_i.numel() > 0 and body_q1 > body_q0:
+                    cache_key = (b_idx, h_all, int(q.shape[2]))
+                    cached = head_cache.get(cache_key)
+                    if cached is None or cached.device != dev or int(cached.shape[1]) != h_all:
+                        cached = _classify_head_forcing_balances(
+                            q, k, v, char_i, ci_tail, ci_early, (body_q0, body_q1),
+                            anchor_bal=max(1.65, float(char_ac_balance) * 1.25),
+                            memory_bal=float(char_ac_balance),
+                            local_bal=1.04,
+                        )
+                        head_cache[cache_key] = cached
+                    char_bal_h = cached
+
+                # Audio Ref2A boost on mid/late blocks (never touches seam audio!)
+                a_q_range = None
+                if do_id and b_idx >= 18 and r2a_i is not None and r2a_i.numel() > 0 and float(ref2a_balance) > 1.0 + 1e-3:
+                    aud_seg = next((s for s in layout.segments if s[2] == "audio"), None)
+                    if aud_seg is not None:
+                        aa, ab, _ = aud_seg
+                        a_len = ab - aa
+                        a_pref = int(round(a_len * (p_steps / float(lt))))
+                        a_guard = max(2, int(round(a_len * (p_seam_n / float(lt)))))
+                        if a_pref >= 4 and a_pref + a_guard < a_len:
+                            a_q_range = (aa + a_pref + a_guard, ab)
+
+                n_chunks = resolve_head_chunks(t_opts, h_all, s_len)
+                sizes = [h_all // n_chunks + (1 if i < h_all % n_chunks else 0) for i in range(n_chunks)]
+                out_hnd = None if n_chunks == 1 else torch.empty((1, h_all, s_len, hd), dtype=dtype, device=dev)
+                hs = 0
+                for sz in sizes:
+                    he = hs + sz
+                    qg, kg, vg = q[:, hs:he], k[:, hs:he], v[:, hs:he]
+                    base = _sdpa_with_lse(qg, kg, vg, scale)
+                    if base is None:
+                        lse_failed = True
+                        break
+                    o_full, lse_full = base
+
+                    # 1. Seam Continuity Lock: boost q_seam -> trailing parent prefix ci_tail!
+                    if do_seam and seam_q1 > seam_q0:
+                        qs_sub = qg[:, :, seam_q0:seam_q1]
+                        ls_sub = lse_full[:, :, seam_q0:seam_q1]
+                        os_base = o_full[:, :, seam_q0:seam_q1].float()
+                        rt = _sdpa_with_lse(qs_sub, kg.index_select(2, ci_tail), vg.index_select(2, ci_tail), scale)
+                        if rt is not None:
+                            oT, lseT = rt
+                            pT = torch.exp((lseT - ls_sub).clamp(max=0.0)).unsqueeze(-1)
+                            # Taper across seam_steps: step 0 gets full boost, step 1 gets 50% boost
+                            w_step = torch.linspace(1.0, 0.5, steps=p_seam_n, device=dev, dtype=torch.float32)
+                            w_tok = w_step.repeat_interleave(ft).view(1, 1, p_seam_n * ft, 1)
+                            dT = (float(seam_tail_boost) - 1.0) * w_tok * pT
+                            o_full[:, :, seam_q0:seam_q1] = ((os_base + dT * oT.float()) / (1.0 + dT).clamp_min(1e-4)).to(dtype)
+
+                    # 2. Body AC-Only Character Identity Boost (dc_retain=0.0, tail_scale=1.0 -> zero cut / zero color leak!)
+                    if char_bal_h is not None and body_q1 > body_q0:
+                        qb_sub = qg[:, :, body_q0:body_q1]
+                        lb_sub = lse_full[:, :, body_q0:body_q1]
+                        ob_base = o_full[:, :, body_q0:body_q1].float()
+                        rc = _sdpa_with_lse(qb_sub, kg.index_select(2, char_i), vg.index_select(2, char_i), scale)
+                        if rc is not None:
+                            oC, lseC = rc
+                            pC = torch.exp((lseC - lb_sub).clamp(max=0.0)).unsqueeze(-1)
+                            dC = (char_bal_h[:, hs:he] - 1.0) * pC
+                            adj_c = (ob_base + dC * oC.float()) / (1.0 + dC).clamp_min(1e-4)
+                            diff_c = adj_c - ob_base
+                            n_fr = (body_q1 - body_q0) // ft
+                            if n_fr * ft == (body_q1 - body_q0):
+                                fpc = max(1, _KEYSTONE_BLEND_SLICE // ft)
+                                for f0 in range(0, n_fr, fpc):
+                                    f1 = min(n_fr, f0 + fpc)
+                                    r0, r1 = f0 * ft, f1 * ft
+                                    dv = diff_c[:, :, r0:r1].view(1, sz, f1 - f0, ft, hd)
+                                    diff_c[:, :, r0:r1] = (dv - dv.mean(dim=3, keepdim=True)).view(1, sz, r1 - r0, hd)
+                            o_full[:, :, body_q0:body_q1] = (ob_base + diff_c).to(dtype)
+
+                    # 3. Same-scene Ref2V boost (when present on settled shots, dc_retain=1.0!)
+                    if do_id and r2v_i is not None and r2v_i.numel() > 0 and body_q1 > body_q0:
+                        qb_sub = qg[:, :, body_q0:body_q1]
+                        lb_sub = lse_full[:, :, body_q0:body_q1]
+                        ob_cur = o_full[:, :, body_q0:body_q1].float()
+                        rr = _sdpa_with_lse(qb_sub, kg.index_select(2, r2v_i), vg.index_select(2, r2v_i), scale)
+                        if rr is not None:
+                            oR, lseR = rr
+                            pR = torch.exp((lseR - lb_sub).clamp(max=0.0)).unsqueeze(-1)
+                            dR = (1.40 - 1.0) * pR
+                            o_full[:, :, body_q0:body_q1] = ((ob_cur + dR * oR.float()) / (1.0 + dR).clamp_min(1e-4)).to(dtype)
+
+                    # 4. Native Ref2A boost on non-seam audio queries (keeps character voice timbre clean across scenes!)
+                    if a_q_range is not None:
+                        aq0, aq1 = a_q_range
+                        aq_sub = qg[:, :, aq0:aq1]
+                        alse_sub = lse_full[:, :, aq0:aq1]
+                        ao_base = o_full[:, :, aq0:aq1].float()
+                        ra = _sdpa_with_lse(aq_sub, kg.index_select(2, r2a_i), vg.index_select(2, r2a_i), scale)
+                        if ra is not None:
+                            oA, lseA = ra
+                            pA = torch.exp((lseA - alse_sub).clamp(max=0.0)).unsqueeze(-1)
+                            dA = (float(ref2a_balance) - 1.0) * pA
+                            o_full[:, :, aq0:aq1] = ((ao_base + dA * oA.float()) / (1.0 + dA).clamp_min(1e-4)).to(dtype)
+
+                    if n_chunks == 1:
+                        out_hnd = o_full if o_full.dtype == dtype else o_full.to(dtype)
+                    else:
+                        out_hnd[:, hs:he] = o_full.to(dtype)
+                    del o_full, lse_full
+                    hs = he
+
+        if lse_failed or out_hnd is None:
             return _fallback(
                 func, q, k, v, heads,
                 b_idx=b_idx,
@@ -595,125 +722,6 @@ def attach_onetake_seam_identity_attn_wrapper(
                 skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
                 transformer_options=transformer_options, **kw,
             )
-
-        tail_n = min(3, p_steps)
-        ci_tail = torch.arange(va + (p_steps - tail_n) * ft, va + p_steps * ft, device=dev, dtype=torch.long)
-        ci_early = torch.arange(va, va + (p_steps - tail_n) * ft, device=dev, dtype=torch.long)
-        seam_q0 = va + p_steps * ft
-        seam_q1 = va + (p_steps + p_seam_n) * ft
-        body_q0 = seam_q1
-        body_q1 = vb
-
-        # Head-role gating for AC-only character sheet boost (local motion heads stay gentle 1.04)
-        char_bal_h = None
-        if do_id and char_i is not None and char_i.numel() > 0 and body_q1 > body_q0:
-            cache_key = (b_idx, h_all, int(q.shape[2]))
-            cached = head_cache.get(cache_key)
-            if cached is None or cached.device != dev or int(cached.shape[1]) != h_all:
-                cached = _classify_head_forcing_balances(
-                    q, k, v, char_i, ci_tail, ci_early, (body_q0, body_q1),
-                    anchor_bal=max(1.65, float(char_ac_balance) * 1.25),
-                    memory_bal=float(char_ac_balance),
-                    local_bal=1.04,
-                )
-                head_cache[cache_key] = cached
-            char_bal_h = cached
-
-        # Audio Ref2A boost on mid/late blocks (never touches seam audio!)
-        a_q_range = None
-        if do_id and b_idx >= 18 and r2a_i is not None and r2a_i.numel() > 0 and float(ref2a_balance) > 1.0 + 1e-3:
-            aud_seg = next((s for s in layout.segments if s[2] == "audio"), None)
-            if aud_seg is not None:
-                aa, ab, _ = aud_seg
-                a_len = ab - aa
-                a_pref = int(round(a_len * (p_steps / float(lt))))
-                a_guard = max(2, int(round(a_len * (p_seam_n / float(lt)))))
-                if a_pref >= 4 and a_pref + a_guard < a_len:
-                    a_q_range = (aa + a_pref + a_guard, ab)
-
-        n_chunks = max(1, min(int(t_opts.get("minimax_head_chunks", 4) or 4), h_all))
-        sizes = [h_all // n_chunks + (1 if i < h_all % n_chunks else 0) for i in range(n_chunks)]
-        out_hnd = torch.empty((1, h_all, s_len, hd), dtype=dtype, device=dev)
-        hs = 0
-        for sz in sizes:
-            he = hs + sz
-            qg, kg, vg = q[:, hs:he], k[:, hs:he], v[:, hs:he]
-            base = _sdpa_with_lse(qg, kg, vg, scale)
-            if base is None:
-                return _fallback(
-                    func, q, k, v, heads,
-                    b_idx=b_idx,
-                    mask=mask, attn_precision=attn_precision,
-                    skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
-                    transformer_options=transformer_options, **kw,
-                )
-            o_full, lse_full = base
-
-            # 1. Seam Continuity Lock: boost q_seam -> trailing parent prefix ci_tail!
-            if do_seam and seam_q1 > seam_q0:
-                qs_sub = qg[:, :, seam_q0:seam_q1]
-                ls_sub = lse_full[:, :, seam_q0:seam_q1]
-                os_base = o_full[:, :, seam_q0:seam_q1].float()
-                rt = _sdpa_with_lse(qs_sub, kg.index_select(2, ci_tail), vg.index_select(2, ci_tail), scale)
-                if rt is not None:
-                    oT, lseT = rt
-                    pT = torch.exp((lseT - ls_sub).clamp(max=0.0)).unsqueeze(-1)
-                    # Taper across seam_steps: step 0 gets full boost, step 1 gets 50% boost
-                    w_step = torch.linspace(1.0, 0.5, steps=p_seam_n, device=dev, dtype=torch.float32)
-                    w_tok = w_step.repeat_interleave(ft).view(1, 1, p_seam_n * ft, 1)
-                    dT = (float(seam_tail_boost) - 1.0) * w_tok * pT
-                    o_full[:, :, seam_q0:seam_q1] = ((os_base + dT * oT.float()) / (1.0 + dT).clamp_min(1e-4)).to(dtype)
-
-            # 2. Body AC-Only Character Identity Boost (dc_retain=0.0, tail_scale=1.0 -> zero cut / zero color leak!)
-            if char_bal_h is not None and body_q1 > body_q0:
-                qb_sub = qg[:, :, body_q0:body_q1]
-                lb_sub = lse_full[:, :, body_q0:body_q1]
-                ob_base = o_full[:, :, body_q0:body_q1].float()
-                rc = _sdpa_with_lse(qb_sub, kg.index_select(2, char_i), vg.index_select(2, char_i), scale)
-                if rc is not None:
-                    oC, lseC = rc
-                    pC = torch.exp((lseC - lb_sub).clamp(max=0.0)).unsqueeze(-1)
-                    dC = (char_bal_h[:, hs:he] - 1.0) * pC
-                    adj_c = (ob_base + dC * oC.float()) / (1.0 + dC).clamp_min(1e-4)
-                    diff_c = adj_c - ob_base
-                    n_fr = (body_q1 - body_q0) // ft
-                    if n_fr * ft == (body_q1 - body_q0):
-                        fpc = max(1, _KEYSTONE_BLEND_SLICE // ft)
-                        for f0 in range(0, n_fr, fpc):
-                            f1 = min(n_fr, f0 + fpc)
-                            r0, r1 = f0 * ft, f1 * ft
-                            dv = diff_c[:, :, r0:r1].view(1, sz, f1 - f0, ft, hd)
-                            diff_c[:, :, r0:r1] = (dv - dv.mean(dim=3, keepdim=True)).view(1, sz, r1 - r0, hd)
-                    o_full[:, :, body_q0:body_q1] = (ob_base + diff_c).to(dtype)
-
-            # 3. Same-scene Ref2V boost (when present on settled shots, dc_retain=1.0!)
-            if do_id and r2v_i is not None and r2v_i.numel() > 0 and body_q1 > body_q0:
-                qb_sub = qg[:, :, body_q0:body_q1]
-                lb_sub = lse_full[:, :, body_q0:body_q1]
-                ob_cur = o_full[:, :, body_q0:body_q1].float()
-                rr = _sdpa_with_lse(qb_sub, kg.index_select(2, r2v_i), vg.index_select(2, r2v_i), scale)
-                if rr is not None:
-                    oR, lseR = rr
-                    pR = torch.exp((lseR - lb_sub).clamp(max=0.0)).unsqueeze(-1)
-                    dR = (1.40 - 1.0) * pR
-                    o_full[:, :, body_q0:body_q1] = ((ob_cur + dR * oR.float()) / (1.0 + dR).clamp_min(1e-4)).to(dtype)
-
-            # 4. Native Ref2A boost on non-seam audio queries (keeps character voice timbre clean across scenes!)
-            if a_q_range is not None:
-                aq0, aq1 = a_q_range
-                aq_sub = qg[:, :, aq0:aq1]
-                alse_sub = lse_full[:, :, aq0:aq1]
-                ao_base = o_full[:, :, aq0:aq1].float()
-                ra = _sdpa_with_lse(aq_sub, kg.index_select(2, r2a_i), vg.index_select(2, r2a_i), scale)
-                if ra is not None:
-                    oA, lseA = ra
-                    pA = torch.exp((lseA - alse_sub).clamp(max=0.0)).unsqueeze(-1)
-                    dA = (float(ref2a_balance) - 1.0) * pA
-                    o_full[:, :, aq0:aq1] = ((ao_base + dA * oA.float()) / (1.0 + dA).clamp_min(1e-4)).to(dtype)
-
-            out_hnd[:, hs:he] = o_full.to(dtype)
-            del o_full, lse_full
-            hs = he
 
         if skip_output_reshape:
             return out_hnd

@@ -690,6 +690,181 @@ class TestAttentionCompatibility(unittest.TestCase):
         )
         self.assertEqual(drop_calls, [(30, 30), (14, 27)])
 
+    def test_classify_head_forcing_balances_no_efficient_sdpa_and_exact_roles(self):
+        from pipeline.anchor_sink import _classify_head_forcing_balances
+
+        h, s_len, hd = 4, 32, 8
+        q = torch.zeros(1, h, s_len, hd)
+        k = torch.zeros(1, h, s_len, hd)
+        v = torch.randn(1, h, s_len, hd)
+        ki = torch.tensor([0, 1], dtype=torch.long)
+        ci_mem = torch.tensor([2, 3, 4, 5], dtype=torch.long)
+        ci_local = torch.tensor([6, 7], dtype=torch.long)
+
+        # Head 0 -> anchor (ki), Head 1 -> memory (ci_mem), Head 2 -> local (ci_local), Head 3 -> anchor (ki)
+        q[:, :, 8:32, 0] = 6.0
+        k[:, 0, ki, 0] = 4.0
+        k[:, 1, ci_mem, 0] = 4.0
+        k[:, 2, ci_local, 0] = 4.0
+        k[:, 3, ki, 0] = 4.0
+
+        def _forbid(*args, **kwargs):
+            raise AssertionError("_scaled_dot_product_efficient_attention must not be called")
+
+        def _run(dev):
+            qd, kd, vd = q.to(dev), k.to(dev), v.to(dev)
+            kid, cmd, cld = ki.to(dev), ci_mem.to(dev), ci_local.to(dev)
+            if dev == "cuda":
+                qd, kd, vd = qd.bfloat16(), kd.bfloat16(), vd.bfloat16()
+            orig = torch.ops.aten._scaled_dot_product_efficient_attention
+            setattr(torch.ops.aten, "_scaled_dot_product_efficient_attention", _forbid)
+            try:
+                bal = _classify_head_forcing_balances(
+                    qd, kd, vd, kid, cld, cmd, (8, 32),
+                    anchor_bal=2.4, memory_bal=1.6, local_bal=1.05,
+                )
+            finally:
+                setattr(torch.ops.aten, "_scaled_dot_product_efficient_attention", orig)
+            vals = bal.view(-1).cpu().tolist()
+            self.assertAlmostEqual(vals[0], 2.4, places=5)
+            self.assertAlmostEqual(vals[1], 1.6, places=5)
+            self.assertAlmostEqual(vals[2], 1.05, places=5)
+            self.assertAlmostEqual(vals[3], 2.4, places=5)
+
+        _run("cpu")
+        if torch.cuda.is_available():
+            _run("cuda")
+
+    def test_adaptive_head_chunks_single_pass_matches_chunked_exact(self):
+        from pipeline.attn_compat import resolve_head_chunks
+        import pipeline.midblock_attn_sink as mb_mod
+        import torch.nn.functional as F
+
+        # VRAM-safe default 4 (clamped to h) & explicit override clamp
+        self.assertEqual(resolve_head_chunks({}, 24, 12253), 4)
+        self.assertEqual(resolve_head_chunks({}, 24, 16384), 4)
+        self.assertEqual(resolve_head_chunks({}, 24, 24576), 4)
+        self.assertEqual(resolve_head_chunks({}, 24, 40000), 4)
+        self.assertEqual(resolve_head_chunks({}, 2, 12253), 2)
+        self.assertEqual(resolve_head_chunks({"minimax_head_chunks": 3}, 24, 12253), 3)
+        self.assertEqual(resolve_head_chunks({"minimax_head_chunks": 1}, 24, 12253), 1)
+        self.assertEqual(resolve_head_chunks({"minimax_head_chunks": 99}, 4, 40000), 4)
+
+        # Direct numerical parity: sparse top-k gather vs reference dense scatter + matmul (CPU)
+        torch.manual_seed(123)
+        kt_all = torch.randn(1, 3, 24, 8)
+        vt_all = torch.randn(1, 3, 24, 8)
+        r2v_idx = torch.arange(0, 12, dtype=torch.long)
+        tail_idx = torch.arange(12, 24, dtype=torch.long)
+        k_sp, v_sp = mb_mod.cleanse_tail_kv_soft_on_manifold(kt_all, vt_all, r2v_idx, tail_idx, tau=0.2, beta=0.5, topk=4, chunk=64)
+        kt_ref, vt_ref = kt_all.index_select(2, tail_idx), vt_all.index_select(2, tail_idx)
+        kr_ref, vr_ref = kt_all.index_select(2, r2v_idx), vt_all.index_select(2, r2v_idx)
+        k_mu = torch.cat([kt_ref, kr_ref], dim=2).mean(dim=2, keepdim=True)
+        sc = torch.matmul(F.normalize(kt_ref - k_mu, dim=-1), F.normalize(kr_ref - k_mu, dim=-1).transpose(-2, -1))
+        top_s, top_i = sc.topk(4, dim=-1)
+        w = torch.softmax(top_s / 0.10, dim=-1)
+        w_full = torch.zeros_like(sc)
+        w_full.scatter_(-1, top_i, w)
+        k_m = torch.matmul(w_full, kr_ref)
+        v_m = torch.matmul(w_full, vr_ref)
+        gamma = 0.5 * ((top_s[..., 0] - 0.2) / 0.25).clamp(0.0, 1.0).unsqueeze(-1)
+        self.assertTrue(torch.allclose(k_sp, kt_ref + gamma * (k_m - kt_ref), atol=1e-5))
+        self.assertTrue(torch.allclose(v_sp, vt_ref + gamma * (v_m - vt_ref), atol=1e-5))
+
+        layout = types.SimpleNamespace(
+            seq_len=80,
+            signature=(4, 12, 4, 4, 12),
+            segments=[
+                (0, 4, "text"),
+                (4, 8, "ref_img"),
+                (8, 16, "ref_img"),
+                (16, 20, "ref_audio"),
+                (20, 32, "audio"),
+                (32, 80, "video"),
+            ],
+        )
+        torch.manual_seed(42)
+        q = torch.randn(1, 4, 80, 8)
+        k = torch.randn(1, 4, 80, 8)
+        v = torch.randn(1, 4, 80, 8)
+
+        pause_events = []
+
+        class _MockPause:
+            def __init__(self, sync=False):
+                self.sync = sync
+
+            def __enter__(self):
+                pause_events.append("enter")
+                return self
+
+            def __exit__(self, *args):
+                pause_events.append("exit")
+                return False
+
+        mp_mod = types.SimpleNamespace(pause_malloc_graph=_MockPause)
+        comfy_mod = types.SimpleNamespace(model_prefetch=mp_mod)
+        mock_mods = {"comfy": comfy_mod, "comfy.model_prefetch": mp_mod}
+
+        with patch.dict(sys.modules, mock_mods):
+            # 1. _make_lighting_attn_override: 1 vs 4 chunks exact + pause_malloc_graph invoked
+            ov_l1 = _make_lighting_attn_override(None, prefix_steps=5, balance=1.8, mode="ref_img", head_forcing=True)
+            ov_l4 = _make_lighting_attn_override(None, prefix_steps=5, balance=1.8, mode="ref_img", head_forcing=True)
+            base_topts = {
+                "block_index": 31,
+                "minimax_h3_ref_lighting_active": True,
+                "minimax_h3_layout": layout,
+            }
+            out_l1 = ov_l1(
+                lambda *a, **kw: torch.zeros_like(q), q, k, v, 4,
+                skip_reshape=True, skip_output_reshape=True,
+                transformer_options=dict(base_topts, minimax_head_chunks=1),
+            )
+            out_l4 = ov_l4(
+                lambda *a, **kw: torch.zeros_like(q), q, k, v, 4,
+                skip_reshape=True, skip_output_reshape=True,
+                transformer_options=dict(base_topts, minimax_head_chunks=4),
+            )
+            self.assertTrue(torch.allclose(out_l1, out_l4, atol=1e-5))
+            self.assertGreaterEqual(pause_events.count("enter"), 2)
+            self.assertEqual(pause_events.count("enter"), pause_events.count("exit"))
+
+            # 2. attach_midblock_attn_sink_wrapper(unified_split_av=True): 1 vs 4 exact + hoisted tail cleanse called ONCE
+            pause_events.clear()
+            cleanse_calls = []
+            real_cleanse = mb_mod.cleanse_tail_kv_soft_on_manifold
+
+            def _counting_cleanse(*args, **kwargs):
+                cleanse_calls.append(1)
+                return real_cleanse(*args, **kwargs)
+
+            with patch.object(mb_mod, "cleanse_tail_kv_soft_on_manifold", side_effect=_counting_cleanse):
+                mp_mb1 = attach_midblock_attn_sink_wrapper(
+                    _FakeModelPatcher(), prefix_steps=5, enabled=True, unified_split_av=True, tail_vc_beta=0.35,
+                )
+                mp_mb4 = attach_midblock_attn_sink_wrapper(
+                    _FakeModelPatcher(), prefix_steps=5, enabled=True, unified_split_av=True, tail_vc_beta=0.35,
+                )
+                ov_mb1 = mp_mb1.model_options["transformer_options"]["optimized_attention_override"]
+                ov_mb4 = mp_mb4.model_options["transformer_options"]["optimized_attention_override"]
+                out_m1 = ov_mb1(
+                    lambda *a, **kw: torch.zeros_like(q), q, k, v, 4,
+                    skip_reshape=True, skip_output_reshape=True,
+                    transformer_options=dict(base_topts, minimax_head_chunks=1),
+                )
+                calls_after_1 = len(cleanse_calls)
+                out_m4 = ov_mb4(
+                    lambda *a, **kw: torch.zeros_like(q), q, k, v, 4,
+                    skip_reshape=True, skip_output_reshape=True,
+                    transformer_options=dict(base_topts, minimax_head_chunks=4),
+                )
+                calls_after_4 = len(cleanse_calls) - calls_after_1
+            self.assertTrue(torch.allclose(out_m1, out_m4, atol=1e-5))
+            self.assertEqual(calls_after_1, 1)
+            self.assertEqual(calls_after_4, 1)
+            self.assertGreaterEqual(pause_events.count("enter"), 2)
+            self.assertEqual(pause_events.count("enter"), pause_events.count("exit"))
+
 
 if __name__ == "__main__":
     unittest.main()
