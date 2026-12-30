@@ -29,9 +29,19 @@ import torch.nn.functional as F
 
 try:
     from ..engine.h3_grid import FRAME_PER_TOKEN
+    from .attn_compat import (
+        attach_override_compat_attrs,
+        call_attention_fallback,
+        extract_block_preferred_attentions,
+    )
     from .long_video_director import _pad_keyframe_spatial
 except (ImportError, ValueError):
     from engine.h3_grid import FRAME_PER_TOKEN
+    from pipeline.attn_compat import (
+        attach_override_compat_attrs,
+        call_attention_fallback,
+        extract_block_preferred_attentions,
+    )
     from pipeline.long_video_director import _pad_keyframe_spatial
 
 logger = logging.getLogger("minimax_prefix_stream")
@@ -2171,8 +2181,27 @@ def _make_lighting_attn_forward(
             )
             if o_g is None:
                 lse_disabled["flag"] = True
-                from comfy.ldm.modules.attention import optimized_attention
-                o_g = optimized_attention(q[:, hs:he], k[:, hs:he], v[:, hs:he], sz, mask=None, skip_reshape=True, transformer_options=topts)
+                from comfy.ldm.modules.attention import AttentionTensorContainer, optimized_attention
+                pref_attn = getattr(self_attn, "comfy_attention", None)
+                pref_fn = getattr(pref_attn, "function", None) if pref_attn is not None else None
+                use_containers = callable(getattr(pref_fn, "container_function", None)) or callable(
+                    getattr(optimized_attention, "container_function", None)
+                )
+                qa, ka, va_t = q[:, hs:he], k[:, hs:he], v[:, hs:he]
+                if use_containers:
+                    qa = AttentionTensorContainer(qa)
+                    ka = AttentionTensorContainer(ka)
+                    va_t = AttentionTensorContainer(va_t)
+                o_g = optimized_attention(
+                    qa,
+                    ka,
+                    va_t,
+                    sz,
+                    preferred_attention=pref_attn,
+                    mask=None,
+                    skip_reshape=True,
+                    transformer_options=topts,
+                )
                 out[:, hs * self_attn.head_dim:he * self_attn.head_dim] = o_g.squeeze(0)
             else:
                 for t0 in range(0, s_len, _KEYSTONE_BLEND_SLICE):
@@ -2334,8 +2363,9 @@ def _make_lighting_attn_override(
     ref_valcorr_tau: float = 0.72,
     seam_guard_steps: int = 3,
     call_state: Optional[Dict[str, Any]] = None,
+    block_prefs: Optional[Dict[int, Any]] = None,
 ):
-    """FastStream/SLA-compatible optimized_attention_override for lighting blocks 31-47."""
+    """FastStream/SLA/Comfy-Kitchen/Sol-Attn-compatible optimized_attention_override for lighting blocks 31-47."""
     active_blocks = set(LIGHTING_BLOCK_INDICES)
     block_cache: Dict[int, torch.Tensor] = {}
     state = call_state if call_state is not None else {"block_idx": 0}
@@ -2348,10 +2378,19 @@ def _make_lighting_attn_override(
     )
     lse_disabled = {"flag": False}
 
-    def _fallback(func, q, k, v, heads, *args, **kwargs):
-        if prev_override is not None:
-            return prev_override(func, q, k, v, heads, *args, **kwargs)
-        return func(q, k, v, heads, *args, **kwargs)
+    def _fallback(func, q, k, v, heads, *args, b_idx: Optional[int] = None, **kwargs):
+        return call_attention_fallback(
+            func,
+            q,
+            k,
+            v,
+            heads,
+            *args,
+            prev_override=prev_override,
+            block_prefs=block_prefs,
+            b_idx=b_idx,
+            **kwargs,
+        )
 
     def _override(
         func,
@@ -2385,6 +2424,7 @@ def _make_lighting_attn_override(
         ):
             return _fallback(
                 func, q, k, v, heads,
+                b_idx=b_idx,
                 mask=mask, attn_precision=attn_precision,
                 skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
                 transformer_options=transformer_options, **kw,
@@ -2394,6 +2434,7 @@ def _make_lighting_attn_override(
         if layout is None or not hasattr(layout, "segments") or not hasattr(layout, "signature"):
             return _fallback(
                 func, q, k, v, heads,
+                b_idx=b_idx,
                 mask=mask, attn_precision=attn_precision,
                 skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
                 transformer_options=transformer_options, **kw,
@@ -2403,6 +2444,7 @@ def _make_lighting_attn_override(
         if latent_t <= prefix_steps or prefix_steps < min_prefix:
             return _fallback(
                 func, q, k, v, heads,
+                b_idx=b_idx,
                 mask=mask, attn_precision=attn_precision,
                 skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
                 transformer_options=transformer_options, **kw,
@@ -2411,6 +2453,7 @@ def _make_lighting_attn_override(
         if win is not None and getattr(win, "index_list", None) and int(win.index_list[0]) > 0:
             return _fallback(
                 func, q, k, v, heads,
+                b_idx=b_idx,
                 mask=mask, attn_precision=attn_precision,
                 skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
                 transformer_options=transformer_options, **kw,
@@ -2419,6 +2462,7 @@ def _make_lighting_attn_override(
         if video_seg is None:
             return _fallback(
                 func, q, k, v, heads,
+                b_idx=b_idx,
                 mask=mask, attn_precision=attn_precision,
                 skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
                 transformer_options=transformer_options, **kw,
@@ -2428,6 +2472,7 @@ def _make_lighting_attn_override(
         if frame_tokens <= 0 or va + prefix_steps * frame_tokens > vb:
             return _fallback(
                 func, q, k, v, heads,
+                b_idx=b_idx,
                 mask=mask, attn_precision=attn_precision,
                 skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
                 transformer_options=transformer_options, **kw,
@@ -2441,6 +2486,7 @@ def _make_lighting_attn_override(
             if bridge_keep_steps is None or int(bridge_keep_steps) <= prefix_steps or int(bridge_keep_steps) >= latent_t:
                 return _fallback(
                     func, q, k, v, heads,
+                    b_idx=b_idx,
                     mask=mask, attn_precision=attn_precision,
                     skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
                     transformer_options=transformer_options, **kw,
@@ -2464,6 +2510,7 @@ def _make_lighting_attn_override(
             if ki is None or ki.numel() == 0:
                 return _fallback(
                     func, q, k, v, heads,
+                    b_idx=b_idx,
                     mask=mask, attn_precision=attn_precision,
                     skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
                     transformer_options=transformer_options, **kw,
@@ -2490,6 +2537,7 @@ def _make_lighting_attn_override(
         if q_range is not None and q_range[1] <= q_range[0]:
             return _fallback(
                 func, q, k, v, heads,
+                b_idx=b_idx,
                 mask=mask, attn_precision=attn_precision,
                 skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
                 transformer_options=transformer_options, **kw,
@@ -2540,6 +2588,7 @@ def _make_lighting_attn_override(
                 lse_disabled["flag"] = True
                 return _fallback(
                     func, q, k, v, heads,
+                    b_idx=b_idx,
                     mask=mask, attn_precision=attn_precision,
                     skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
                     transformer_options=transformer_options, **kw,
@@ -2551,10 +2600,36 @@ def _make_lighting_attn_override(
             return out_hnd
         return out_hnd.transpose(1, 2).reshape(1, s_len, h_all * hd)
 
+    def _passthrough_pred(q, k, v, heads, kwargs):
+        t_opts = kwargs.get("transformer_options")
+        t_opts = t_opts if isinstance(t_opts, dict) else {}
+        explicit_b = t_opts.get("block_index", None)
+        if explicit_b is not None:
+            b_idx = int(explicit_b)
+        else:
+            b_idx = int(state.get("block_idx", 0))
+        is_pt = (
+            b_idx not in active_blocks
+            or lse_disabled["flag"]
+            or not kwargs.get("skip_reshape", False)
+            or kwargs.get("mask", None) is not None
+            or q.ndim != 4
+            or int(q.shape[0]) != 1
+            or not t_opts.get(active_key, False)
+            or (abs(float(balance) - 1.0) < 1e-6 and not head_forcing and ref_valcorr_beta <= 0.0)
+        )
+        if is_pt and explicit_b is None:
+            state["block_idx"] = b_idx + 1
+        return is_pt, b_idx
+
     _override._minimax_h3_lighting_override = True
     _override._minimax_prev_override = prev_override
-    if prev_override is not None and hasattr(prev_override, "is_dense_step"):
-        _override.is_dense_step = prev_override.is_dense_step
+    attach_override_compat_attrs(
+        _override,
+        prev_override,
+        block_prefs=block_prefs,
+        passthrough_predicate=_passthrough_pred,
+    )
     return _override
 
 
@@ -2597,6 +2672,7 @@ def _attach_lighting_block_attention_patches(
         while prev_ov is not None and getattr(prev_ov, "_minimax_h3_lighting_override", False):
             prev_ov = getattr(prev_ov, "_minimax_prev_override", None)
         call_state: Dict[str, Any] = {"block_idx": 0}
+        block_prefs = extract_block_preferred_attentions(cloned)
         topts["optimized_attention_override"] = _make_lighting_attn_override(
             prev_ov,
             prefix_steps=prefix_steps,
@@ -2609,6 +2685,7 @@ def _attach_lighting_block_attention_patches(
             ref_valcorr_tau=ref_valcorr_tau,
             seam_guard_steps=seam_guard_steps,
             call_state=call_state,
+            block_prefs=block_prefs,
         )
         cloned.model_options["transformer_options"] = topts
         try:

@@ -123,6 +123,10 @@
         "name": "反选遮罩",
         "tooltip": "重绘黑色区域。目标丢失时保护对应时间组。"
       },
+      "loop_mode": {
+        "name": "首尾循环",
+        "tooltip": "回接同场景祖先镜头时生效。Seamless Loop（推荐）：结构层双向收敛引导 + 左→右相位光色渐变校准 + 跳过平铺曝光锁；Original 沿用旧版防劣化；Mask 冻结目标片头；Mask + Keyframe 额外在精确回环帧锚定目标首帧。"
+      },
       "ref_lighting_balance": {
         "name": "接缝护盾光影层倾斜",
         "tooltip": "一镜到底防劣化（默认 x1.6，1.0=关闭）：在 H3 光影/肤质层（blocks 31-47）自动保护接缝首步防跳切，其余新生成视频帧 Query 将注意力迁回高清 ref_img（及 Deep Sink 锚点），不稀释文本与音频。"
@@ -331,6 +335,42 @@
       }
     }
   },
+  "MiniMaxLoopTakeSelector": {
+    "display_name": "MiniMax H3 循环末段择优",
+    "description": "接入同一路线的 2 至 4 个末段采样结果，在裁切前用视频 VAE 检查前段接入和回到片头两处接缝。选择得分最低的整段音视频，分数只评估画面。",
+    "inputs": {
+      "video_vae": {
+        "name": "视频 VAE",
+        "tooltip": "用于评估循环接入和首尾回环接缝的 MiniMax H3 视频 VAE。"
+      },
+      "take_a": {
+        "name": "末段 A",
+        "tooltip": "第 1 个未裁切的循环末段采样 Latent。"
+      },
+      "take_b": {
+        "name": "末段 B",
+        "tooltip": "第 2 个未裁切的循环末段采样 Latent。"
+      },
+      "take_c": {
+        "name": "末段 C",
+        "tooltip": "可选：第 3 个未裁切的循环末段采样 Latent。"
+      },
+      "take_d": {
+        "name": "末段 D",
+        "tooltip": "可选：第 4 个未裁切的循环末段采样 Latent。"
+      }
+    },
+    "outputs": {
+      "0": {
+        "name": "选中片段",
+        "tooltip": "接缝综合得分最低的完整音视频 Latent。"
+      },
+      "1": {
+        "name": "接缝报告",
+        "tooltip": "各候选末段的接入、回环、突跳及音频接缝评分详情。"
+      }
+    }
+  },
   "MiniMaxClipBinLineageDecode": {
     "display_name": "🎬 MiniMax H3 媒体库主线一键无缝导出",
     "description": "自动检测每段真实重叠帧，在 Latent 空间拼接整条故事线或区间后做单次连续视频 + 分块音频解码。",
@@ -349,7 +389,11 @@
       },
       "use_context_halo": {
         "name": "前后上下文 Halo",
-        "tooltip": "导出单段或中间区间时自动借用相邻镜头上下文做连续解码再裁切，消除首尾边界劣化。"
+        "tooltip": "借用相邻镜头的上下文做连续解码。完整的同场景循环会使用首尾双向上下文。"
+      },
+      "repair_loop_seam": {
+        "name": "循环接缝后处理",
+        "tooltip": "自动对完整同场景闭环执行防劣化首尾平滑与 WSOLA 音频收尾（非闭环自动跳过）。"
       }
     },
     "outputs": {
@@ -368,6 +412,62 @@
       "3": {
         "name": "导出报告",
         "tooltip": "包含镜头数量、重叠裁切与时长详情的文本报告。"
+      }
+    }
+  },
+  "MiniMaxClipBinLoopRefineDecode": {
+    "display_name": "🎬 MiniMax H3 闭环双端重绘导出",
+    "description": "可选精修导出节点：仅对完整同场景闭环执行 4 步双端跨缝潜空间联合重绘（非破坏性，不改媒体库原文件），适用于老片返修或高密度动态镜头。",
+    "inputs": {
+      "model": {
+        "name": "模型",
+        "tooltip": "MiniMax H3 模型（用于闭环首尾跨缝 4 步双端潜空间联合重绘）。"
+      },
+      "positive": {
+        "name": "正向条件",
+        "tooltip": "闭环双端重绘的正向条件（提示词/参考图）。"
+      },
+      "video_vae": {
+        "name": "视频 VAE",
+        "tooltip": "MiniMax H3 视频 VAE 模型。"
+      },
+      "lineage": {
+        "name": "故事线路径",
+        "tooltip": "连接媒体库选择器或树谱节点的故事线路径输出。"
+      },
+      "refine_strength": {
+        "name": "重绘强度",
+        "tooltip": "双端跨缝重绘强度（常规精修 0.40~0.50，硬切旧片返修推荐 0.55~0.75）。不修改媒体库原文件。"
+      },
+      "audio_vae": {
+        "name": "音频 VAE",
+        "tooltip": "可选：MiniMax H3 音频 VAE。未连接时仅导出视频。"
+      },
+      "repair_loop_seam": {
+        "name": "循环接缝后处理",
+        "tooltip": "在双端重绘后自动执行防劣化接缝平滑与 WSOLA 音频收尾。"
+      },
+      "seed": {
+        "name": "随机种子",
+        "tooltip": "双端跨缝重绘随机种子。"
+      }
+    },
+    "outputs": {
+      "0": {
+        "name": "画面",
+        "tooltip": "双端跨缝重绘并连续解码后的闭环画面。"
+      },
+      "1": {
+        "name": "音频",
+        "tooltip": "双端重绘并对齐后的完整音轨。"
+      },
+      "2": {
+        "name": "总帧数",
+        "tooltip": "导出视频总帧数。"
+      },
+      "3": {
+        "name": "导出报告",
+        "tooltip": "包含重绘与闭环导出的详情报告。"
       }
     }
   },

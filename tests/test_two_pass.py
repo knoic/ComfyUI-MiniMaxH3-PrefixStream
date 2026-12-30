@@ -498,12 +498,13 @@ class TestTwoPass(unittest.TestCase):
             "project": "BridgeTwoPass",
             "left_clip_id": "left",
             "rejoin_clip_id": "right",
+            "is_loop": True,
             "right_video": v_right_hi[:, :, :5].clone(),
             "right_audio": a_right[..., :28].clone(),
             "right_phase": 0,
             "bridge_rejoin_overlap_frames": 22,
         }
-        cfg, = nodes.MiniMaxPrefixCacheConfigNode().create_config(continuation_frames="22")
+        cfg, = nodes.MiniMaxPrefixCacheConfigNode().create_config(continuation_frames="22", loop_mode="Mask + Keyframe")
         applier = nodes.MiniMaxPrefixCacheApplierNode()
         prep = nodes.MiniMaxSecondPassPrepareNode()
         v_tgt, a_tgt = torch.zeros(1, 24, 22, 12, 20), torch.zeros(1, 32, 2, 122)
@@ -518,6 +519,22 @@ class TestTwoPass(unittest.TestCase):
         lead_steps = 7
         self.assertEqual(float((v2[:, :, :lead_steps] - v_left_hi[:, :, -lead_steps:]).abs().max().item()), 0.0)
         self.assertEqual(float((v2[:, :, keep_steps:] - v_right_hi[:, :, :5]).abs().max().item()), 0.0)
+        for cond, latent in [(c1, l1), (c2, l2)]:
+            video, _ = nodes._unpack_latent(latent)
+            guide, = cond[0][1]["minimax_keyframes"]
+            self.assertEqual(guide["resolved_frame_index"], latent["minimax_bridge"]["keep_frames"])
+            self.assertTrue(torch.equal(guide["latent"], video[:, :, keep_steps:keep_steps + 1]))
+
+    def test_loop_guide_respects_user_keyframe(self):
+        from pipeline.continuation_orchestrator import add_loop_keyframe
+
+        right = torch.randn(1, 24, 7, 4, 6)
+        user = {"resolved_frame_index": 84, "latent": torch.zeros_like(right[:, :, :1])}
+        cond = [[torch.ones(1, 4, 8), {"minimax_keyframes": [user]}]]
+        result = add_loop_keyframe(cond, right, 25)
+        self.assertEqual(result[0][1]["minimax_keyframes"], [user])
+        self.assertIs(result[0][0], cond[0][0])
+        self.assertIs(add_loop_keyframe(cond, right, 27), cond)
 
     def test_two_pass_mask_edit_passthrough(self):
         v_hi, a = _make_av_video_audio(t=22, h=18, w=30, audio_t=122, seed=40)

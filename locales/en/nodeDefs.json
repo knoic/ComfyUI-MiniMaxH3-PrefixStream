@@ -123,6 +123,10 @@
         "name": "Invert mask",
         "tooltip": "Repaint black regions. Protect time groups with missing detections."
       },
+      "loop_mode": {
+        "name": "Loop",
+        "tooltip": "For loops back to an ancestor in the same scene. Seamless Loop (recommended): structural-block bidirectional convergence guidance + left-to-right phase photometric ramp calibration. Original keeps legacy behavior. Mask freezes the target head. Mask + Keyframe also anchors the target first frame at the exact wrap frame."
+      },
       "ref_lighting_balance": {
         "name": "Seam-Guarded Lighting Tilt",
         "tooltip": "One-Take anti-drift (default x1.6; 1.0=off): protects the first generated seam step against framing jump-cuts, then rebalances remaining generated video queries in blocks 31-47 toward crisp ref_img (and Deep Sink cond) without diluting text or audio."
@@ -331,6 +335,42 @@
       }
     }
   },
+  "MiniMaxLoopTakeSelector": {
+    "display_name": "MiniMax H3 Loop Take Selector",
+    "description": "Compare 2 to 4 untrimmed final takes of the same loop. The video VAE scores both the entrance and the return to the first shot. The selected take retains its own audio.",
+    "inputs": {
+      "video_vae": {
+        "name": "Video VAE",
+        "tooltip": "MiniMax H3 video VAE used to score loop entrance and wrap seams."
+      },
+      "take_a": {
+        "name": "Take A",
+        "tooltip": "First untrimmed final loop take latent."
+      },
+      "take_b": {
+        "name": "Take B",
+        "tooltip": "Second untrimmed final loop take latent."
+      },
+      "take_c": {
+        "name": "Take C",
+        "tooltip": "Optional third untrimmed final loop take latent."
+      },
+      "take_d": {
+        "name": "Take D",
+        "tooltip": "Optional fourth untrimmed final loop take latent."
+      }
+    },
+    "outputs": {
+      "0": {
+        "name": "Selected Take",
+        "tooltip": "Full AV latent of the lowest-seam-score take."
+      },
+      "1": {
+        "name": "Seam Report",
+        "tooltip": "Score breakdown comparing all connected loop takes."
+      }
+    }
+  },
   "MiniMaxClipBinLineageDecode": {
     "display_name": "🎬 MiniMax H3 Clip Bin Lineage Decode",
     "description": "Auto-detects per-window overlaps, stitches the full storyline or sub-range in latent space, and runs one continuous chunked Video + Audio VAE decode.",
@@ -349,7 +389,11 @@
       },
       "use_context_halo": {
         "name": "Context Halo",
-        "tooltip": "Borrows adjacent clip context when exporting a single clip or sub-range for seamless VAE boundaries."
+        "tooltip": "Uses adjacent clip context for continuous decoding, wrapping both ends of complete single-scene loops."
+      },
+      "repair_loop_seam": {
+        "name": "Loop seam post-processing",
+        "tooltip": "Automatically applies guarded motion/color smoothing and WSOLA audio blending on complete single-scene loops (skipped otherwise)."
       }
     },
     "outputs": {
@@ -368,6 +412,62 @@
       "3": {
         "name": "Export Report",
         "tooltip": "Summary report detailing clips, overlap trims, and duration."
+      }
+    }
+  },
+  "MiniMaxClipBinLoopRefineDecode": {
+    "display_name": "🎬 MiniMax H3 Loop Ring Refine Decode",
+    "description": "Optional closed-loop exporter running non-destructive 4-step dual-end latent seam refinement across the wrap boundary for legacy repairs or dense motion shots.",
+    "inputs": {
+      "model": {
+        "name": "Model",
+        "tooltip": "MiniMax H3 model used for 4-step dual-end closed-loop latent seam refinement."
+      },
+      "positive": {
+        "name": "Positive",
+        "tooltip": "Positive conditioning (prompt/refs) for dual-end ring seam refinement."
+      },
+      "video_vae": {
+        "name": "Video VAE",
+        "tooltip": "MiniMax H3 video VAE model."
+      },
+      "lineage": {
+        "name": "Lineage",
+        "tooltip": "Connect lineage output from Clip Bin Picker / Tree Picker."
+      },
+      "refine_strength": {
+        "name": "Refine strength",
+        "tooltip": "Dual-end seam refinement strength (0.40-0.50 for polish, 0.55-0.75 for hard-cut legacy repairs). Non-destructive."
+      },
+      "audio_vae": {
+        "name": "Audio VAE",
+        "tooltip": "Optional audio VAE: leave disconnected for video-only export."
+      },
+      "repair_loop_seam": {
+        "name": "Loop seam post-processing",
+        "tooltip": "Apply guarded motion/color smoothing and WSOLA audio blending after dual-end refinement."
+      },
+      "seed": {
+        "name": "Seed",
+        "tooltip": "Random seed for dual-end ring seam refinement."
+      }
+    },
+    "outputs": {
+      "0": {
+        "name": "Images",
+        "tooltip": "Refined and continuously decoded closed-loop video frames."
+      },
+      "1": {
+        "name": "Audio",
+        "tooltip": "Refined and synchronized audio track."
+      },
+      "2": {
+        "name": "Total Frames",
+        "tooltip": "Total number of exported video frames."
+      },
+      "3": {
+        "name": "Export Report",
+        "tooltip": "Summary report detailing refinement and closed-loop export."
       }
     }
   },

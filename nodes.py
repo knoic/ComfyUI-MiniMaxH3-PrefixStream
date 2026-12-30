@@ -43,6 +43,7 @@ try:
         ANCHOR_KEY,
         SINK_ANCHORS_KEY,
         ROOT_SPECTRAL_BASELINE_KEY,
+        TAIL_OVERSHOOT_KEY,
         PASS1_VIDEO_KEY,
     )
     from .engine.h3_grid import (
@@ -80,7 +81,14 @@ try:
         attach_bridge_anchor_wrapper,
         attach_fixed_shot_keystone_wrapper,
         clear_anchor_sink_patches,
+        make_bridge_outer_sample_wrapper,
         match_keystone_spatial,
+    )
+    from .pipeline.loop_guidance import (
+        DEFAULT_LOOP_PHOTO_RAMP_STRENGTH,
+        DEFAULT_LOOP_STRENGTH,
+        attach_loop_convergence_wrapper,
+        resolve_seamless_loop_params,
     )
     from .pipeline.two_pass import (
         PASS2_AUDIO_MODES,
@@ -102,6 +110,8 @@ try:
         prepare_second_pass_from_ctx as _orch_prepare_second_pass_from_ctx,
         resize_sink_bank as _resize_sink_bank,
         build_bridge_exposure_ref,
+        add_loop_keyframe,
+        trim_seamless_bridge_right_tail,
     )
     from .pipeline.ref2v_latent_inject import (
         ROOT_REF2V_TAG,
@@ -145,6 +155,7 @@ try:
         load_tail_connect_context,
         load_clip_bin_lineage_latents,
         decode_clip_bin_lineage_range,
+        select_loop_take,
         crop_import_window,
         decode_single_clip_with_context,
         decode_video_continuous,
@@ -199,6 +210,7 @@ except (ImportError, ValueError):
         ANCHOR_KEY,
         SINK_ANCHORS_KEY,
         ROOT_SPECTRAL_BASELINE_KEY,
+        TAIL_OVERSHOOT_KEY,
         PASS1_VIDEO_KEY,
     )
     from engine.h3_grid import (
@@ -236,7 +248,14 @@ except (ImportError, ValueError):
         attach_bridge_anchor_wrapper,
         attach_fixed_shot_keystone_wrapper,
         clear_anchor_sink_patches,
+        make_bridge_outer_sample_wrapper,
         match_keystone_spatial,
+    )
+    from pipeline.loop_guidance import (
+        DEFAULT_LOOP_PHOTO_RAMP_STRENGTH,
+        DEFAULT_LOOP_STRENGTH,
+        attach_loop_convergence_wrapper,
+        resolve_seamless_loop_params,
     )
     from pipeline.two_pass import (
         PASS2_AUDIO_MODES,
@@ -258,6 +277,8 @@ except (ImportError, ValueError):
         prepare_second_pass_from_ctx as _orch_prepare_second_pass_from_ctx,
         resize_sink_bank as _resize_sink_bank,
         build_bridge_exposure_ref,
+        add_loop_keyframe,
+        trim_seamless_bridge_right_tail,
     )
     from pipeline.ref2v_latent_inject import (
         ROOT_REF2V_TAG,
@@ -301,6 +322,7 @@ except (ImportError, ValueError):
         load_tail_connect_context,
         load_clip_bin_lineage_latents,
         decode_clip_bin_lineage_range,
+        select_loop_take,
         crop_import_window,
         decode_single_clip_with_context,
         decode_video_continuous,
@@ -427,6 +449,10 @@ class MiniMaxPrefixCacheConfigNode:
                 "mask_temporal_expand": ("INT", {"default": 4, "min": 0, "max": 24}),
                 "mask_feather": ("INT", {"default": 8, "min": 0, "max": 48}),
                 "mask_invert": ("BOOLEAN", {"default": False}),
+                "loop_mode": (["Seamless Loop", "Original", "Mask", "Mask + Keyframe"], {
+                    "default": "Seamless Loop",
+                    "tooltip": "同场景回环专用。Seamless Loop（推荐）：结构层双向收敛引导 + 左→右相位光色渐变校准 + 跳过平铺曝光锁；Original 保留旧版防劣化；Mask 冻结片头；Mask + Keyframe 额外在精确回环帧锚定片头首帧。",
+                }),
             }
         }
 
@@ -454,6 +480,7 @@ class MiniMaxPrefixCacheConfigNode:
         mask_temporal_expand: int = 4,
         mask_feather: int = 8,
         mask_invert: bool = False,
+        loop_mode: str = "Seamless Loop",
         **kwargs
     ) -> Tuple[KVCacheConfig]:
         # Accept a saved legacy rolling_frames value if an old workflow sends it.
@@ -478,6 +505,7 @@ class MiniMaxPrefixCacheConfigNode:
             mask_crop=mask_crop, mask_margin=mask_margin, mask_expand=mask_expand,
             mask_temporal_expand=mask_temporal_expand, mask_feather=mask_feather,
             mask_invert=mask_invert,
+            loop_mode=loop_mode if loop_mode in ("Seamless Loop", "Original", "Mask", "Mask + Keyframe") else "Seamless Loop",
         )
         return (normalize_mask_config(config),)
 
@@ -675,12 +703,24 @@ def _build_pass2_ctx_from_clip(
     upg_rejoin = str(meta_dict.get("bridge_rejoin_clip_id") or "").strip()
     if upg_rejoin:
         try:
-            r_v_hi, _, _, _, r_meta = load_clip_asset(project_name, upg_rejoin, prefer_pass2=True)
+            r_v_hi, r_a_hi, _, _, r_meta = load_clip_asset(project_name, upg_rejoin, prefer_pass2=True)
             r_skip = pixel_frames_to_latent_steps(int(meta_dict.get("bridge_rejoin_overlap_frames") or 0))
             r_skip = max(0, min(r_skip, max(0, int(r_v_hi.shape[2]) - 1)))
             r_len = min(11, int(r_v_hi.shape[2]) - r_skip)
             rv_tail = r_v_hi[:, :, r_skip:r_skip + r_len].detach().cpu().contiguous().clone()
             r_start_step = int(r_meta.get("minimax_video_start_step", 0))
+            r_ov_frames = latent_steps_to_pixel_frames(r_skip) if r_skip > 0 else 0
+            ra_tail = None
+            if r_a_hi is not None and torch.is_tensor(r_a_hi) and int(r_a_hi.shape[-1]) > 0:
+                if r_skip > 0 and r_meta.get("minimax_prefix_audio_ticks"):
+                    r_skip_ticks = int(r_meta["minimax_prefix_audio_ticks"])
+                else:
+                    r_skip_ticks = int(round(r_ov_frames * AUDIO_HZ / FPS)) if r_ov_frames > 0 else 0
+                r_skip_ticks = max(0, min(r_skip_ticks, int(r_a_hi.shape[-1])))
+                r_aud_len = int(round(latent_steps_to_pixel_frames(r_len) * AUDIO_HZ / FPS))
+                ra_slice = r_a_hi[..., r_skip_ticks:min(int(r_a_hi.shape[-1]), r_skip_ticks + max(1, r_aud_len))]
+                if int(ra_slice.shape[-1]) > 0:
+                    ra_tail = ra_slice.detach().cpu().contiguous().clone()
             tail_hi = None
             left_hi_is_p2 = None
             p_steps = 0
@@ -693,23 +733,66 @@ def _build_pass2_ctx_from_clip(
                 if p_steps > 0:
                     tail_hi = p_v_hi[:, :, -p_steps:].detach().cpu().contiguous().clone()
                     left_hi_is_p2 = bool(p_meta.get("has_pass2"))
-            spec_hi = extract_root_spectral_baseline(rv_tail, source_start_step=(r_start_step + r_skip) % 5) if int(rv_tail.shape[2]) >= 2 else None
+            is_loop = False
+            if upg_parent and upg_rejoin and upg_link != "scene_cut":
+                try:
+                    try:
+                        from .pipeline.latent_stitcher import is_ancestor_clip
+                    except (ImportError, ValueError):
+                        from pipeline.latent_stitcher import is_ancestor_clip
+                    proj_idx = load_project_index(project_name)
+                    by_id = {c["clip_id"]: c for c in proj_idx.get("clips", []) if c.get("clip_id")}
+                    is_loop = bool(is_ancestor_clip(by_id, upg_parent, upg_rejoin, same_scene=True))
+                except Exception:
+                    is_loop = False
+            right_phase = int((r_start_step + r_skip) % 5)
+            right_offset = (5 - right_phase) % 5
+            lead_steps_val = max(0, p_steps)
+            keep_steps_val = int(p1_video.shape[2])
+            loop_mode = getattr(eff_cfg, "loop_mode", "Original") if is_loop else "Original"
+            seamless_params = resolve_seamless_loop_params() if loop_mode == "Seamless Loop" else None
+            use_loop_keyframe = bool(
+                loop_mode in ("Mask + Keyframe", "Seamless Loop")
+                and keep_steps_val - lead_steps_val >= 5
+                and (keep_steps_val + right_offset) % 5 == 0
+                and int(rv_tail.shape[2]) > right_offset
+            )
+            lead_ticks_val = int(
+                meta_dict.get("minimax_prefix_audio_ticks")
+                or (round(upg_pref_f * AUDIO_HZ / FPS) if upg_pref_f > 0 else 0)
+            )
+            spec_hi = extract_root_spectral_baseline(rv_tail, source_start_step=right_phase) if int(rv_tail.shape[2]) >= 2 else None
             two_pass_ctx = {
                 "is_initial": False,
                 "is_bridge": True,
+                "is_loop": is_loop,
+                "loop_mode": loop_mode,
+                "use_loop_keyframe": use_loop_keyframe,
+                "loop_guide_steps": int(seamless_params["guide_steps"]) if seamless_params is not None else 1,
+                "loop_audio_guide": bool(seamless_params["audio_guide"]) if seamless_params is not None else False,
+                "loop_left_anchor": bool(seamless_params["left_anchor"]) if seamless_params is not None else False,
+                "right_phase": right_phase,
                 "project_name": project_name,
+                "left_clip_id": upg_parent,
+                "rejoin_clip_id": upg_rejoin,
+                "left_end_steps": meta_dict.get("parent_end_steps"),
+                "left_end_frames": meta_dict.get("parent_end_frames"),
+                "append_right_for_pass2": bool(is_loop and loop_mode != "Original"),
                 "runtime": {"sigma_start": None, "sigma_end": None, "steps": 0, "ended_clean": True},
                 "parent_hw": (int(rv_tail.shape[3]), int(rv_tail.shape[4])),
                 "left_video_hi": tail_hi,
                 "right_video_hi": rv_tail,
+                "right_audio_guide": ra_tail,
                 "left_hi_is_p2": left_hi_is_p2,
                 "right_hi_is_p2": bool(r_meta.get("has_pass2")),
-                "right_ref_phase": int((r_start_step + r_skip) % 5),
-                "lead_steps": max(0, p_steps),
-                "keep_steps": int(p1_video.shape[2]),
-                "prefix_steps": max(0, p_steps),
+                "right_ref_phase": right_phase,
+                "lead_steps": lead_steps_val,
+                "keep_steps": keep_steps_val,
+                "lead_ticks": lead_ticks_val,
+                "keep_ticks": 0,
+                "prefix_steps": lead_steps_val,
                 "prefix_frames": upg_pref_f,
-                "audio_steps": int(meta_dict.get("minimax_prefix_audio_ticks") or 0),
+                "audio_steps": lead_ticks_val,
                 "audio_feather_ticks": 0,
                 "audio_rope_shift": 0.0,
                 "root_spectral_hi": spec_hi,
@@ -1108,6 +1191,7 @@ class MiniMaxPrefixCacheApplierNode:
             upg_meta["parent_clip_id"] = str(upg.get("parent_clip_id") or "").strip()
             upg_meta["link_type"] = str(upg.get("link_type") or "continue").strip()
             upg_meta["parent_end_steps"] = upg.get("parent_end_steps")
+            upg_meta["parent_end_frames"] = upg.get("parent_end_frames")
             upg_meta["minimax_prefix_frames"] = int(upg.get("prefix_frames") or 0)
             upg_meta["minimax_prefix_audio_ticks"] = int(upg.get("prefix_audio_ticks") or 0)
             upg_meta["minimax_global_origin_frame"] = int(upg.get("global_origin_frame") or 0)
@@ -1283,8 +1367,30 @@ class MiniMaxPrefixCacheApplierNode:
                 else:
                     right_v_p1 = resize_video_latent(right_v_raw, target_hw[0], target_hw[1])
                     right_p1_is_native = not right_hi_is_p2
+            keep_steps_val = int(resolved_bridge["keep_steps"])
+            loop_mode = getattr(cfg, "loop_mode", "Original") if resolved_bridge.get("is_loop") else "Original"
+            right_phase_val = int(resolved_bridge.get("right_phase", 0) or 0) % 5
+            right_offset = (5 - right_phase_val) % 5
+            seamless_params = resolve_seamless_loop_params() if loop_mode == "Seamless Loop" else None
+            loop_guide_steps = int(seamless_params["guide_steps"]) if seamless_params is not None else 1
+            loop_audio_guide = bool(seamless_params["audio_guide"]) if seamless_params is not None else False
+            loop_left_anchor = bool(seamless_params["left_anchor"]) if seamless_params is not None else False
+            use_loop_keyframe = (
+                bool(conditioning)
+                and loop_mode in ("Mask + Keyframe", "Seamless Loop")
+                and keep_steps_val - lead_steps >= 5
+                and (keep_steps_val + right_offset) % 5 == 0
+                and right_v_p1 is not None
+                and int(right_v_p1.shape[2]) > right_offset
+            )
+            right_v_guide_p1 = right_v_p1
+            right_a_guide = resolved_bridge.get("right_audio")
+            if loop_mode == "Seamless Loop" and use_loop_keyframe:
+                right_v_mask, right_a_mask = trim_seamless_bridge_right_tail(keep_steps_val, right_v_p1, right_a_guide)
+            else:
+                right_v_mask, right_a_mask = right_v_p1, right_a_guide
             out_v, out_a, vm, am = apply_native_masked_bridge(
-                target_v, target_a, left_v_p1, left_a, right_v_p1, resolved_bridge["right_audio"],
+                target_v, target_a, left_v_p1, left_a, right_v_mask, right_a_mask,
                 body_steps, body_ticks,
             )
             # Guides outside the generated interval would compete with the frozen context.
@@ -1302,7 +1408,31 @@ class MiniMaxPrefixCacheApplierNode:
             masked["minimax_bridge"] = {key: value for key, value in resolved_bridge.items() if not torch.is_tensor(value)}
 
             # Wire anti-drift, right-target lighting pull, and endpoint RGB ramp calibration for bridge/tail_connect
-            keep_steps_val = int(resolved_bridge["keep_steps"])
+            if use_loop_keyframe:
+                if loop_mode == "Seamless Loop":
+                    l_vid = (
+                        out_v[:, :, :lead_steps]
+                        if (loop_left_anchor and lead_steps >= 2 and keep_steps_val - lead_steps >= 10)
+                        else None
+                    )
+                    l_aud = (
+                        out_a
+                        if (l_vid is not None and loop_audio_guide and out_a is not None)
+                        else None
+                    )
+                    out_cond = add_loop_keyframe(
+                        out_cond,
+                        right_v_guide_p1,
+                        keep_steps_val,
+                        left_video=l_vid,
+                        right_audio=(right_a_guide if loop_audio_guide else None),
+                        guide_steps=loop_guide_steps,
+                        left_audio=l_aud,
+                        left_guide_steps=2,
+                        right_phase=right_phase_val,
+                    )
+                else:
+                    out_cond = add_loop_keyframe(out_cond, right_v_guide_p1, keep_steps_val, right_phase=right_phase_val)
             tail_aug = max(0.0, min(0.25, float(getattr(cfg, "tail_noise_aug", 0.0) or 0.0)))
             spectral_clamp = max(0.0, min(1.0, float(getattr(cfg, "spectral_clamp_strength", 0.0) or 0.0)))
             feature_guard = max(0.0, min(1.0, float(getattr(cfg, "dit_feature_guard", 0.0) or 0.0)))
@@ -1330,7 +1460,7 @@ class MiniMaxPrefixCacheApplierNode:
             )
             sink_mode_bridge = str(getattr(cfg, "anchor_sink_mode", "Off (Default)") or "Off (Default)")
             scene_root_bridge_hi = _talking_head_root(ctx_target, v_ctx)
-            if is_root_ref2v_enabled(sink_mode_bridge) and not _has_video_reference(out_cond):
+            if loop_mode == "Original" and is_root_ref2v_enabled(sink_mode_bridge) and not _has_video_reference(out_cond):
                 if scene_root_bridge_hi is not None:
                     scene_root_bridge_p1 = (
                         resize_video_latent(scene_root_bridge_hi, target_hw[0], target_hw[1])
@@ -1347,7 +1477,8 @@ class MiniMaxPrefixCacheApplierNode:
                             sink_mode_bridge,
                         )
             model = _clear_all_continuation_wrappers(model)
-            if tail_aug > 0.0 or spectral_clamp > 0.0 or feature_guard > 0.0 or ref_balance > 1.0 + 1e-4:
+            eff_bridge_ref_bal = 1.0 if loop_mode == "Seamless Loop" else ref_balance
+            if tail_aug > 0.0 or spectral_clamp > 0.0 or feature_guard > 0.0 or eff_bridge_ref_bal > 1.0 + 1e-4:
                 model = attach_bridge_anchor_wrapper(
                     model,
                     clean_video_prefix=out_v,
@@ -1357,7 +1488,7 @@ class MiniMaxPrefixCacheApplierNode:
                     root_spectral_baseline=root_spectral_p1,
                     spectral_clamp_strength=spectral_clamp,
                     dit_feature_guard=feature_guard,
-                    ref_lighting_balance=ref_balance,
+                    ref_lighting_balance=eff_bridge_ref_bal,
                     include_ref_img=False,
                 )
                 logger.info(
@@ -1368,9 +1499,36 @@ class MiniMaxPrefixCacheApplierNode:
                     tail_aug,
                     spectral_clamp,
                     feature_guard,
-                    ref_balance,
+                    eff_bridge_ref_bal,
                 )
-            if spectral_clamp <= 0.0 and lead_steps < keep_steps_val:
+            if loop_mode == "Seamless Loop" and lead_steps < keep_steps_val:
+                sp_conv = float(seamless_params["convergence_strength"])
+                sp_photo = float(seamless_params["photo_strength"])
+                if lead_steps > 0 and keep_steps_val < int(out_v.shape[2]) and (sp_conv > 1.0 + 1e-4 or ref_balance > 1.0 + 1e-4):
+                    model = attach_loop_convergence_wrapper(
+                        model,
+                        lead_steps=lead_steps,
+                        keep_steps=keep_steps_val,
+                        strength=sp_conv,
+                        lighting_balance=ref_balance,
+                    )
+                if spectral_clamp <= 0.0 and keep_steps_val < int(out_v.shape[2]) and sp_photo > 1e-4:
+                    try:
+                        from comfy.patcher_extension import WrappersMP
+                        outer_key = WrappersMP.OUTER_SAMPLE
+                    except ImportError:
+                        outer_key = "outer_sample"
+                    outer_wrapper = make_bridge_outer_sample_wrapper(
+                        lead_steps=lead_steps,
+                        keep_steps=keep_steps_val,
+                        strength=sp_photo,
+                    )
+                    if hasattr(model, "add_wrapper_with_key"):
+                        model.add_wrapper_with_key(outer_key, "minimax_h3_bridge_calib_outer", outer_wrapper)
+                    elif hasattr(model, "add_wrapper"):
+                        model.add_wrapper(outer_key, outer_wrapper)
+                model = attach_pass2_exposure_preserve_wrapper(model, None, 0, strength=0.0)
+            elif loop_mode == "Original" and spectral_clamp <= 0.0 and lead_steps < keep_steps_val:
                 p1_use_left = True
                 p1_use_right = True
                 if lead_steps > 0 and keep_steps_val < int(out_v.shape[2]) and left_p1_is_native != right_p1_is_native:
@@ -1401,10 +1559,21 @@ class MiniMaxPrefixCacheApplierNode:
             model = set_model_two_pass_ctx(model, {
                 "is_initial": False,
                 "is_bridge": True,
+                "loop_mode": loop_mode,
+                "use_loop_keyframe": use_loop_keyframe,
+                "loop_guide_steps": loop_guide_steps,
+                "loop_audio_guide": loop_audio_guide,
+                "loop_left_anchor": loop_left_anchor,
+                "right_phase": right_phase_val,
                 "runtime": runtime_state,
                 "parent_hw": parent_hw_bridge,
                 "left_video_hi": left_v_hi,
                 "right_video_hi": right_v_hi,
+                "right_audio_guide": (
+                    right_a_guide.detach().cpu().clone()
+                    if (right_a_guide is not None and torch.is_tensor(right_a_guide))
+                    else None
+                ),
                 "left_hi_is_p2": (bool(left_hi_is_p2) if left_v_hi is not None else None),
                 "right_hi_is_p2": (bool(right_hi_is_p2) if right_v_hi is not None else None),
                 "lead_steps": lead_steps,
@@ -1439,6 +1608,24 @@ class MiniMaxPrefixCacheApplierNode:
                 model = attach_onetake_seam_identity_attn_wrapper(model, 0, enabled=False)
                 model = attach_root_photo_anchor_wrapper(model, None, 0, 0.0)
                 model = attach_pass2_exposure_preserve_wrapper(model, None, 0, strength=0.0)
+                try:
+                    try:
+                        from .pipeline.tail_overshoot_filter import (
+                            DEFAULT_OVERSHOOT_TAIL_STEPS,
+                            TailForecastBuffer,
+                            attach_tail_forecast_recorder_wrapper,
+                        )
+                    except (ImportError, ValueError):
+                        from pipeline.tail_overshoot_filter import (
+                            DEFAULT_OVERSHOOT_TAIL_STEPS,
+                            TailForecastBuffer,
+                            attach_tail_forecast_recorder_wrapper,
+                        )
+                    model = attach_tail_forecast_recorder_wrapper(
+                        model, TailForecastBuffer(tail_steps=DEFAULT_OVERSHOOT_TAIL_STEPS), enabled=True
+                    )
+                except Exception as exc:
+                    logger.debug("[TailOvershoot] initial recorder skipped: %s", exc)
                 runtime_state = {"sigma_start": None, "sigma_end": None, "steps": 0, "ended_clean": None}
                 model = attach_pass_tracker_wrapper(model, runtime_state)
                 model = set_model_two_pass_ctx(model, {
@@ -1780,6 +1967,8 @@ class MiniMaxPrefixCacheApplierNode:
                 sink_bank_persist=sink_bank_hi,
                 root_spectral_persist=root_spectral_hi,
                 allow_refresh_v2=True,
+                parent_tail_overshoot=(None if cross_res_p1 else ctx_target.get(TAIL_OVERSHOOT_KEY)),
+                parent_source_total_steps=int(end_t),
                 log_prefix="",
             )
 
@@ -3566,6 +3755,8 @@ class MiniMaxClipBinPickerNode:
 
         state_dict = decode_state(meta_dict, meta_dict)
         state_dict.pop(PASS1_VIDEO_KEY, None)
+        if parent_end_steps is not None and int(parent_end_steps) < int(original_steps):
+            state_dict.pop("minimax_tail_overshoot", None)
         clip_source_info = {
             "project": p_name, "clip_id": target_clip_id,
             "original_steps": original_steps, "video_file": meta_dict.get("video_file"),
@@ -3690,6 +3881,7 @@ class MiniMaxClipBinPickerNode:
                 "parent_clip_id": upg_parent_id,
                 "link_type": upg_link_type,
                 "parent_end_steps": meta_dict.get("parent_end_steps"),
+                "parent_end_frames": meta_dict.get("parent_end_frames"),
                 "prefix_frames": int(meta_dict.get("minimax_prefix_frames") or 0),
                 "prefix_audio_ticks": int(meta_dict.get("minimax_prefix_audio_ticks") or 0),
                 "global_origin_frame": int(meta_dict.get("minimax_global_origin_frame") or 0),
@@ -4286,6 +4478,25 @@ class MiniMaxVideoPatchReassemblerNode:
         return (out_imgs, out_aud, is_all_done, status_text)
 
 
+class MiniMaxLoopTakeSelectorNode:
+    """Compare complete tail-connect takes before saving the last clip."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {"video_vae": ("VAE",), "take_a": ("LATENT",), "take_b": ("LATENT",)},
+            "optional": {"take_c": ("LATENT",), "take_d": ("LATENT",)},
+        }
+
+    RETURN_TYPES = ("LATENT", "STRING")
+    RETURN_NAMES = ("selected_latent", "seam_report")
+    FUNCTION = "select"
+    CATEGORY = "MiniMaxH3/ClipBin"
+
+    def select(self, video_vae, take_a, take_b, take_c=None, take_d=None):
+        return select_loop_take(video_vae, [("A", take_a), ("B", take_b), ("C", take_c), ("D", take_d)])
+
+
 class MiniMaxClipBinLineageDecodeNode:
     """All-in-one seamless Clip Bin exporter: auto-detects per-window overlaps,
     supports full lineage, sub-range, or single-clip export with automatic
@@ -4306,7 +4517,11 @@ class MiniMaxClipBinLineageDecodeNode:
                 "audio_vae": ("VAE", {"tooltip": "可选：MiniMax H3 Audio VAE。未连接时仅导出视频。"}),
                 "use_context_halo": ("BOOLEAN", {
                     "default": True,
-                    "tooltip": "推荐开启：导出单段或中间子区间时自动借用前后相邻镜头的 Latent 上下文做 Halo 连续解码后裁切，消除首尾 VAE 边界劣化。",
+                    "tooltip": "借用相邻镜头的上下文做连续解码。完整的同场景循环会使用首尾双向上下文。",
+                }),
+                "repair_loop_seam": ("BOOLEAN", {
+                    "default": True,
+                    "tooltip": "自动对完整同场景闭环执行防劣化首尾平滑与 WSOLA 音频收尾（非闭环自动跳过）。",
                 }),
             },
         }
@@ -4323,10 +4538,11 @@ class MiniMaxClipBinLineageDecodeNode:
         lineage: str = "",
         audio_vae=None,
         use_context_halo: bool = True,
+        repair_loop_seam: bool = True,
         **kwargs,
     ) -> str:
         raw = (lineage or "").strip()
-        halo_flag = str(bool(use_context_halo))
+        halo_flag = f"{bool(use_context_halo)}|{bool(repair_loop_seam)}"
         if not raw or raw == "[INITIAL_GENERATION]":
             return f"{raw}|{halo_flag}"
 
@@ -4433,36 +4649,9 @@ class MiniMaxClipBinLineageDecodeNode:
         audio_chunk_core_ticks: int = DEFAULT_AUDIO_CHUNK_CORE_TICKS,
         audio_chunk_halo_ticks: int = DEFAULT_AUDIO_CHUNK_HALO_TICKS,
         global_audio_normalize: bool = True,
+        repair_loop_seam: bool = True,
     ) -> Tuple[torch.Tensor, Optional[Dict[str, Any]], int, str]:
-        import json as _json
-
-        raw = (lineage or "").strip()
-        if not raw or raw == "[INITIAL_GENERATION]":
-            raise ValueError("MiniMaxClipBinLineageDecode: 请先在媒体库中选择一个已生成的镜头作为导出目标")
-
-        project_name = ""
-        start_clip_id = ""
-        end_clip_id = raw
-        replacement_clip_id = merge_clip_id = ""
-        merge_choices = {}
-        if raw.startswith("{"):
-            try:
-                parsed = _json.loads(raw)
-                project_name = str(parsed.get("project", "") or "").strip()
-                start_clip_id = str(parsed.get("start_clip_id", "") or "").strip()
-                end_clip_id = str(parsed.get("end_clip_id", "") or "").strip()
-                replacement_clip_id = str(parsed.get("replacement_clip_id") or "").strip()
-                merge_clip_id = str(parsed.get("merge_clip_id") or "").strip()
-                merge_choices = parsed.get("replacements", {})
-                if not isinstance(merge_choices, dict) or any(
-                    not shared or not isinstance(take, str) or not take for shared, take in merge_choices.items()
-                ):
-                    raise ValueError("replacements must map rejoin clip IDs to take clip IDs")
-            except Exception as exc:
-                raise ValueError(f"Invalid lineage JSON: {exc}") from exc
-
-        if not end_clip_id or end_clip_id == "[INITIAL_GENERATION]":
-            raise ValueError("MiniMaxClipBinLineageDecode: 未找到有效的末端 clip_id")
+        project_name, start_clip_id, end_clip_id, replacement_clip_id, merge_clip_id, merge_choices = _parse_lineage_input(lineage)
 
         register_last_h3_vaes(video_vae, audio_vae)
         images, audio_out, info = decode_clip_bin_lineage_range(
@@ -4475,6 +4664,7 @@ class MiniMaxClipBinLineageDecodeNode:
             merge_clip_id=merge_clip_id,
             merge_choices=merge_choices,
             use_context_halo=bool(use_context_halo),
+            repair_loop_seam=bool(repair_loop_seam),
             audio_chunk_core_ticks=int(audio_chunk_core_ticks),
             audio_chunk_halo_ticks=int(audio_chunk_halo_ticks),
             global_audio_normalize=bool(global_audio_normalize),
@@ -4483,6 +4673,8 @@ class MiniMaxClipBinLineageDecodeNode:
         halo_desc = (
             f"lead_crop={info['lead_crop_frames']}f, tail_halo={info['tail_halo_video_steps']}v/{info['tail_halo_audio_ticks']}a"
         )
+        if info.get("closed_loop"):
+            halo_desc += " | loop=corrected" if info["loop_video_repaired"] else " | loop=continuous"
         scene_count = int(info.get("scene_count", 1) or 1)
         cut_count = int(info.get("scene_cut_count", 0) or 0)
         scene_desc = f" across {scene_count} scene(s) ({cut_count} cut)" if cut_count > 0 else ""
@@ -4491,6 +4683,154 @@ class MiniMaxClipBinLineageDecodeNode:
             f"{out_frames} frames (~{out_frames / 24.0:.2f}s) | {halo_desc}"
         )
         logger.info("[Clip Bin Lineage Decode] %s", report)
+        return (images, audio_out, out_frames, report)
+
+
+def _parse_lineage_input(lineage: str) -> Tuple[str, str, str, str, str, Dict[str, str]]:
+    """Parse a Clip Bin lineage JSON string or bare clip_id into its routing components."""
+    import json as _json
+
+    raw = (lineage or "").strip()
+    if not raw or raw == "[INITIAL_GENERATION]":
+        raise ValueError("MiniMaxClipBinLineageDecode: 请先在媒体库中选择一个已生成的镜头作为导出目标")
+
+    project_name = ""
+    start_clip_id = ""
+    end_clip_id = raw
+    replacement_clip_id = merge_clip_id = ""
+    merge_choices: Dict[str, str] = {}
+    if raw.startswith("{"):
+        try:
+            parsed = _json.loads(raw)
+            project_name = str(parsed.get("project", "") or "").strip()
+            start_clip_id = str(parsed.get("start_clip_id", "") or "").strip()
+            end_clip_id = str(parsed.get("end_clip_id", "") or "").strip()
+            replacement_clip_id = str(parsed.get("replacement_clip_id") or "").strip()
+            merge_clip_id = str(parsed.get("merge_clip_id") or "").strip()
+            merge_choices = parsed.get("replacements", {})
+            if not isinstance(merge_choices, dict) or any(
+                not shared or not isinstance(take, str) or not take for shared, take in merge_choices.items()
+            ):
+                raise ValueError("replacements must map rejoin clip IDs to take clip IDs")
+        except Exception as exc:
+            raise ValueError(f"Invalid lineage JSON: {exc}") from exc
+
+    if not end_clip_id or end_clip_id == "[INITIAL_GENERATION]":
+        raise ValueError("MiniMaxClipBinLineageDecode: 未找到有效的末端 clip_id")
+    return project_name, start_clip_id, end_clip_id, replacement_clip_id, merge_clip_id, merge_choices
+
+
+class MiniMaxClipBinLoopRefineDecodeNode:
+    """Dedicated optional closed-loop exporter running 4-step dual-end latent seam refinement."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "model": ("MODEL", {"tooltip": "MiniMax H3 模型（用于闭环首尾跨缝 4 步双端潜空间联合重绘）。"}),
+                "positive": ("CONDITIONING", {"tooltip": "闭环双端重绘的正向条件（提示词/参考图）。"}),
+                "video_vae": ("VAE", {"tooltip": "MiniMax H3 视频 VAE 模型。"}),
+                "lineage": ("STRING", {
+                    "forceInput": True,
+                    "tooltip": "连接媒体库选择器或树谱节点的故事线路径输出。",
+                }),
+                "refine_strength": ("FLOAT", {
+                    "default": 0.55,
+                    "min": 0.20,
+                    "max": 1.0,
+                    "step": 0.05,
+                    "tooltip": "双端跨缝重绘强度（常规精修 0.40~0.50，硬切旧片返修推荐 0.55~0.75）。不修改媒体库原文件。",
+                }),
+            },
+            "optional": {
+                "audio_vae": ("VAE", {"tooltip": "可选：MiniMax H3 音频 VAE。未连接时仅导出视频。"}),
+                "repair_loop_seam": ("BOOLEAN", {
+                    "default": True,
+                    "tooltip": "在双端重绘后自动执行防劣化接缝平滑与 WSOLA 音频收尾。",
+                }),
+                "seed": ("INT", {
+                    "default": 0,
+                    "min": 0,
+                    "max": 0xffffffffffffffff,
+                    "tooltip": "双端跨缝重绘随机种子。",
+                }),
+            },
+        }
+
+    RETURN_TYPES = ("IMAGE", "AUDIO", "INT", "STRING")
+    RETURN_NAMES = ("images", "audio", "total_frames", "export_report")
+    FUNCTION = "export_refined_loop"
+    CATEGORY = "MiniMaxH3/ClipBin"
+
+    @classmethod
+    def IS_CHANGED(
+        cls,
+        model=None,
+        positive=None,
+        video_vae=None,
+        lineage: str = "",
+        refine_strength: float = 0.55,
+        audio_vae=None,
+        repair_loop_seam: bool = True,
+        seed: int = 0,
+        **kwargs,
+    ) -> str:
+        base_sig = MiniMaxClipBinLineageDecodeNode.IS_CHANGED(
+            video_vae=video_vae,
+            lineage=lineage,
+            audio_vae=audio_vae,
+            use_context_halo=True,
+            repair_loop_seam=repair_loop_seam,
+        )
+        return f"{base_sig}|ring|{float(refine_strength):.3f}|{int(seed)}"
+
+    def export_refined_loop(
+        self,
+        model: Any,
+        positive: Any,
+        video_vae: Any,
+        lineage: str,
+        refine_strength: float = 0.55,
+        audio_vae: Optional[Any] = None,
+        repair_loop_seam: bool = True,
+        seed: int = 0,
+    ) -> Tuple[torch.Tensor, Optional[Dict[str, Any]], int, str]:
+        project_name, start_clip_id, end_clip_id, replacement_clip_id, merge_clip_id, merge_choices = _parse_lineage_input(lineage)
+
+        register_last_h3_vaes(video_vae, audio_vae)
+        images, audio_out, info = decode_clip_bin_lineage_range(
+            project_name=project_name,
+            end_clip_id=end_clip_id,
+            video_vae=video_vae,
+            audio_vae=audio_vae,
+            start_clip_id=start_clip_id,
+            replacement_clip_id=replacement_clip_id,
+            merge_clip_id=merge_clip_id,
+            merge_choices=merge_choices,
+            use_context_halo=True,
+            repair_loop_seam=bool(repair_loop_seam),
+            ring_seam_model=model,
+            ring_seam_positive=positive,
+            ring_seam_denoise=float(refine_strength),
+            ring_seam_steps=4,
+            ring_seam_seed=int(seed),
+        )
+        out_frames = int(info["output_frames"])
+        halo_desc = (
+            f"lead_crop={info['lead_crop_frames']}f, tail_halo={info['tail_halo_video_steps']}v/{info['tail_halo_audio_ticks']}a"
+        )
+        if info.get("closed_loop"):
+            halo_desc += " | loop=corrected" if info["loop_video_repaired"] else " | loop=continuous"
+            if info.get("ring_seam_refined"):
+                halo_desc += "+ring_refine"
+        scene_count = int(info.get("scene_count", 1) or 1)
+        cut_count = int(info.get("scene_cut_count", 0) or 0)
+        scene_desc = f" across {scene_count} scene(s) ({cut_count} cut)" if cut_count > 0 else ""
+        report = (
+            f"Exported {info['window_count']} clip(s){scene_desc} [{info['project_name']}] -> "
+            f"{out_frames} frames (~{out_frames / 24.0:.2f}s) | {halo_desc}"
+        )
+        logger.info("[Clip Bin Loop Refine Decode] %s", report)
         return (images, audio_out, out_frames, report)
 
 
@@ -4818,6 +5158,8 @@ NODE_CLASS_MAPPINGS = {
     "MiniMaxTrimPrefixLatent": MiniMaxTrimPrefixLatentNode,
     "MiniMaxLongVideoStitcher": MiniMaxLongVideoStitcherNode,
     "MiniMaxClipBinLineageDecode": MiniMaxClipBinLineageDecodeNode,
+    "MiniMaxClipBinLoopRefineDecode": MiniMaxClipBinLoopRefineDecodeNode,
+    "MiniMaxLoopTakeSelector": MiniMaxLoopTakeSelectorNode,
     "MiniMaxContextAVVAEDecode": MiniMaxContextAVVAEDecodeNode,
     "MiniMaxCacheMonitor": MiniMaxCacheMonitorNode,
     "MiniMaxSaveLatent": MiniMaxSaveLatentNode,
@@ -4845,6 +5187,8 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "MiniMaxTrimPrefixLatent": "MiniMax H3 Trim Prefix Latent (AV Master)",
     "MiniMaxLongVideoStitcher": "MiniMax H3 Long Video Stitcher (AV Seamless)",
     "MiniMaxClipBinLineageDecode": "🎬 MiniMax H3 Clip Bin Lineage Decode",
+    "MiniMaxClipBinLoopRefineDecode": "🎬 MiniMax H3 Loop Ring Refine Decode",
+    "MiniMaxLoopTakeSelector": "MiniMax H3 Loop Take Selector",
     "MiniMaxContextAVVAEDecode": "🎬 MiniMax H3 Context AV VAE Decode",
     "MiniMaxCacheMonitor": "MiniMax H3 Cache Telemetry Monitor",
     "MiniMaxSaveLatent": "MiniMax H3 Save AV Latent (Standalone)",

@@ -79,9 +79,13 @@ def get_ycc_matrices(
 
 
 def extract_video_tensor(obj: Any) -> Optional[torch.Tensor]:
-    """Extract the 5D video stream tensor from a tensor or ComfyUI LATENT dict."""
-    if torch.is_tensor(obj):
+    """Extract the 5D video stream tensor from a tensor, NestedTensor, or ComfyUI LATENT dict."""
+    if torch.is_tensor(obj) and not getattr(obj, "is_nested", False):
         return obj
+    if getattr(obj, "is_nested", False) and hasattr(obj, "unbind"):
+        parts = obj.unbind()
+        if len(parts) >= 1 and torch.is_tensor(parts[0]):
+            return parts[0]
     if isinstance(obj, dict) and "samples" in obj:
         samples = obj["samples"]
         if torch.is_tensor(samples) and not getattr(samples, "is_nested", False):
@@ -94,9 +98,13 @@ def extract_video_tensor(obj: Any) -> Optional[torch.Tensor]:
 
 
 def extract_audio_tensor(obj: Any) -> Optional[torch.Tensor]:
-    """Extract the 4D audio stream tensor from a tensor or nested ComfyUI LATENT dict."""
-    if torch.is_tensor(obj):
+    """Extract the 4D audio stream tensor from a tensor, NestedTensor, or nested ComfyUI LATENT dict."""
+    if torch.is_tensor(obj) and not getattr(obj, "is_nested", False):
         return obj
+    if getattr(obj, "is_nested", False) and hasattr(obj, "unbind"):
+        parts = obj.unbind()
+        if len(parts) > 1 and torch.is_tensor(parts[1]):
+            return parts[1]
     if isinstance(obj, dict) and "samples" in obj:
         samples = obj["samples"]
         if getattr(samples, "is_nested", False) and hasattr(samples, "unbind"):

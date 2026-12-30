@@ -36,6 +36,11 @@ try:
         _collect_ref_and_sink_indices,
         _has_root_sink_anchor,
     )
+    from .attn_compat import (
+        attach_override_compat_attrs,
+        call_attention_fallback,
+        extract_block_preferred_attentions,
+    )
 except (ImportError, ValueError):
     from pipeline.anchor_sink import (
         _KEYSTONE_BLEND_SLICE,
@@ -43,6 +48,11 @@ except (ImportError, ValueError):
         _classify_head_forcing_balances,
         _collect_ref_and_sink_indices,
         _has_root_sink_anchor,
+    )
+    from pipeline.attn_compat import (
+        attach_override_compat_attrs,
+        call_attention_fallback,
+        extract_block_preferred_attentions,
     )
 
 logger = logging.getLogger("minimax_prefix_stream")
@@ -174,6 +184,64 @@ def cleanse_tail_values_on_manifold(
         vp = vt[:, :, p0:p1]
         v_clean[:, :, p0:p1] = (vp.float() + (float(beta) * gate) * (v_match.float() - vp.float())).to(vp.dtype)
     return v_clean
+
+
+def cleanse_tail_kv_soft_on_manifold(
+    k: torch.Tensor,
+    v: torch.Tensor,
+    r2v_i: torch.Tensor,
+    ci_tail: torch.Tensor,
+    tau: float = DEFAULT_V210_TAIL_VC_TAU,
+    beta: float = DEFAULT_V210_TAIL_VC_BETA,
+    temp: float = 0.10,
+    topk: int = 8,
+    chunk: int = 128,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Paired ``(K, V)`` soft top-k retrieval pullback on ``ci_tail`` toward ``r2v_i``.
+
+    Pulls both ``K_tail`` and ``V_tail`` toward the same temperature-weighted top-k
+    ``Ref2V`` neighborhood with an identical confidence gate ``beta * gate`` and
+    returns ``(k_tail_clean, v_tail_clean)`` without mutating ``k`` or ``v``.
+    Uses sparse-scatter matmul (no 5D tensor expansion) to keep VRAM negligible.
+    """
+    kt = k.index_select(2, ci_tail)
+    vt = v.index_select(2, ci_tail)
+    kr = k.index_select(2, r2v_i)
+    vr = v.index_select(2, r2v_i)
+    nt = int(kt.shape[2])
+    nr = int(kr.shape[2])
+    if nt == 0 or nr == 0 or float(beta) <= 0.0:
+        return kt, vt
+
+    kk = max(1, min(int(topk), nr))
+    eff_temp = max(1e-3, float(temp))
+    eff_chunk = max(16, int(chunk))
+
+    k_mu = torch.cat([kt, kr], dim=2).mean(dim=2, keepdim=True)
+    kt_n = F.normalize((kt - k_mu).float(), dim=-1)
+    kr_nt = F.normalize((kr - k_mu).float(), dim=-1).transpose(-2, -1)
+    kr_f = kr.float()
+    vr_f = vr.float()
+
+    k_clean = kt.clone()
+    v_clean = vt.clone()
+    for p0 in range(0, nt, eff_chunk):
+        p1 = min(nt, p0 + eff_chunk)
+        sc = torch.matmul(kt_n[:, :, p0:p1], kr_nt)
+        top_s, top_i = sc.topk(kk, dim=-1)
+        w = torch.softmax(top_s / eff_temp, dim=-1)
+        w_full = torch.zeros_like(sc)
+        w_full.scatter_(-1, top_i, w)
+        k_match = torch.matmul(w_full, kr_f)
+        v_match = torch.matmul(w_full, vr_f)
+        best_s = top_s[..., 0]
+        gate = ((best_s - float(tau)) / 0.25).clamp(0.0, 1.0).unsqueeze(-1)
+        gamma = float(beta) * gate
+        kp = kt[:, :, p0:p1].float()
+        vp = vt[:, :, p0:p1].float()
+        k_clean[:, :, p0:p1] = (kp + gamma * (k_match - kp)).to(kt.dtype)
+        v_clean[:, :, p0:p1] = (vp + gamma * (v_match - vp)).to(vt.dtype)
+    return k_clean, v_clean
 
 
 def _scaled_tail_balanced_group(
@@ -337,8 +405,12 @@ def _split_av_rebalance_group(
                 oT_raw, lseT = rt
                 pT = torch.exp((lseT - lse_sub).clamp(max=0.0)).unsqueeze(-1)
                 if do_tail_vc and r2v_i is not None and r2v_i.numel() > 0:
-                    vt_clean = cleanse_tail_values_on_manifold(k, v, r2v_i, ci_tail, tau=tail_vc_tau, beta=tail_vc_beta)
-                    rtc = _sdpa_with_lse(q_sub, kt_g, vt_clean, scale)
+                    # Mass-matched Paired-KV soft retrieval: pulls (K_tail, V_tail) coherently
+                    # toward verified same-scene Ref2V while locking routing mass to pT.
+                    kt_clean, vt_clean = cleanse_tail_kv_soft_on_manifold(
+                        k, v, r2v_i, ci_tail, tau=tail_vc_tau, beta=tail_vc_beta
+                    )
+                    rtc = _sdpa_with_lse(q_sub, kt_clean, vt_clean, scale)
                     if rtc is not None:
                         oT_clean, _ = rtc
                         num = num + pT * (tail_scale_h * oT_clean.float() - oT_raw.float())
@@ -485,10 +557,21 @@ def attach_midblock_attn_sink_wrapper(
     p_guard = max(1, int(seam_guard_steps))
     use_fast_bal = (not unified_split_av) and (abs(p_tscale - 1.0) < 1e-4) and (abs(p_atscale - 1.0) < 1e-4)
 
-    def _fallback(func, q, k, v, heads, *args, **kwargs):
-        if prev_ov is not None:
-            return prev_ov(func, q, k, v, heads, *args, **kwargs)
-        return func(q, k, v, heads, *args, **kwargs)
+    block_prefs = extract_block_preferred_attentions(cloned)
+
+    def _fallback(func, q, k, v, heads, *args, b_idx: Optional[int] = None, **kwargs):
+        return call_attention_fallback(
+            func,
+            q,
+            k,
+            v,
+            heads,
+            *args,
+            prev_override=prev_ov,
+            block_prefs=block_prefs,
+            b_idx=b_idx,
+            **kwargs,
+        )
 
     def _override(
         func, q, k, v, heads,
@@ -514,6 +597,7 @@ def attach_midblock_attn_sink_wrapper(
         ):
             return _fallback(
                 func, q, k, v, heads,
+                b_idx=b_idx,
                 mask=mask, attn_precision=attn_precision,
                 skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
                 transformer_options=transformer_options, **kw,
@@ -523,6 +607,7 @@ def attach_midblock_attn_sink_wrapper(
         if layout is None or not hasattr(layout, "segments") or not hasattr(layout, "signature"):
             return _fallback(
                 func, q, k, v, heads,
+                b_idx=b_idx,
                 mask=mask, attn_precision=attn_precision,
                 skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
                 transformer_options=transformer_options, **kw,
@@ -532,6 +617,7 @@ def attach_midblock_attn_sink_wrapper(
         if video_seg is None or latent_t <= p_steps + p_guard or int(video_seg[1]) > int(q.shape[2]):
             return _fallback(
                 func, q, k, v, heads,
+                b_idx=b_idx,
                 mask=mask, attn_precision=attn_precision,
                 skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
                 transformer_options=transformer_options, **kw,
@@ -541,6 +627,7 @@ def attach_midblock_attn_sink_wrapper(
         if frame_tokens <= 0:
             return _fallback(
                 func, q, k, v, heads,
+                b_idx=b_idx,
                 mask=mask, attn_precision=attn_precision,
                 skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
                 transformer_options=transformer_options, **kw,
@@ -553,6 +640,7 @@ def attach_midblock_attn_sink_wrapper(
         if q_range[1] <= q_range[0]:
             return _fallback(
                 func, q, k, v, heads,
+                b_idx=b_idx,
                 mask=mask, attn_precision=attn_precision,
                 skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
                 transformer_options=transformer_options, **kw,
@@ -568,6 +656,7 @@ def attach_midblock_attn_sink_wrapper(
             if r2v_i is None and char_i is None and r2a_i is None:
                 return _fallback(
                     func, q, k, v, heads,
+                    b_idx=b_idx,
                     mask=mask, attn_precision=attn_precision,
                     skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
                     transformer_options=transformer_options, **kw,
@@ -642,6 +731,7 @@ def attach_midblock_attn_sink_wrapper(
                 if o_g is None:
                     return _fallback(
                         func, q, k, v, heads,
+                        b_idx=b_idx,
                         mask=mask, attn_precision=attn_precision,
                         skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
                         transformer_options=transformer_options, **kw,
@@ -658,6 +748,7 @@ def attach_midblock_attn_sink_wrapper(
         if ki is None or ki.numel() == 0:
             return _fallback(
                 func, q, k, v, heads,
+                b_idx=b_idx,
                 mask=mask, attn_precision=attn_precision,
                 skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
                 transformer_options=transformer_options, **kw,
@@ -675,6 +766,7 @@ def attach_midblock_attn_sink_wrapper(
                 if o_g is None:
                     return _fallback(
                         func, q, k, v, heads,
+                        b_idx=b_idx,
                         mask=mask, attn_precision=attn_precision,
                         skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
                         transformer_options=transformer_options, **kw,
@@ -718,6 +810,7 @@ def attach_midblock_attn_sink_wrapper(
                 if o_g is None:
                     return _fallback(
                         func, q, k, v, heads,
+                        b_idx=b_idx,
                         mask=mask, attn_precision=attn_precision,
                         skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
                         transformer_options=transformer_options, **kw,
@@ -729,10 +822,34 @@ def attach_midblock_attn_sink_wrapper(
             return out_hnd
         return out_hnd.transpose(1, 2).reshape(1, s_len, h_all * hd)
 
+    def _passthrough_pred(q, k, v, heads, kwargs):
+        t_opts = kwargs.get("transformer_options")
+        t_opts = t_opts if isinstance(t_opts, dict) else {}
+        explicit_b = t_opts.get("block_index", None)
+        if explicit_b is not None:
+            b_idx = int(explicit_b)
+        else:
+            b_idx = int(call_state.get("block_idx", 0))
+        is_pt = (
+            b_idx not in active_blocks
+            or not kwargs.get("skip_reshape", False)
+            or kwargs.get("mask", None) is not None
+            or q.ndim != 4
+            or int(q.shape[0]) != 1
+            or not t_opts.get("minimax_h3_ref_lighting_active", False)
+        )
+        if is_pt and explicit_b is None:
+            call_state["block_idx"] = b_idx + 1
+        return is_pt, b_idx
+
     _override._minimax_h3_midblock_override = True
     _override._minimax_prev_override = prev_ov
-    if prev_ov is not None and hasattr(prev_ov, "is_dense_step"):
-        _override.is_dense_step = prev_ov.is_dense_step
+    attach_override_compat_attrs(
+        _override,
+        prev_ov,
+        block_prefs=block_prefs,
+        passthrough_predicate=_passthrough_pred,
+    )
 
     def _reset_wrapper(executor, *args, **kwargs):
         call_state["block_idx"] = 0

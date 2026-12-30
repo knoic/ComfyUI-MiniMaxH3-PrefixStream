@@ -582,7 +582,9 @@ class TestAnchorSink(unittest.TestCase):
         self.assertEqual(res_attn.shape, (4 + 37 * 16, 16))
 
         # 7. Late Lock Tail Capstone activates only in second half of sampling steps via applier wrapper
-        dm_ws = [w for d in m_out.wrappers.get("diffusion_model", {}).values() for w in d]
+        dm_map = m_out.wrappers.get("diffusion_model", {})
+        self.assertIn("minimax_h3_anchor_sink", dm_map)
+        dm_ws = list(dm_map["minimax_h3_anchor_sink"])
         self.assertEqual(len(dm_ws), 1)
         sigmas_8 = torch.tensor([1.0, 0.985, 0.968, 0.947, 0.923, 0.880, 0.780, 0.500, 0.0], dtype=torch.float32)
         seen_t_steps = []

@@ -12,6 +12,10 @@ SINK_ANCHORS_KEY = "minimax_sink_anchors"
 SINK_MANIFEST_KEY = "minimax_sink_anchors_json"
 ROOT_SPECTRAL_BASELINE_KEY = "minimax_root_spectral_baseline"
 PASS1_VIDEO_KEY = "minimax_pass1_video"
+TAIL_OVERSHOOT_KEY = "minimax_tail_overshoot"
+TAIL_OVERSHOOT_META_KEY = "minimax_tail_overshoot_json"
+TAIL_OVERSHOOT_PREV_TENSOR = "minimax_tail_x0_prev"
+TAIL_OVERSHOOT_LAST_TENSOR = "minimax_tail_x0_last"
 ROOT_SPECTRAL_KEYS = ("hf_rms_p0", "hf_rms_p14", "ch_std_p0", "ch_std_p14")
 ROOT_SPECTRAL_OPTIONAL_KEYS = (
     "hf5_rms_p0",
@@ -70,6 +74,26 @@ def encode_state(latent):
             if torch.is_tensor(val):
                 tensors[f"{ROOT_SPECTRAL_BASELINE_KEY}_{sk}"] = val.detach().cpu().float().contiguous().clone()
 
+    tail_ov = latent.get(TAIL_OVERSHOOT_KEY)
+    if (
+        isinstance(tail_ov, dict)
+        and torch.is_tensor(tail_ov.get("x0_prev"))
+        and torch.is_tensor(tail_ov.get("x0_last"))
+        and tail_ov["x0_prev"].ndim == 5
+        and tail_ov["x0_prev"].shape == tail_ov["x0_last"].shape
+    ):
+        tensors[TAIL_OVERSHOOT_PREV_TENSOR] = tail_ov["x0_prev"].detach().cpu().float().contiguous().clone()
+        tensors[TAIL_OVERSHOOT_LAST_TENSOR] = tail_ov["x0_last"].detach().cpu().float().contiguous().clone()
+        ov_meta_out = {
+            "parent_clip_id": tail_ov.get("parent_clip_id"),
+            "tail_steps": int(tail_ov.get("tail_steps", tail_ov["x0_prev"].shape[2])),
+            "sigma0": float(tail_ov.get("sigma0", 0.0)),
+            "sigma1": float(tail_ov.get("sigma1", 0.0)),
+        }
+        if tail_ov.get("source_total_steps") is not None:
+            ov_meta_out["source_total_steps"] = int(tail_ov["source_total_steps"])
+        metadata[TAIL_OVERSHOOT_META_KEY] = json.dumps(ov_meta_out)
+
     return tensors, metadata
 
 
@@ -123,6 +147,32 @@ def decode_state(tensors, metadata):
 
     if PASS1_VIDEO_KEY in tensors and torch.is_tensor(tensors[PASS1_VIDEO_KEY]) and tensors[PASS1_VIDEO_KEY].ndim == 5:
         state[PASS1_VIDEO_KEY] = tensors[PASS1_VIDEO_KEY]
+
+    if (
+        TAIL_OVERSHOOT_PREV_TENSOR in tensors
+        and TAIL_OVERSHOOT_LAST_TENSOR in tensors
+        and torch.is_tensor(tensors[TAIL_OVERSHOOT_PREV_TENSOR])
+        and torch.is_tensor(tensors[TAIL_OVERSHOOT_LAST_TENSOR])
+        and tensors[TAIL_OVERSHOOT_PREV_TENSOR].ndim == 5
+        and tensors[TAIL_OVERSHOOT_PREV_TENSOR].shape == tensors[TAIL_OVERSHOOT_LAST_TENSOR].shape
+    ):
+        try:
+            ov_meta = json.loads(metadata.get(TAIL_OVERSHOOT_META_KEY, "{}"))
+        except Exception:
+            ov_meta = {}
+        state[TAIL_OVERSHOOT_KEY] = {
+            "parent_clip_id": ov_meta.get("parent_clip_id"),
+            "tail_steps": int(ov_meta.get("tail_steps", tensors[TAIL_OVERSHOOT_PREV_TENSOR].shape[2])),
+            "source_total_steps": (
+                int(ov_meta["source_total_steps"])
+                if ov_meta.get("source_total_steps") is not None
+                else None
+            ),
+            "sigma0": float(ov_meta.get("sigma0", 0.0)),
+            "sigma1": float(ov_meta.get("sigma1", 0.0)),
+            "x0_prev": tensors[TAIL_OVERSHOOT_PREV_TENSOR],
+            "x0_last": tensors[TAIL_OVERSHOOT_LAST_TENSOR],
+        }
     return state
 
 

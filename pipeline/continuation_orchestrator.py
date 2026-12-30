@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import torch
 
 try:
-    from ..engine.continuation_state import ROOT_SPECTRAL_BASELINE_KEY, SINK_ANCHORS_KEY
+    from ..engine.continuation_state import ROOT_SPECTRAL_BASELINE_KEY, SINK_ANCHORS_KEY, TAIL_OVERSHOOT_KEY
     from ..engine.h3_grid import KVCacheConfig, latent_steps_to_pixel_frames
     from .anchor_sink import (
         DEEP_SINK_GAP_FRAMES,
@@ -28,12 +28,22 @@ try:
         clear_anchor_sink_patches,
         extract_root_spectral_baseline,
         inject_sink_anchor_keyframes,
+        _pad_keyframe_spatial,
         is_deep_sink_mode,
         is_fixed_shot_keystone_mode,
+        make_bridge_outer_sample_wrapper,
         match_keystone_spatial,
         parse_anchor_sink_count,
         select_active_sink_anchors,
     )
+    from .loop_guidance import (
+        DEFAULT_LOOP_PHOTO_RAMP_STRENGTH,
+        DEFAULT_LOOP_STRENGTH,
+        attach_loop_convergence_wrapper,
+        clear_loop_convergence_patches,
+        resolve_seamless_loop_params,
+    )
+    from .native_masked_av import AUDIO_HZ, FPS
     from .audio_latent_anchor import (
         attach_audio_latent_anchor_wrapper,
         attach_inloop_audio_anchor_wrapper,
@@ -63,6 +73,18 @@ try:
         attach_root_photo_anchor_wrapper,
     )
     from .root_ref2a import append_root_audio_ref
+    from .tail_overshoot_filter import (
+        DEFAULT_OVERSHOOT_KEEP_RECENT,
+        DEFAULT_OVERSHOOT_TAIL_STEPS,
+        DEFAULT_OVERSHOOT_THRESHOLD,
+        TAIL_OVERSHOOT_RESTORE_KEY,
+        TAIL_OVERSHOOT_WRAPPER_KEY,
+        TailForecastBuffer,
+        attach_prefix_restore_outer_wrapper,
+        attach_tail_forecast_recorder_wrapper,
+        filter_prefix_tail_overshoot,
+        resolve_child_tail_overshoot_payload,
+    )
     from .two_pass import (
         PASS1_VIDEO_KEY,
         PASS2_AUDIO_MODES,
@@ -80,7 +102,7 @@ try:
         attach_uni21d_spectral_anchor_wrapper,
     )
 except (ImportError, ValueError):
-    from engine.continuation_state import ROOT_SPECTRAL_BASELINE_KEY, SINK_ANCHORS_KEY
+    from engine.continuation_state import ROOT_SPECTRAL_BASELINE_KEY, SINK_ANCHORS_KEY, TAIL_OVERSHOOT_KEY
     from engine.h3_grid import KVCacheConfig, latent_steps_to_pixel_frames
     from pipeline.anchor_sink import (
         DEEP_SINK_GAP_FRAMES,
@@ -95,12 +117,22 @@ except (ImportError, ValueError):
         clear_anchor_sink_patches,
         extract_root_spectral_baseline,
         inject_sink_anchor_keyframes,
+        _pad_keyframe_spatial,
         is_deep_sink_mode,
         is_fixed_shot_keystone_mode,
+        make_bridge_outer_sample_wrapper,
         match_keystone_spatial,
         parse_anchor_sink_count,
         select_active_sink_anchors,
     )
+    from pipeline.loop_guidance import (
+        DEFAULT_LOOP_PHOTO_RAMP_STRENGTH,
+        DEFAULT_LOOP_STRENGTH,
+        attach_loop_convergence_wrapper,
+        clear_loop_convergence_patches,
+        resolve_seamless_loop_params,
+    )
+    from pipeline.native_masked_av import AUDIO_HZ, FPS
     from pipeline.audio_latent_anchor import (
         attach_audio_latent_anchor_wrapper,
         attach_inloop_audio_anchor_wrapper,
@@ -130,6 +162,18 @@ except (ImportError, ValueError):
         attach_root_photo_anchor_wrapper,
     )
     from pipeline.root_ref2a import append_root_audio_ref
+    from pipeline.tail_overshoot_filter import (
+        DEFAULT_OVERSHOOT_KEEP_RECENT,
+        DEFAULT_OVERSHOOT_TAIL_STEPS,
+        DEFAULT_OVERSHOOT_THRESHOLD,
+        TAIL_OVERSHOOT_RESTORE_KEY,
+        TAIL_OVERSHOOT_WRAPPER_KEY,
+        TailForecastBuffer,
+        attach_prefix_restore_outer_wrapper,
+        attach_tail_forecast_recorder_wrapper,
+        filter_prefix_tail_overshoot,
+        resolve_child_tail_overshoot_payload,
+    )
     from pipeline.two_pass import (
         PASS1_VIDEO_KEY,
         PASS2_AUDIO_MODES,
@@ -223,6 +267,7 @@ def clear_all_continuation_wrappers(model_patcher: Any) -> Any:
         return model_patcher
     m = clear_pass_tracker_wrapper(model_patcher)
     m = clear_model_two_pass_ctx(m)
+    m = clear_loop_convergence_patches(m)
     m = clear_anchor_sink_patches(m)
     try:
         from comfy.patcher_extension import WrappersMP
@@ -246,7 +291,155 @@ def clear_all_continuation_wrappers(model_patcher: Any) -> Any:
     m = attach_onetake_seam_identity_attn_wrapper(m, 0, enabled=False)
     m = attach_root_photo_anchor_wrapper(m, None, 0, 0.0)
     m = attach_pass2_exposure_preserve_wrapper(m, None, 0, strength=0.0)
+    if hasattr(m, "remove_wrappers_with_key"):
+        for wk in (dm_key, outer_key):
+            m.remove_wrappers_with_key(wk, TAIL_OVERSHOOT_WRAPPER_KEY)
+            m.remove_wrappers_with_key(wk, TAIL_OVERSHOOT_RESTORE_KEY)
     return m
+
+
+def add_loop_keyframe(
+    conditioning,
+    right_video,
+    keep_steps,
+    left_video=None,
+    middle=None,
+    *,
+    exact_wrap: bool = True,
+    right_audio=None,
+    guide_steps: int = 1,
+    left_audio=None,
+    left_guide_steps: int = 1,
+    right_phase: int = 0,
+):
+    """Place phase-zero visual (and optional multi-frame AV clip) guides for a closing shot.
+
+    By default (`exact_wrap=True`), anchors `right_video[:, :, r_offset:r_offset + eff_steps]`
+    at `anchor_frames = latent_steps_to_pixel_frames(keep_steps + r_offset)` (where
+    `r_offset = (5 - right_phase) % 5` aligns non-zero bridge cut points to the next exact
+    phase-0 token) instead of `anchor_frames - 1`, eliminating the 1-frame freeze/stutter.
+
+    When `guide_steps >= 2`, snaps down to the largest valid H3 clip guide length in
+    `(12, 7, 2, 1)` (39f / 22f / 5f / 1f) that fits in `right_video[:, :, r_offset:]`,
+    and attaches the matching `right_audio` slice when provided.
+
+    When `left_video` is provided, anchors the last phase-0 step `index = (lead - 1) // 5 * 5`
+    at its exact RoPE origin `latent_steps_to_pixel_frames(index)` with length snapped to
+    `(2, 1)` according to `left_guide_steps` (and optional matching `left_audio` slice).
+    """
+    r_phase = int(right_phase or 0) % 5
+    r_offset = (5 - r_phase) % 5
+    anchor_step = int(keep_steps) + r_offset
+    if not conditioning or right_video is None or anchor_step % 5 != 0 or r_offset >= int(right_video.shape[2]):
+        return conditioning
+    keep_frames = latent_steps_to_pixel_frames(int(keep_steps))
+    anchor_frames = latent_steps_to_pixel_frames(anchor_step)
+    last = anchor_frames if exact_wrap else (anchor_frames - 1)
+    right_sub = right_video[:, :, r_offset:]
+    avail_steps = int(right_sub.shape[2])
+    req_steps = max(1, int(guide_steps or 1))
+    eff_steps = next((s for s in (12, 7, 2, 1) if s <= min(req_steps, avail_steps)), 1)
+    right_slice = right_sub[:, :, :eff_steps]
+    right_audio_slice = None
+    if (
+        right_audio is not None
+        and torch.is_tensor(right_audio)
+        and right_audio.ndim == 4
+        and eff_steps >= 2
+        and int(right_audio.shape[-1]) > 0
+    ):
+        skip_ticks = (
+            max(0, round(anchor_frames * AUDIO_HZ / FPS) - round(keep_frames * AUDIO_HZ / FPS))
+            if r_offset > 0
+            else 0
+        )
+        avail_ticks = int(right_audio.shape[-1]) - skip_ticks
+        if avail_ticks > 0:
+            eff_ticks = min(
+                avail_ticks,
+                round(latent_steps_to_pixel_frames(eff_steps) * AUDIO_HZ / FPS),
+            )
+            if eff_ticks > 0:
+                right_audio_slice = right_audio[..., skip_ticks:skip_ticks + eff_ticks].detach().float().cpu().clone()
+
+    anchors = []
+    if left_video is not None and left_video.shape[2] >= 2:
+        lead = int(left_video.shape[2])
+        first = latent_steps_to_pixel_frames(lead)
+        # A native 17k+5 prefix ends in a four-frame token. Anchor the last phase-0
+        # step at its own exact RoPE origin to prevent 5-frame coordinate drift.
+        index = (lead - 1) // 5 * 5
+        left_frame = latent_steps_to_pixel_frames(index)
+        l_avail = lead - index
+        l_req = max(1, int(left_guide_steps or 1))
+        l_eff = next((s for s in (2, 1) if s <= min(l_req, l_avail)), 1)
+        left_audio_slice = None
+        if (
+            left_audio is not None
+            and torch.is_tensor(left_audio)
+            and left_audio.ndim == 4
+            and l_eff >= 2
+            and int(left_audio.shape[-1]) > 0
+        ):
+            l_tick_start = round(left_frame * AUDIO_HZ / FPS)
+            l_ticks = round(latent_steps_to_pixel_frames(l_eff) * AUDIO_HZ / FPS)
+            if l_ticks > 0 and l_tick_start + l_ticks <= int(left_audio.shape[-1]):
+                left_audio_slice = left_audio[..., l_tick_start:l_tick_start + l_ticks].detach().float().cpu().clone()
+        anchors.append((left_frame, left_video[:, :, index:index + l_eff], left_audio_slice))
+        if middle is not None and last - first >= 34:
+            anchors.append((round((first + last) / 2), middle, None))
+    anchors.append((last, right_slice, right_audio_slice))
+    prepared = []
+    for frame, image, aud in anchors:
+        entry = {
+            "resolved_frame_index": frame,
+            "_minimax_loop_anchor": True,
+            "latent": _pad_keyframe_spatial(image.detach().float().cpu().clone()),
+        }
+        if aud is not None:
+            entry["audio_latent"] = aud
+        prepared.append(entry)
+    out = []
+    for item in conditioning:
+        if not isinstance(item, (list, tuple)) or len(item) != 2 or not isinstance(item[1], dict):
+            out.append(item)
+            continue
+        embedding, extra = item
+        updated = dict(extra)
+        guides = [kf for kf in (extra.get("minimax_keyframes") or []) if not kf.get("_minimax_loop_anchor")]
+        for guide in prepared:
+            frame = guide["resolved_frame_index"]
+            if not any(kf.get("latent") is not None and abs(kf.get("resolved_frame_index", 0) - frame) <= 4
+                       for kf in guides):
+                guides.append(dict(guide))
+        updated["minimax_keyframes"] = guides
+        out.append([embedding, updated])
+    return out
+
+
+def trim_seamless_bridge_right_tail(
+    keep_steps: int,
+    right_v: Optional[torch.Tensor],
+    right_a: Optional[torch.Tensor],
+) -> Tuple[Optional[torch.Tensor], Optional[torch.Tensor]]:
+    """Trim redundant frozen right-tail steps while keeping all 5 VAE phases and `% 5 == 2` grid.
+
+    Returns `(right_v_trim, right_a_trim)` with `5 <= trim_r <= 9` when `right_v` is longer.
+    The full untrimmed `right_v`/`right_a` should still be passed to `add_loop_keyframe`.
+    """
+    if right_v is None or not torch.is_tensor(right_v) or right_v.ndim != 5:
+        return right_v, right_a
+    k_steps = int(keep_steps)
+    trim_r = ((2 - (k_steps % 5)) % 5) + 5
+    if int(right_v.shape[2]) < 10 or int(right_v.shape[2]) <= trim_r:
+        return right_v, right_a
+    rv_trim = right_v[:, :, :trim_r].clone()
+    ra_trim = right_a
+    if right_a is not None and torch.is_tensor(right_a) and right_a.ndim == 4 and int(right_a.shape[-1]) > 0:
+        trim_frames = latent_steps_to_pixel_frames(k_steps + trim_r) - latent_steps_to_pixel_frames(k_steps)
+        trim_ticks = min(int(right_a.shape[-1]), max(1, round(trim_frames * AUDIO_HZ / FPS)))
+        ra_trim = right_a[..., :trim_ticks].clone()
+    return rv_trim, ra_trim
 
 
 def build_bridge_exposure_ref(
@@ -328,6 +521,9 @@ def attach_native_av_continuation_wrappers(
     sink_bank_persist: Any = None,
     root_spectral_persist: Any = None,
     allow_refresh_v2: bool = True,
+    parent_tail_overshoot: Optional[Dict[str, Any]] = None,
+    parent_source_total_steps: Optional[int] = None,
+    record_tail_overshoot: bool = True,
     log_prefix: str = "",
     hooks: Optional[Dict[str, Any]] = None,
 ) -> Tuple[Any, Any, Dict[str, Any], torch.Tensor, torch.Tensor]:
@@ -684,6 +880,53 @@ def attach_native_av_continuation_wrappers(
         prefix_steps=int(prefix_steps),
         enabled=False,
     )
+
+    # Zero-NFE parent tail x0 overshoot copy-only filter (restores exact unedited prefix on output)
+    p_steps_int = int(prefix_steps)
+    ov_applied = False
+    if parent_tail_overshoot is not None and p_steps_int >= 4 and int(out_v.shape[2]) >= p_steps_int:
+        ov_payload = resolve_child_tail_overshoot_payload(
+            parent_tail_overshoot,
+            prefix_steps=p_steps_int,
+            target_hw=(int(out_v.shape[3]), int(out_v.shape[4])),
+            source_total_steps=parent_source_total_steps,
+        )
+        if ov_payload is not None:
+            raw_prefix = out_v[:, :, :p_steps_int].detach().clone()
+            filtered_pref, ov_stats = filter_prefix_tail_overshoot(
+                raw_prefix,
+                ov_payload["x0_prev"],
+                ov_payload["x0_last"],
+                strength=1.0,
+                keep_recent=DEFAULT_OVERSHOOT_KEEP_RECENT,
+                threshold=DEFAULT_OVERSHOOT_THRESHOLD,
+            )
+            if ov_stats.get("overshoot_applied"):
+                out_v = out_v.clone()
+                out_v[:, :, :p_steps_int] = filtered_pref.to(device=out_v.device, dtype=out_v.dtype)
+                masked_latent = pack_av_latent(out_v, out_a, masked_latent)
+                model = attach_prefix_restore_outer_wrapper(model, raw_prefix, p_steps_int, enabled=True)
+                ov_applied = True
+                logger.info(
+                    "%s[TailOvershoot] Applied copy-only prefix filter | steps=%d keep_recent=%d rel_delta=%.5f max_delta=%.5f (exact prefix restored on save)",
+                    lp, p_steps_int, DEFAULT_OVERSHOOT_KEEP_RECENT,
+                    float(ov_stats.get("rel_delta", 0.0)), float(ov_stats.get("max_delta", 0.0)),
+                )
+            else:
+                logger.debug(
+                    "%s[TailOvershoot] Skipped (%s) | rel_delta=%.5f",
+                    lp, ov_stats.get("reason", "noop"), float(ov_stats.get("rel_delta", 0.0)),
+                )
+    if not ov_applied:
+        model = attach_prefix_restore_outer_wrapper(model, None, 0, enabled=False)
+
+    # Passively record this clip's pre-final Euler tail x0 forecasts for the next segment (0 extra NFE)
+    if record_tail_overshoot:
+        rec_steps = max(DEFAULT_OVERSHOOT_TAIL_STEPS, p_steps_int)
+        model = attach_tail_forecast_recorder_wrapper(model, TailForecastBuffer(tail_steps=rec_steps), enabled=True)
+    else:
+        model = attach_tail_forecast_recorder_wrapper(model, None, enabled=False)
+
     return model, out_cond, masked_latent, out_v, video_mask
 
 
@@ -749,6 +992,8 @@ def prepare_second_pass_from_ctx(
     p_steps = int(ctx.get("prefix_steps", 0) or 0)
     cfg = ctx.get("cfg") or KVCacheConfig()
 
+    appended_bridge_meta: Optional[Dict[str, Any]] = None
+    effective_keep_ticks = int(ctx.get("keep_ticks", 0) or 0)
     if is_bridge:
         lead_steps = int(ctx.get("lead_steps", 0) or 0)
         keep_steps = int(ctx.get("keep_steps", v2.shape[2]))
@@ -758,10 +1003,56 @@ def prepare_second_pass_from_ctx(
             v2[:, :, :lead_steps] = lv_hi_aligned.to(device=v2.device, dtype=v2.dtype)
             video_mask[:, :, :lead_steps] = 0.0
         rv_hi = ctx.get("right_video_hi")
-        if rv_hi is not None and keep_steps < v2.shape[2]:
+        rv_hi_aligned = None
+        if rv_hi is not None:
             rv_hi_aligned = resize_video_latent(rv_hi, target_h, target_w)
-            v2[:, :, keep_steps:] = rv_hi_aligned.to(device=v2.device, dtype=v2.dtype)
-            video_mask[:, :, keep_steps:] = 0.0
+            if keep_steps < v2.shape[2]:
+                need_r = int(v2.shape[2]) - keep_steps
+                rv_restore = rv_hi_aligned[:, :, :need_r]
+                v2[:, :, keep_steps:keep_steps + int(rv_restore.shape[2])] = rv_restore.to(device=v2.device, dtype=v2.dtype)
+                video_mask[:, :, keep_steps:keep_steps + int(rv_restore.shape[2])] = 0.0
+            elif keep_steps == int(v2.shape[2]) and ctx.get("append_right_for_pass2"):
+                rv_avail = int(rv_hi_aligned.shape[2])
+                if ctx.get("loop_mode") == "Seamless Loop" and ctx.get("use_loop_keyframe"):
+                    r_target = ((2 - keep_steps % 5) % 5) + 5
+                    if rv_avail < r_target:
+                        r_target = (2 - keep_steps % 5) % 5
+                    r_n = min(rv_avail, r_target) if r_target > 0 else min(rv_avail, 5)
+                else:
+                    valid_r = [k for k in range(1, rv_avail + 1) if (keep_steps + k) % 5 == 2]
+                    r_n = max(valid_r) if valid_r else rv_avail
+                if r_n > 0:
+                    v2 = torch.cat([v2, rv_hi_aligned[:, :, :r_n].to(device=v2.device, dtype=v2.dtype)], dim=2)
+                    video_mask = torch.cat(
+                        [video_mask, torch.zeros((1, 1, r_n, target_h, target_w), device=v2.device, dtype=torch.float32)],
+                        dim=2,
+                    )
+                    if a2 is not None:
+                        effective_keep_ticks = int(a2.shape[-1])
+                        full_ticks = int(round(latent_steps_to_pixel_frames(int(v2.shape[2])) * AUDIO_HZ / FPS))
+                        need_a = max(1, full_ticks - effective_keep_ticks)
+                        ra_src = ctx.get("right_audio_guide")
+                        if ra_src is not None and torch.is_tensor(ra_src) and int(ra_src.shape[-1]) > 0:
+                            take_a = min(need_a, int(ra_src.shape[-1]))
+                            ra_part = ra_src[..., :take_a].to(device=a2.device, dtype=a2.dtype)
+                            if take_a < need_a:
+                                pad = ra_part[..., -1:].expand(*ra_part.shape[:-1], need_a - take_a)
+                                ra_part = torch.cat([ra_part, pad], dim=-1)
+                        else:
+                            ra_part = torch.zeros((a2.shape[0], a2.shape[1], a2.shape[2], need_a), device=a2.device, dtype=a2.dtype)
+                        a2 = torch.cat([a2, ra_part], dim=-1)
+                    appended_bridge_meta = {
+                        "project": ctx.get("project_name"),
+                        "left_clip_id": ctx.get("left_clip_id") or "",
+                        "rejoin_clip_id": ctx.get("rejoin_clip_id") or "",
+                        "left_end_steps": ctx.get("left_end_steps"),
+                        "left_end_frames": ctx.get("left_end_frames"),
+                        "prefix_frames": int(ctx.get("prefix_frames") or 0),
+                        "keep_steps": keep_steps,
+                        "keep_frames": latent_steps_to_pixel_frames(keep_steps),
+                        "keep_ticks": effective_keep_ticks,
+                        "is_loop": bool(ctx.get("is_loop")),
+                    }
     elif p_steps > 0 and not ctx.get("is_initial"):
         tail_hi = ctx.get("source_video_tail_hi")
         if tail_hi is None and explicit_p2_ctx_v is not None and int(explicit_p2_ctx_v.shape[2]) >= p_steps:
@@ -799,7 +1090,7 @@ def prepare_second_pass_from_ctx(
                 audio_mask = torch.ones((1, 1, a2.shape[2], a2.shape[3]), device=a2.device, dtype=torch.float32)
                 if is_bridge:
                     lt = int(ctx.get("lead_ticks", 0) or 0)
-                    kt = int(ctx.get("keep_ticks", a2.shape[-1]))
+                    kt = effective_keep_ticks if effective_keep_ticks > 0 else int(a2.shape[-1])
                     if lt > 0:
                         audio_mask[..., :lt] = 0.0
                     if kt < a2.shape[-1]:
@@ -826,6 +1117,9 @@ def prepare_second_pass_from_ctx(
 
     out_latent = pack_av_latent(v2, a2, first_pass_latent)
     out_latent.pop(TWO_PASS_CTX_KEY, None)
+    out_latent.pop(TAIL_OVERSHOOT_KEY, None)
+    if appended_bridge_meta is not None and not out_latent.get("minimax_bridge"):
+        out_latent["minimax_bridge"] = appended_bridge_meta
     need_video_mask = bool(torch.amin(video_mask).item() < 1.0 - 1e-3)
     need_audio_mask = bool(audio_mask is not None and torch.amin(audio_mask).item() < 1.0 - 1e-3)
     if need_video_mask or need_audio_mask:
@@ -860,6 +1154,49 @@ def prepare_second_pass_from_ctx(
         lead_steps = int(ctx.get("lead_steps", 0) or 0)
         keep_steps = int(ctx.get("keep_steps", v2.shape[2]))
         tail_aug = max(0.0, min(0.25, float(getattr(cfg, "tail_noise_aug", 0.0) or 0.0)))
+        loop_mode = ctx.get("loop_mode", "Original")
+        right_phase = int(ctx.get("right_phase", 0) or 0) % 5
+        seamless_params = resolve_seamless_loop_params() if loop_mode == "Seamless Loop" else None
+        if loop_mode == "Seamless Loop" and ctx.get("use_loop_keyframe") and bool(out_cond) and keep_steps < int(v2.shape[2]):
+            keep_ticks = effective_keep_ticks
+            lead_ticks = int(ctx.get("lead_ticks", 0) or 0)
+            g_steps = int(ctx.get("loop_guide_steps", seamless_params["guide_steps"]))
+            use_ag = bool(ctx.get("loop_audio_guide", seamless_params["audio_guide"]))
+            use_left_anchor = bool(ctx.get("loop_left_anchor", seamless_params["left_anchor"]))
+            r_vid_guide = rv_hi_aligned if (rv_hi_aligned is not None and int(rv_hi_aligned.shape[2]) > 0) else v2[:, :, keep_steps:]
+            r_aud_ctx = ctx.get("right_audio_guide")
+            r_aud = (
+                r_aud_ctx
+                if (use_ag and r_aud_ctx is not None and torch.is_tensor(r_aud_ctx))
+                else (
+                    a2[..., keep_ticks:]
+                    if (use_ag and a2 is not None and 0 < keep_ticks < int(a2.shape[-1]))
+                    else None
+                )
+            )
+            l_vid = (
+                v2[:, :, :lead_steps]
+                if (use_left_anchor and lead_steps >= 2 and keep_steps - lead_steps >= 10)
+                else None
+            )
+            l_aud = (
+                a2[..., :lead_ticks]
+                if (l_vid is not None and use_ag and a2 is not None and 0 < lead_ticks <= int(a2.shape[-1]))
+                else None
+            )
+            out_cond = add_loop_keyframe(
+                out_cond,
+                r_vid_guide,
+                keep_steps,
+                left_video=l_vid,
+                right_audio=r_aud,
+                guide_steps=g_steps,
+                left_audio=l_aud,
+                left_guide_steps=2,
+                right_phase=right_phase,
+            )
+        elif ctx.get("use_loop_keyframe") and bool(out_cond) and keep_steps < int(v2.shape[2]):
+            out_cond = add_loop_keyframe(out_cond, v2[:, :, keep_steps:], keep_steps, right_phase=right_phase)
         spectral_clamp = max(0.0, min(1.0, float(getattr(cfg, "spectral_clamp_strength", 0.0) or 0.0)))
         feature_guard = max(0.0, min(1.0, float(getattr(cfg, "dit_feature_guard", 0.0) or 0.0)))
         ref_balance = max(1.0, min(2.5, float(getattr(cfg, "ref_lighting_balance", 1.0) or 1.0)))
@@ -874,10 +1211,12 @@ def prepare_second_pass_from_ctx(
             root_spec_p2 = root_spec_hi
         sink_mode_bridge = str(getattr(cfg, "anchor_sink_mode", "Off (Default)") or "Off (Default)")
         scene_root_hi = ctx.get("scene_root_hi")
-        if is_root_ref2v_enabled(sink_mode_bridge) and not has_external_video_reference(out_cond) and scene_root_hi is not None:
+        if (loop_mode == "Original" and is_root_ref2v_enabled(sink_mode_bridge)
+                and not has_external_video_reference(out_cond) and scene_root_hi is not None):
             sr_p2 = resize_video_latent(scene_root_hi, target_h, target_w)
             out_cond, _ = append_root_video_ref(out_cond, sr_p2, target_video=v2)
-        if tail_aug > 0.0 or spectral_clamp > 0.0 or feature_guard > 0.0 or ref_balance > 1.0 + 1e-4:
+        eff_bridge_ref_bal = 1.0 if loop_mode == "Seamless Loop" else ref_balance
+        if tail_aug > 0.0 or spectral_clamp > 0.0 or feature_guard > 0.0 or eff_bridge_ref_bal > 1.0 + 1e-4:
             out_model = attach_bridge_anchor_wrapper(
                 out_model,
                 clean_video_prefix=v2,
@@ -887,10 +1226,38 @@ def prepare_second_pass_from_ctx(
                 root_spectral_baseline=root_spec_p2,
                 spectral_clamp_strength=spectral_clamp,
                 dit_feature_guard=feature_guard,
-                ref_lighting_balance=ref_balance,
+                ref_lighting_balance=eff_bridge_ref_bal,
                 include_ref_img=False,
             )
-        if pass1_ended_clean and spectral_clamp <= 0.0 and lead_steps < keep_steps:
+        if loop_mode == "Seamless Loop" and lead_steps < keep_steps:
+            sp_conv = float(seamless_params["convergence_strength"])
+            sp_photo = float(seamless_params["photo_strength"])
+            eff_p2_conv = (1.0 + 0.5 * (sp_conv - 1.0)) if pass1_ended_clean else sp_conv
+            # Native SageAttention/FA K-steering on structural + lighting blocks + L->R photometric ramp.
+            if lead_steps > 0 and keep_steps < int(v2.shape[2]) and (eff_p2_conv > 1.0 + 1e-4 or ref_balance > 1.0 + 1e-4):
+                out_model = attach_loop_convergence_wrapper(
+                    out_model,
+                    lead_steps=lead_steps,
+                    keep_steps=keep_steps,
+                    strength=eff_p2_conv,
+                    lighting_balance=ref_balance,
+                )
+            if spectral_clamp <= 0.0 and keep_steps < int(v2.shape[2]) and sp_photo > 1e-4:
+                try:
+                    from comfy.patcher_extension import WrappersMP
+                    outer_key = WrappersMP.OUTER_SAMPLE
+                except ImportError:
+                    outer_key = "outer_sample"
+                outer_wrapper = make_bridge_outer_sample_wrapper(
+                    lead_steps=lead_steps,
+                    keep_steps=keep_steps,
+                    strength=sp_photo,
+                )
+                if hasattr(out_model, "add_wrapper_with_key"):
+                    out_model.add_wrapper_with_key(outer_key, "minimax_h3_bridge_calib_outer", outer_wrapper)
+                elif hasattr(out_model, "add_wrapper"):
+                    out_model.add_wrapper(outer_key, outer_wrapper)
+        elif loop_mode == "Original" and pass1_ended_clean and spectral_clamp <= 0.0 and lead_steps < keep_steps:
             left_is_p2 = ctx.get("left_hi_is_p2")
             right_is_p2 = ctx.get("right_hi_is_p2")
             has_left_ref = lead_steps > 0

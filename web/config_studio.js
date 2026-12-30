@@ -62,6 +62,7 @@ const CONFIG_I18N = {
         advDenoise: "前缀视频去噪重绘",
         maskCrop: "遮罩编辑 · 裁剪范围", maskAuto: "自动", maskFull: "全画面", maskFixed: "固定框",
         maskPolarity: "重绘区域", maskWhite: "白色", maskBlack: "黑色（反选）",
+        loopMode: "首尾循环", loopSeamless: "无缝回环 ★", loopOriginal: "原版", loopMask: "尾部 Mask", loopKeyframe: "Mask + 铆钉",
         mask_margin: "裁剪框比例", mask_expand: "遮罩扩张（像素）",
         mask_temporal_expand: "时间扩张（帧）", mask_feather: "回贴羽化（像素）",
         sumKeystone: "旧版 Keystone",
@@ -168,6 +169,7 @@ const CONFIG_I18N = {
         advDenoise: "Video Context Denoise",
         maskCrop: "Mask edit · Crop", maskAuto: "Auto", maskFull: "Full", maskFixed: "Fixed",
         maskPolarity: "Edit region", maskWhite: "White", maskBlack: "Black (invert)",
+        loopMode: "Loop", loopSeamless: "Seamless ★", loopOriginal: "Original", loopMask: "Tail mask", loopKeyframe: "Mask + keyframe",
         mask_margin: "Crop scale", mask_expand: "Expand (px)",
         mask_temporal_expand: "Temporal expansion (frames)", mask_feather: "Blend (px)",
         sumKeystone: "Legacy Keystone",
@@ -359,6 +361,7 @@ function setupCacheConfigWidget(node) {
         "spectral_clamp_strength",
         "dit_feature_guard",
         "ref_lighting_balance",
+        "loop_mode",
         "mask_crop", "mask_margin", "mask_expand", "mask_temporal_expand", "mask_feather", "mask_invert",
     ];
     managedNames.forEach(name => hideNativeConfigWidget(getWidget(name)));
@@ -704,6 +707,13 @@ function setupCacheConfigWidget(node) {
         { widget: "audio_tail_carryover", value: RAW_CARRY_MODES.full, labelKey: "advCarryFull" },
     ]);
 
+    const loopMode = getWidget("loop_mode") && createSegRow("loopMode", [
+        { widget: "loop_mode", value: "Seamless Loop", labelKey: "loopSeamless" },
+        { widget: "loop_mode", value: "Original", labelKey: "loopOriginal" },
+        { widget: "loop_mode", value: "Mask", labelKey: "loopMask" },
+        { widget: "loop_mode", value: "Mask + Keyframe", labelKey: "loopKeyframe" },
+    ]);
+
     const createAdvSliderRow = (widgetName, min, max, step, formatFn) => {
         const row = document.createElement("div");
         row.className = "minimax-cfg-seg-row";
@@ -870,7 +880,7 @@ function setupCacheConfigWidget(node) {
         if (denoise > 0.005) extraParts.push(tc("advSummaryDenoise", { v: denoise.toFixed(2) }));
         advMetaSpan.textContent = extraParts.join(" · ");
 
-        [segEngine, segAudioMode, segAudioCarry, crop, polarity].forEach(seg => {
+        [segEngine, segAudioMode, segAudioCarry, loopMode, crop, polarity].filter(Boolean).forEach(seg => {
             seg.labelEl.textContent = tc(seg.labelKey);
             seg.btns.forEach(({ btn, opt }) => {
                 btn.textContent = tc(opt.labelKey);
