@@ -1,5 +1,6 @@
 """Append decoded clips to disk and export without retaining the full IMAGE timeline."""
 
+import copy
 import json
 import os
 import re
@@ -29,10 +30,13 @@ def append_disk_clip(project_name, stream_name, images, audio=None, trim_frames=
         raise ValueError("Linked stream directories are not supported")
     os.makedirs(directory, exist_ok=True)
     manifest_path = os.path.join(directory, "manifest.json")
+    prev_manifest_exists = os.path.isfile(manifest_path)
     state = {"version": 1, "clips": [], "total_frames": 0}
-    if os.path.isfile(manifest_path):
+    if prev_manifest_exists:
         with open(manifest_path, encoding="utf-8") as source:
             state = json.load(source)
+    prev_state = copy.deepcopy(state)
+    created_segment = None
     if images is not None:
         images, audio = trim_images_and_audio(images, audio, trim_frames, fps)
         if images.shape[0] == 0:
@@ -50,37 +54,81 @@ def append_disk_clip(project_name, stream_name, images, audio=None, trim_frames=
         filename = f"segment_{uuid.uuid4().hex}.mkv"
         path = os.path.join(directory, filename)
         if not encode_images_to_mp4(images, path, fps, audio):
+            if os.path.exists(path):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
             raise RuntimeError("Segment encoding failed; stream manifest was not changed")
+        created_segment = path
         state["geometry"] = geometry
         state["clips"].append({"file": filename, "frames": int(images.shape[0])})
         state["total_frames"] += int(images.shape[0])
-        atomic_write_json(manifest_path, state)
 
     output_path = ""
-    if export:
-        if not state["clips"]:
-            raise ValueError("Cannot export an empty stream")
-        ffmpeg = shutil.which("ffmpeg")
-        if not ffmpeg:
-            raise RuntimeError("ffmpeg executable is required for disk stream export")
-        # Only generated local segment names are accepted in the concat manifest.
-        concat = os.path.join(directory, "concat.txt")
-        with open(concat, "w", encoding="utf-8") as target:
-            for clip in state["clips"]:
-                if not re.fullmatch(r"segment_[0-9a-f]{32}\.mkv", clip["file"]):
-                    raise ValueError("Invalid segment filename in stream manifest")
-                target.write(f"file '{clip['file']}'\n")
-                target.write(f"duration {clip['frames'] / state['geometry']['fps']:.12f}\n")
-        temp_output = os.path.join(directory, f"export_{uuid.uuid4().hex}.mp4")
-        command = [ffmpeg, "-v", "error", "-f", "concat", "-safe", "1", "-i", concat,
-                   "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", temp_output]
-        try:
-            subprocess.run(command, check=True, capture_output=True, timeout=3600)
+    concat_path = None
+    temp_output = None
+    manifest_committed = False
+    try:
+        if export:
+            if not state["clips"]:
+                raise ValueError("Cannot export an empty stream")
+            ffmpeg = shutil.which("ffmpeg")
+            if not ffmpeg:
+                raise RuntimeError("ffmpeg executable is required for disk stream export")
+            # Run concat with cwd=directory and relative filenames so special
+            # characters such as '#' in directory paths are not parsed as URI fragments.
+            concat_name = f"concat_{uuid.uuid4().hex}.txt"
+            concat_path = os.path.join(directory, concat_name)
+            temp_name = f"export_{uuid.uuid4().hex}.mp4"
+            temp_output = os.path.join(directory, temp_name)
+            with open(concat_path, "w", encoding="utf-8") as target:
+                for clip in state["clips"]:
+                    if not re.fullmatch(r"segment_[0-9a-f]{32}\.mkv", clip["file"]):
+                        raise ValueError("Invalid segment filename in stream manifest")
+                    target.write(f"file '{clip['file']}'\n")
+                    target.write(f"duration {clip['frames'] / state['geometry']['fps']:.12f}\n")
+            command = [ffmpeg, "-v", "error", "-f", "concat", "-safe", "1", "-i", concat_name,
+                       "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", temp_name]
+            subprocess.run(command, check=True, capture_output=True, timeout=3600, cwd=directory)
+            if os.path.exists(concat_path):
+                try:
+                    os.remove(concat_path)
+                except OSError:
+                    pass
+                concat_path = None
             output_path = os.path.join(directory, "video.mp4")
+
+        # Commit manifest before replacing video.mp4 so a manifest write failure never
+        # overwrites the previously exported video.mp4 with unindexed frames.
+        if images is not None:
+            atomic_write_json(manifest_path, state)
+            manifest_committed = True
+        if export and temp_output is not None:
             os.replace(temp_output, output_path)
-        finally:
-            if os.path.exists(temp_output):
-                os.remove(temp_output)
+            temp_output = None
+    except BaseException:
+        if manifest_committed:
+            try:
+                if prev_manifest_exists:
+                    atomic_write_json(manifest_path, prev_state)
+                elif os.path.exists(manifest_path):
+                    os.remove(manifest_path)
+            except OSError:
+                pass
+        if created_segment and os.path.exists(created_segment):
+            try:
+                os.remove(created_segment)
+            except OSError:
+                pass
+        raise
+    finally:
+        for cleanup_path in (temp_output, concat_path):
+            if cleanup_path and os.path.exists(cleanup_path):
+                try:
+                    os.remove(cleanup_path)
+                except OSError:
+                    pass
     return manifest_path, output_path, state["total_frames"]
 
 

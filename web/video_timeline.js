@@ -218,6 +218,108 @@ function formatTime(seconds) {
     return `${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}.${ms}`;
 }
 
+function selectNextUneditedTarget(meta, activeWindow, chunkLength) {
+    if (!meta) return null;
+    const chunks = Array.isArray(meta.chunks) ? meta.chunks : [];
+    const chunkLen = Math.max(16, parseInt(chunkLength || meta.chunk_length || 124, 10) || 124);
+
+    if (Array.isArray(meta.gaps)) {
+        const gaps = meta.gaps
+            .filter(g => g && Number(g.end_frame) > Number(g.start_frame))
+            .map(g => ({
+                start_frame: Number(g.start_frame),
+                end_frame: Number(g.end_frame),
+                chunk_index: g.chunk_index,
+            }))
+            .sort((a, b) => a.start_frame - b.start_frame);
+        if (gaps.length === 0) return null;
+
+        const curStart = Number(activeWindow?.startFrame ?? 0);
+        const curEnd = Number(activeWindow?.endFrame ?? 0);
+        let chosenGap = gaps.find(g => g.start_frame >= curEnd);
+        let sf;
+        if (chosenGap) {
+            sf = chosenGap.start_frame;
+        } else {
+            chosenGap = gaps.find(g => g.start_frame <= curStart && g.end_frame > curEnd);
+            if (chosenGap) {
+                sf = curEnd;
+            } else {
+                chosenGap = gaps[0];
+                sf = chosenGap.start_frame;
+            }
+        }
+        const ef = Math.min(chosenGap.end_frame, sf + chunkLen);
+        const matchedChunk = chunks.find(c => Number(c.start_frame) === sf && Number(c.end_frame) === ef);
+        if (matchedChunk) {
+            return { mode: "grid", chunkIndex: matchedChunk.chunk_index, startFrame: sf, endFrame: ef };
+        }
+        const containingChunk = chunks.find(c => Number(c.start_frame) <= sf && sf < Number(c.end_frame));
+        return {
+            mode: "custom",
+            chunkIndex: containingChunk ? containingChunk.chunk_index : (chosenGap.chunk_index ?? 0),
+            startFrame: sf,
+            endFrame: ef,
+        };
+    }
+
+    const activeIdx = parseInt(activeWindow?.chunkIndex ?? 0, 10) || 0;
+    let target = chunks.find(c => c.chunk_index > activeIdx && c.status !== "completed");
+    if (!target) {
+        target = chunks.find(c => c.status !== "completed");
+    }
+    if (!target) return null;
+    return {
+        mode: "grid",
+        chunkIndex: target.chunk_index,
+        startFrame: Number(target.start_frame),
+        endFrame: Number(target.end_frame),
+    };
+}
+
+function findLinkedTimelineNodes(sourceNode, targetType, projectName, graph) {
+    const g = graph || sourceNode?.graph || app?.graph;
+    if (!g || !Array.isArray(g._nodes)) return [];
+    const results = new Set();
+    const links = g.links || {};
+    const getLink = (id) => (typeof links.get === "function" ? links.get(id) : links[id]);
+    const getProject = (n) => {
+        const w = n?.widgets?.find(item => item.name === "project_name");
+        return w ? String(w.value || "").trim() : "";
+    };
+
+    if (sourceNode) {
+        for (const inp of sourceNode.inputs || []) {
+            if (inp?.link == null) continue;
+            const link = getLink(inp.link);
+            if (!link) continue;
+            const origin = g._nodes.find(n => n.id === link.origin_id);
+            if (origin && origin.type === targetType) results.add(origin);
+        }
+        for (const out of sourceNode.outputs || []) {
+            for (const linkId of out?.links || []) {
+                const link = getLink(linkId);
+                if (!link) continue;
+                const dest = g._nodes.find(n => n.id === link.target_id);
+                if (dest && dest.type === targetType) results.add(dest);
+            }
+        }
+    }
+
+    const wantedProj = String(projectName || "").trim();
+    if (wantedProj && results.size === 0) {
+        for (const candidate of g._nodes) {
+            if (candidate && candidate !== sourceNode && candidate.type === targetType) {
+                const candProj = getProject(candidate);
+                if (!candProj || candProj === wantedProj) {
+                    results.add(candidate);
+                }
+            }
+        }
+    }
+    return Array.from(results);
+}
+
 app.registerExtension({
     name: "MiniMaxH3.VideoTimeline",
 
@@ -262,7 +364,8 @@ app.registerExtension({
                 if (this._onExecutedHook) {
                     this._onExecutedHook(message);
                 }
-                if (this._refreshTimeline) {
+                const hasFreshMeta = Boolean(message?.timeline_state?.[0]?.meta);
+                if (!hasFreshMeta && this._refreshTimeline) {
                     this._refreshTimeline();
                 }
                 return r;
@@ -1070,9 +1173,25 @@ function setupTimelineWidget(node, nodeTypeName) {
             bgTrack.className = "minimax-custom-track-bg";
             blocksBar.appendChild(bgTrack);
 
-            // 2. Render all completed chunks proportionally
+            // 2. Render all completed edits (or grid chunks for legacy meta) proportionally
             const completedChunks = chunks.filter(c => c.status === "completed");
-            completedChunks.forEach(c => {
+            const editEntries = Array.isArray(cachedMeta.edits) && cachedMeta.edits.length > 0
+                ? cachedMeta.edits
+                : null;
+            const completedRegions = editEntries
+                ? editEntries.map((e, i) => ({
+                    start_frame: e.start_frame,
+                    end_frame: e.end_frame,
+                    label: `${e.start_frame}~${e.end_frame}`,
+                    chunk_index: chunks.find(c => c.start_frame === e.start_frame && c.end_frame === e.end_frame)?.chunk_index ?? i,
+                }))
+                : completedChunks.map(c => ({
+                    start_frame: c.start_frame,
+                    end_frame: c.end_frame,
+                    label: `#${c.chunk_index}`,
+                    chunk_index: c.chunk_index,
+                }));
+            completedRegions.forEach(c => {
                 const sf = Math.max(0, Math.min(c.start_frame, totalFrames));
                 const ef = Math.max(sf, Math.min(c.end_frame, totalFrames));
                 const leftPct = (sf / totalFrames) * 100;
@@ -1082,7 +1201,7 @@ function setupTimelineWidget(node, nodeTypeName) {
                 cBlock.className = "minimax-custom-completed-block";
                 cBlock.style.left = `${leftPct}%`;
                 cBlock.style.width = `${widthPct}%`;
-                cBlock.innerText = `#${c.chunk_index}`;
+                cBlock.innerText = c.label;
                 cBlock.title = tl("customCompletedTitle", {
                     idx: c.chunk_index,
                     sf,
@@ -1136,7 +1255,7 @@ function setupTimelineWidget(node, nodeTypeName) {
             blocksBar.appendChild(selBand);
 
             // Check if curSf is magnetically snapped to previous end
-            const isSnapped = completedChunks.some(c => c.end_frame === curSf) || curSf === 0;
+            const isSnapped = completedRegions.some(c => c.end_frame === curSf) || curSf === 0;
 
             if (details) {
                 const snapBadge = isSnapped ? tl("snapBadge") : "";
@@ -1351,22 +1470,43 @@ function setupTimelineWidget(node, nodeTypeName) {
         const chunkIndexWidget = node.widgets?.find(w => w.name === "chunk_index");
         if (!chunkIndexWidget || !cachedMeta) return;
 
-        const chunks = cachedMeta.chunks || [];
-        const activeIdx = parseInt(chunkIndexWidget.value || 0, 10);
-
-        let target = chunks.find(c => c.chunk_index > activeIdx && c.status !== "completed");
-        if (!target) {
-            target = chunks.find(c => c.status !== "completed");
-        }
+        const modeWidget = node.widgets?.find(w => w.name === "slice_mode");
+        const startWidget = node.widgets?.find(w => w.name === "custom_start_frame");
+        const endWidget = node.widgets?.find(w => w.name === "custom_end_frame");
+        const chunkLenWidget = node.widgets?.find(w => w.name === "chunk_length");
+        const activeWindow = {
+            ...getActiveWindow(),
+            chunkIndex: parseInt(chunkIndexWidget.value || 0, 10),
+        };
+        const target = selectNextUneditedTarget(cachedMeta, activeWindow, chunkLenWidget?.value);
 
         if (target) {
-            chunkIndexWidget.value = target.chunk_index;
-            if (chunkIndexWidget.callback) chunkIndexWidget.callback(target.chunk_index);
-            const modeWidget = node.widgets?.find(w => w.name === "slice_mode");
-            if (modeWidget) modeWidget.value = "Auto Chunk Grid (网格切分)";
+            if (target.mode === "grid") {
+                chunkIndexWidget.value = target.chunkIndex;
+                if (chunkIndexWidget.callback) chunkIndexWidget.callback(target.chunkIndex);
+                if (modeWidget) {
+                    modeWidget.value = "Auto Chunk Grid (网格切分)";
+                    if (modeWidget.callback) modeWidget.callback(modeWidget.value);
+                }
+            } else {
+                if (modeWidget) {
+                    modeWidget.value = "Custom Range (自由区间)";
+                    if (modeWidget.callback) modeWidget.callback(modeWidget.value);
+                }
+                if (startWidget) {
+                    startWidget.value = target.startFrame;
+                    if (startWidget.callback) startWidget.callback(target.startFrame);
+                }
+                if (endWidget) {
+                    endWidget.value = target.endFrame;
+                    if (endWidget.callback) endWidget.callback(target.endFrame);
+                }
+                chunkIndexWidget.value = target.chunkIndex;
+                if (chunkIndexWidget.callback) chunkIndexWidget.callback(target.chunkIndex);
+            }
             if (videoEl) {
                 isSeeking = true;
-                videoEl.currentTime = target.start_frame / (cachedMeta.fps || 24.0);
+                videoEl.currentTime = target.startFrame / (cachedMeta.fps || 24.0);
                 videoEl.play();
             }
             renderTimeline();
@@ -1396,15 +1536,50 @@ function setupTimelineWidget(node, nodeTypeName) {
         }
     }
 
+    node._applyTimelineMeta = (meta) => {
+        if (meta && typeof meta === "object") {
+            cachedMeta = meta;
+            renderTimeline();
+        }
+    };
+
+    node._runAutoAdvance = () => {
+        if (!isSlicer) return;
+        const autoAdv = node.widgets?.find(w => w.name === "auto_advance")?.value || "";
+        if (autoAdv.includes("Next Chunk") || autoAdv.includes("顺序下一段")) {
+            console.log("[MiniMax Timeline] Auto-advancing chunk index (+1)...");
+            advanceChunk(1);
+        } else if (autoAdv.includes("Next Unedited") || autoAdv.includes("下一未编辑")) {
+            console.log("[MiniMax Timeline] Auto-jumping to next unedited chunk...");
+            jumpToNextUnedited();
+        }
+    };
+
+    node._onReassemblerSaved = (payload) => {
+        if (!isSlicer) return;
+        if (payload?.meta) {
+            node._applyTimelineMeta(payload.meta);
+        }
+        node._runAutoAdvance();
+    };
+
     node._onExecutedHook = (message) => {
+        const payload = message?.timeline_state?.[0];
+        if (payload?.meta) {
+            node._applyTimelineMeta(payload.meta);
+        }
+        const projectName = payload?.project_name || getResolvedProjectName();
         if (isSlicer) {
-            const autoAdv = node.widgets?.find(w => w.name === "auto_advance")?.value || "";
-            if (autoAdv.includes("Next Chunk") || autoAdv.includes("顺序下一段")) {
-                console.log("[MiniMax Timeline] Auto-advancing chunk index (+1)...");
-                advanceChunk(1);
-            } else if (autoAdv.includes("Next Unedited") || autoAdv.includes("下一未编辑")) {
-                console.log("[MiniMax Timeline] Auto-jumping to next unedited chunk...");
-                jumpToNextUnedited();
+            const paired = findLinkedTimelineNodes(node, "MiniMaxVideoPatchReassembler", projectName, node.graph);
+            if (paired.length === 0) {
+                node._runAutoAdvance();
+            }
+        } else if (payload?.saved !== false) {
+            const slicers = findLinkedTimelineNodes(node, "MiniMaxVideoChunkSlicer", projectName, node.graph);
+            for (const slicerNode of slicers) {
+                if (typeof slicerNode._onReassemblerSaved === "function") {
+                    slicerNode._onReassemblerSaved(payload || { project_name: projectName });
+                }
             }
         }
     };

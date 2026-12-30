@@ -902,18 +902,18 @@ def _decode_contiguous_scene_slice(
                                     steps=int(ring_seam_steps),
                                     seed=int(ring_seam_seed),
                                 )
+                            pending_lead_v_frames = 0
                             if is_self_loop:
                                 take_lead_v = 5
                                 lead_halo_v_tensor = combined_v[:, :, -take_lead_v:].clone()
-                                lead_halo_v_frames = latent_steps_to_pixel_frames(take_lead_v)
-                                if combined_a is not None and int(combined_a.shape[-1]) > 0:
+                                pending_lead_v_frames = latent_steps_to_pixel_frames(take_lead_v)
+                                if combined_a is not None and rj_a is not None and int(combined_a.shape[-1]) > 0:
                                     take_lead_a = min(
                                         int(audio_chunk_halo_ticks),
                                         int(combined_a.shape[-1]),
-                                        max(1, int(round(lead_halo_v_frames * AUDIO_HZ / FPS))),
+                                        max(1, int(round(pending_lead_v_frames * AUDIO_HZ / FPS))),
                                     )
                                     lead_halo_a_tensor = combined_a[..., -take_lead_a:].clone()
-                                    lead_halo_a_ticks = take_lead_a
 
                             avail_v = int(rj_v.shape[2]) - rj_skip
                             take_v = min(5, avail_v)
@@ -924,6 +924,7 @@ def _decode_contiguous_scene_slice(
                                     halo_v = rj_v[:, :, rj_skip:rj_skip + take_v].to(combined_v)
                                 if lead_halo_v_tensor is not None:
                                     combined_v = torch.cat([lead_halo_v_tensor, combined_v, halo_v], dim=2)
+                                    lead_halo_v_frames = pending_lead_v_frames
                                 else:
                                     combined_v = torch.cat([combined_v, halo_v], dim=2)
                                 tail_halo_v_steps = take_v
@@ -940,11 +941,13 @@ def _decode_contiguous_scene_slice(
                                         halo_a = rj_a[..., rj_skip_a:rj_skip_a + take_a].to(combined_a)
                                     if lead_halo_a_tensor is not None:
                                         combined_a = torch.cat([lead_halo_a_tensor, combined_a, halo_a], dim=-1)
+                                        lead_halo_a_ticks = int(lead_halo_a_tensor.shape[-1])
                                     else:
                                         combined_a = torch.cat([combined_a, halo_a], dim=-1)
                                     tail_halo_a_ticks = take_a
                                 elif lead_halo_a_tensor is not None:
                                     combined_a = torch.cat([lead_halo_a_tensor, combined_a], dim=-1)
+                                    lead_halo_a_ticks = int(lead_halo_a_tensor.shape[-1])
                             closed_loop = bool(is_self_loop and tail_halo_v_steps)
                             logger.info(
                                 "[Lineage Decode] Applied %s Halo from bridge_rejoin '%s' (lead=%df, tail=%d steps).",

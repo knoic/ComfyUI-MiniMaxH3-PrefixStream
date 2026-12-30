@@ -9,6 +9,7 @@ Exposes:
 """
 
 import os
+import copy
 import json
 import logging
 from typing import Dict, Any, Tuple, Optional, List
@@ -2719,8 +2720,21 @@ def _stat_timeline_state_sig(project_name: str) -> str:
         sig_parts = [
             os.path.normcase(os.path.abspath(tl_dir)),
             f"meta={_stat_path_sig(os.path.join(tl_dir, 'session_meta.json'))}",
-            f"master={_stat_path_sig(os.path.join(tl_dir, 'master_assembled.safetensors'))}",
         ]
+        if os.path.isdir(tl_dir):
+            master_entries = []
+            with os.scandir(tl_dir) as it:
+                for entry in it:
+                    if (
+                        entry.is_file(follow_symlinks=False)
+                        and entry.name.startswith("master")
+                        and entry.name.endswith(".safetensors")
+                    ):
+                        st = entry.stat(follow_symlinks=False)
+                        master_entries.append((entry.name, st.st_mtime_ns, st.st_size))
+            sig_parts.append(f"masters={sorted(master_entries)}")
+        else:
+            sig_parts.append("no_masters")
         patches_dir = os.path.join(tl_dir, "patches")
         if os.path.isdir(patches_dir):
             entries = []
@@ -4347,22 +4361,35 @@ class MiniMaxVideoChunkSlicerNode:
             "loaded_height": cur_h,
         }
 
-        return (
-            chunk_imgs,
-            chunk_aud,
-            ctx,
-            video_info,
-            preview_card,
-            float(effective_fps),
-            cur_f,
-            info,
-            prev_last_frame,
-            prev_ref_frames,
-            prev_edited_last_frame,
-            prev_orig_last_frame,
-            prev_edited_ref_frames,
-            prev_orig_ref_frames,
-        )
+        return {
+            "ui": {
+                "timeline_state": [{
+                    "role": "slicer",
+                    "project_name": session.project_name,
+                    "chunk_index": int(ctx["chunk_index"]),
+                    "start_frame": int(ctx["start_frame"]),
+                    "end_frame": int(ctx["end_frame"]),
+                    "auto_advance": auto_advance,
+                    "meta": copy.deepcopy(session.meta),
+                }]
+            },
+            "result": (
+                chunk_imgs,
+                chunk_aud,
+                ctx,
+                video_info,
+                preview_card,
+                float(effective_fps),
+                cur_f,
+                info,
+                prev_last_frame,
+                prev_ref_frames,
+                prev_edited_last_frame,
+                prev_orig_last_frame,
+                prev_edited_ref_frames,
+                prev_orig_ref_frames,
+            ),
+        }
 
 
 class MiniMaxVideoPatchReassemblerNode:
@@ -4393,6 +4420,7 @@ class MiniMaxVideoPatchReassemblerNode:
     RETURN_NAMES = ("output_images", "output_audio", "is_all_completed", "timeline_summary")
     FUNCTION = "reassemble_patch"
     CATEGORY = "MiniMaxH3/VideoEdit"
+    OUTPUT_NODE = True
 
     @classmethod
     def IS_CHANGED(
@@ -4445,11 +4473,14 @@ class MiniMaxVideoPatchReassemblerNode:
         # Decide output
         if "Current Patch Only" in output_mode:
             out_imgs = edited_images
-            raw_aud = edited_audio or (session.master_audio if session.master_audio else None)
+            if isinstance(edited_audio, dict) and "waveform" in edited_audio:
+                raw_aud = edited_audio
+            else:
+                raw_aud = session.get_range_audio(start_frame, end_frame)
         else:
             # Output master assembled frames
             out_imgs = session.get_assembled_frames()
-            raw_aud = session.master_audio
+            raw_aud = session.get_assembled_audio()
 
         fps = float(session.meta.get("fps", 24.0))
         dur_samples = int(round(out_imgs.shape[0] / fps * 44100))
@@ -4475,7 +4506,20 @@ class MiniMaxVideoPatchReassemblerNode:
                 f"\n⚠️ 尚未完成/漏编辑分段: {gap_desc}"
             )
 
-        return (out_imgs, out_aud, is_all_done, status_text)
+        return {
+            "ui": {
+                "timeline_state": [{
+                    "role": "reassembler",
+                    "project_name": session.project_name,
+                    "saved": bool(save_to_session),
+                    "chunk_index": int(chunk_index),
+                    "start_frame": int(start_frame),
+                    "end_frame": int(end_frame),
+                    "meta": copy.deepcopy(session.meta),
+                }]
+            },
+            "result": (out_imgs, out_aud, is_all_done, status_text),
+        }
 
 
 class MiniMaxLoopTakeSelectorNode:
