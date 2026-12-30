@@ -34,6 +34,8 @@ def _is_library_clip_video(target: str) -> bool:
     if len(parts) != 3:
         return False
     _project_name, clip_id, filename = parts
+    if not _project_name or _project_name in (".", ".."):
+        return False
     if not clip_id or clip_id in (".", ".."):
         return False
     if any(not (c.isalnum() or c in "_-") for c in clip_id):
@@ -86,11 +88,11 @@ def validate_video_path(file_path: str) -> str:
     """
     import folder_paths
 
-    if not file_path:
-        raise ValueError("Empty video path")
+    if not file_path or not isinstance(file_path, str) or "\x00" in file_path:
+        raise ValueError("Invalid video path")
     target = os.path.realpath(file_path)
     normalized = os.path.normcase(target)
-    if not normalized.endswith(VIDEO_EXTENSIONS):
+    if not normalized.lower().endswith(VIDEO_EXTENSIONS):
         raise ValueError("Unsupported video extension")
     allowed_directories = [folder_paths.get_input_directory(), folder_paths.get_output_directory()]
     for directory in allowed_directories:
