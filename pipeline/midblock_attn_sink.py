@@ -40,6 +40,7 @@ try:
         attach_override_compat_attrs,
         call_attention_fallback,
         extract_block_preferred_attentions,
+        is_anchor_lighting_override,
         pause_malloc_graph,
         resolve_head_chunks,
     )
@@ -55,6 +56,7 @@ except (ImportError, ValueError):
         attach_override_compat_attrs,
         call_attention_fallback,
         extract_block_preferred_attentions,
+        is_anchor_lighting_override,
         pause_malloc_graph,
         resolve_head_chunks,
     )
@@ -561,7 +563,7 @@ def attach_midblock_attn_sink_wrapper(
 
     # When unified_split_av=True, this override subsumes blocks 31-47 cleanly (avoiding double reweighting).
     if enabled and unified_split_av:
-        while prev_ov is not None and getattr(prev_ov, "_minimax_h3_lighting_override", False):
+        while is_anchor_lighting_override(prev_ov):
             prev_ov = getattr(prev_ov, "_minimax_prev_override", None)
 
     try:
@@ -592,7 +594,9 @@ def attach_midblock_attn_sink_wrapper(
     active_blocks = early_set | mid_set | late_set
 
     call_state: Dict[str, Any] = {"block_idx": 0}
-    head_cache: Dict[int, torch.Tensor] = {}
+    block_cache: Dict[int, torch.Tensor] = {}
+    active_key = "minimax_h3_ref_lighting_active"
+    lse_disabled: Dict[str, Any] = {"flag": False}
     p_steps = int(prefix_steps)
     p_bal = float(balance)
     p_tscale = float(tail_scale)
@@ -661,7 +665,8 @@ def attach_midblock_attn_sink_wrapper(
             or mask is not None
             or q.ndim != 4
             or int(q.shape[0]) != 1
-            or not t_opts.get("minimax_h3_ref_lighting_active", False)
+            or not t_opts.get(active_key, False)
+            or lse_disabled.get("flag", False)
         ):
             return _fallback(
                 func, q, k, v, heads,
@@ -734,14 +739,13 @@ def attach_midblock_attn_sink_wrapper(
                     ki_role = r2v_i if (r2v_i is not None and r2v_i.numel() > 0) else char_i
                     roles_bal = None
                     if ki_role is not None and p_steps >= 3:
-                        cache_key = (b_idx, h_all, int(q.shape[2]))
-                        cached = head_cache.get(cache_key)
+                        cached = block_cache.get(b_idx)
                         if cached is None or cached.device != device or int(cached.shape[1]) != h_all:
                             cached = _classify_head_forcing_balances(
                                 q, k, v, ki_role, ci_tail, ci_clean, q_range,
                                 anchor_bal=2.0, memory_bal=1.5, local_bal=1.0,
                             )
-                            head_cache[cache_key] = cached
+                            block_cache[b_idx] = cached
                         roles_bal = cached
 
                     base_r2v = ref2v_bal_early if is_early else (ref2v_bal_late if is_late else ref2v_bal_mid)
@@ -930,13 +934,15 @@ def attach_midblock_attn_sink_wrapper(
             or kwargs.get("mask", None) is not None
             or q.ndim != 4
             or int(q.shape[0]) != 1
-            or not t_opts.get("minimax_h3_ref_lighting_active", False)
+            or not t_opts.get(active_key, False)
+            or lse_disabled.get("flag", False)
         )
         if is_pt and explicit_b is None and seq_ok:
             call_state["block_idx"] = b_idx + 1
         return is_pt, b_idx
 
     _override._minimax_h3_midblock_override = True
+    _override._minimax_h3_lighting_override = True
     _override._minimax_prev_override = prev_ov
     attach_override_compat_attrs(
         _override,

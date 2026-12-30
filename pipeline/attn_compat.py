@@ -304,20 +304,50 @@ def resolve_block_index_and_check_seq(
     return b_idx, True
 
 
+def is_anchor_lighting_override(ov: Any) -> bool:
+    """True only for `anchor_sink._make_lighting_attn_override`, never sibling hooks sharing FastStream's marker."""
+    if ov is None:
+        return False
+    if getattr(ov, "_minimax_h3_anchor_lighting_override", False):
+        return True
+    if not getattr(ov, "_minimax_h3_lighting_override", False):
+        return False
+    return not (
+        getattr(ov, "_minimax_h3_loop_override", False)
+        or getattr(ov, "_minimax_h3_midblock_override", False)
+        or getattr(ov, "_minimax_h3_onetake_attn_override", False)
+        or getattr(ov, "_minimax_h3_v2a_decouple", False)
+    )
+
+
 def make_kv_steering_override(
     prev_override: Optional[Callable],
     block_prefs: Optional[Dict[int, Callable]],
     steer_fn: Callable[[Any, Any, Any, int, Dict[str, Any]], Tuple[Optional[Any], Optional[Any], Optional[int]]],
+    *,
+    faststream_active_blocks: Optional[Any] = None,
+    faststream_active_key: Optional[str] = None,
+    faststream_block_cache: Optional[Dict[int, Any]] = None,
+    faststream_lse_disabled: Optional[Dict[str, Any]] = None,
 ) -> Callable:
     """Build a backend-agnostic `optimized_attention_override` around `steer_fn`.
 
     `steer_fn(q, k, v, heads, kwargs)` returns `(k_new, v_new, b_idx)` where `None`
     or identity means unmodified. When safe, attaches `.container_function` peeking
     raw tensors without consuming `q_c` so Comfy Kitchen INT8 prequantization keeps
-    its peak-VRAM savings even on steered blocks.
+    its peak-VRAM savings even on steered blocks. When `faststream_active_blocks`
+    and `faststream_active_key` are supplied, exposes the closure variables and
+    marker expected by `ComfyUI-H3-FastStream` so inactive blocks keep native
+    sparse/dense INT8 fast paths.
     """
+    active_blocks = faststream_active_blocks
+    active_key = faststream_active_key
+    block_cache = faststream_block_cache
+    lse_disabled = faststream_lse_disabled
 
     def _override(func, q, k, v, heads, *args, **kwargs):
+        if active_key == "":
+            return block_cache, active_blocks, lse_disabled
         k_new, v_new, b_idx = steer_fn(q, k, v, heads, kwargs)
         return call_attention_fallback(
             func,
@@ -331,6 +361,10 @@ def make_kv_steering_override(
             b_idx=b_idx,
             **kwargs,
         )
+
+    if isinstance(active_blocks, (set, frozenset)) and isinstance(active_key, str):
+        _override._minimax_h3_lighting_override = True  # type: ignore[attr-defined]
+        _override._minimax_prev_override = prev_override  # type: ignore[attr-defined]
 
     dispatch = resolve_container_dispatch(prev_override, block_prefs)
     container_override = None

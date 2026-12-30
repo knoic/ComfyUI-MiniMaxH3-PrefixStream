@@ -861,6 +861,29 @@ class TestTwoPass(unittest.TestCase):
         self.assertEqual(r1["12"]["inputs"]["latent"], ["4", 0])
         self.assertEqual(r1["12"]["inputs"]["clip_context"], ["1", 6])
 
+        # bridge_selection (tail_connect / two-sided regenerate) must still honor pass1_only,
+        # while keeping pass2_only guarded (upgrade applies to a single clip, not a new bridge).
+        bridge_json = json.dumps({"mode": "tail_connect", "project": "P", "left_clip_id": "a", "rejoin_clip_id": "a"})
+        gb1 = {k: dict(v, inputs=dict(v["inputs"])) for k, v in base_graph.items()}
+        gb1["1"]["inputs"]["bridge_selection"] = bridge_json
+        gb1["1"]["inputs"]["sampling_stage"] = "pass1_only"
+        rb1 = route_storyboard_prompt({"prompt": gb1})["prompt"]
+        self.assertNotIn("6", rb1)
+        self.assertNotIn("8", rb1)
+        self.assertNotIn("5", rb1)
+        self.assertEqual(rb1["9"]["inputs"]["curr_latent"], ["4", 0])
+        self.assertEqual(rb1["9"]["inputs"]["clip_context"], ["1", 6])
+        self.assertEqual(rb1["12"]["inputs"]["latent"], ["4", 0])
+        self.assertEqual(rb1["12"]["inputs"]["clip_context"], ["1", 6])
+
+        gb2 = {k: dict(v, inputs=dict(v["inputs"])) for k, v in base_graph.items()}
+        gb2["1"]["inputs"]["bridge_selection"] = bridge_json
+        gb2["1"]["inputs"]["sampling_stage"] = "pass2_only"
+        rb2 = route_storyboard_prompt({"prompt": gb2})["prompt"]
+        self.assertIn("4", rb2)
+        self.assertIn("6", rb2)
+        self.assertIn("8", rb2)
+
         g2 = {k: dict(v, inputs=dict(v["inputs"])) for k, v in base_graph.items()}
         g2["1"]["inputs"]["sampling_stage"] = "pass2_only"
         r2 = route_storyboard_prompt({"prompt": g2})["prompt"]

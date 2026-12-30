@@ -438,6 +438,9 @@ DEFAULT_OT_CHAR_AC_BAL: float = 1.35
 DEFAULT_OT_REF2A_BAL: float = 1.12
 
 
+ONETAKE_ATTN_ACTIVE_KEY = "minimax_h3_onetake_attn_active"
+
+
 def attach_onetake_seam_identity_attn_wrapper(
     model_patcher: Any,
     prefix_steps: int,
@@ -473,18 +476,26 @@ def attach_onetake_seam_identity_attn_wrapper(
     had_ot = bool(prev_ov is not None and getattr(prev_ov, "_minimax_h3_onetake_attn_override", False))
     while prev_ov is not None and getattr(prev_ov, "_minimax_h3_onetake_attn_override", False):
         prev_ov = getattr(prev_ov, "_minimax_prev_override", None)
+    try:
+        from .attn_compat import is_anchor_lighting_override
+    except (ImportError, ValueError):
+        from pipeline.attn_compat import is_anchor_lighting_override
+
     if enabled:
         # Subsume lighting override cleanly so blocks 31-47 aren't double-processed
-        while prev_ov is not None and getattr(prev_ov, "_minimax_h3_lighting_override", False):
+        while is_anchor_lighting_override(prev_ov):
             prev_ov = getattr(prev_ov, "_minimax_prev_override", None)
 
     p_steps = int(prefix_steps or 0)
     if not enabled or p_steps < 3:
-        if had_ot:
-            if prev_ov is not None:
-                topts["optimized_attention_override"] = prev_ov
-            else:
-                topts.pop("optimized_attention_override", None)
+        had_key = ONETAKE_ATTN_ACTIVE_KEY in topts
+        if had_ot or had_key:
+            topts[ONETAKE_ATTN_ACTIVE_KEY] = False
+            if had_ot:
+                if prev_ov is not None:
+                    topts["optimized_attention_override"] = prev_ov
+                else:
+                    topts.pop("optimized_attention_override", None)
             cloned.model_options["transformer_options"] = topts
         return cloned
 
@@ -511,9 +522,11 @@ def attach_onetake_seam_identity_attn_wrapper(
 
     seam_set = set(int(b) for b in seam_blocks)
     id_set = set(int(b) for b in id_blocks)
-    active_set = seam_set | id_set
+    active_blocks = seam_set | id_set
+    active_key = ONETAKE_ATTN_ACTIVE_KEY
     p_seam_n = max(1, int(seam_steps))
-    head_cache: Dict[int, torch.Tensor] = {}
+    block_cache: Dict[int, torch.Tensor] = {}
+    lse_disabled: Dict[str, Any] = {"flag": False}
     block_prefs = extract_block_preferred_attentions(cloned)
 
     def _fallback(func, q, k, v, heads, *args, b_idx: Optional[int] = None, **kwargs):
@@ -540,11 +553,13 @@ def attach_onetake_seam_identity_attn_wrapper(
         explicit_b = t_opts.get("block_index", None)
         if (
             explicit_b is None
-            or int(explicit_b) not in active_set
+            or int(explicit_b) not in active_blocks
             or not skip_reshape
             or mask is not None
             or q.ndim != 4
             or int(q.shape[0]) != 1
+            or not t_opts.get(active_key, True)
+            or lse_disabled.get("flag", False)
         ):
             return _fallback(
                 func, q, k, v, heads,
@@ -608,8 +623,7 @@ def attach_onetake_seam_identity_attn_wrapper(
                 # Head-role gating for AC-only character sheet boost (local motion heads stay gentle 1.04)
                 char_bal_h = None
                 if do_id and char_i is not None and char_i.numel() > 0 and body_q1 > body_q0:
-                    cache_key = (b_idx, h_all, int(q.shape[2]))
-                    cached = head_cache.get(cache_key)
+                    cached = block_cache.get(b_idx)
                     if cached is None or cached.device != dev or int(cached.shape[1]) != h_all:
                         cached = _classify_head_forcing_balances(
                             q, k, v, char_i, ci_tail, ci_early, (body_q0, body_q1),
@@ -617,7 +631,7 @@ def attach_onetake_seam_identity_attn_wrapper(
                             memory_bal=float(char_ac_balance),
                             local_bal=1.04,
                         )
-                        head_cache[cache_key] = cached
+                        block_cache[b_idx] = cached
                     char_bal_h = cached
 
                 # Audio Ref2A boost on mid/late blocks (never touches seam audio!)
@@ -734,15 +748,18 @@ def attach_onetake_seam_identity_attn_wrapper(
         b_idx = int(explicit_b) if explicit_b is not None else None
         is_pt = (
             b_idx is None
-            or b_idx not in active_set
+            or b_idx not in active_blocks
             or not kwargs.get("skip_reshape", False)
             or kwargs.get("mask", None) is not None
             or q.ndim != 4
             or int(q.shape[0]) != 1
+            or not t_opts.get(active_key, True)
+            or lse_disabled.get("flag", False)
         )
         return is_pt, b_idx
 
     _override._minimax_h3_onetake_attn_override = True
+    _override._minimax_h3_lighting_override = True
     _override._minimax_prev_override = prev_ov
     attach_override_compat_attrs(
         _override,
@@ -750,6 +767,7 @@ def attach_onetake_seam_identity_attn_wrapper(
         block_prefs=block_prefs,
         passthrough_predicate=_passthrough_pred,
     )
+    topts[ONETAKE_ATTN_ACTIVE_KEY] = True
     topts["optimized_attention_override"] = _override
     cloned.model_options["transformer_options"] = topts
     logger.info(

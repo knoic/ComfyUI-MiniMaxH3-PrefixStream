@@ -26,16 +26,24 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from pipeline.anchor_sink import _attach_lighting_block_attention_patches, _make_lighting_attn_override
+from pipeline.anchor_sink import (
+    _attach_lighting_block_attention_patches,
+    _make_lighting_attn_override,
+    clear_anchor_sink_patches,
+)
 from pipeline.av_decouple_attn import AV_DECOUPLE_WRAPPER_KEY, attach_v2a_decouple_wrapper
 from pipeline.loop_guidance import (
     LOOP_CONVERGENCE_ACTIVE_KEY,
     LOOP_SIGMA_VALUE_KEY,
+    LOOP_SIGMA_WRAPPER_KEY,
     attach_loop_convergence_wrapper,
     clear_loop_convergence_patches,
 )
 from pipeline.midblock_attn_sink import attach_midblock_attn_sink_wrapper
-from pipeline.one_take_guard import attach_onetake_seam_identity_attn_wrapper
+from pipeline.one_take_guard import (
+    ONETAKE_ATTN_ACTIVE_KEY,
+    attach_onetake_seam_identity_attn_wrapper,
+)
 
 
 class _DummyContainer:
@@ -864,6 +872,165 @@ class TestAttentionCompatibility(unittest.TestCase):
             self.assertEqual(calls_after_4, 1)
             self.assertGreaterEqual(pause_events.count("enter"), 2)
             self.assertEqual(pause_events.count("enter"), pause_events.count("exit"))
+
+    def test_faststream_protocol_recognition_and_grouped_parity(self):
+        import importlib.util
+
+        def _closure_map(fn):
+            names = fn.__code__.co_freevars
+            cells = fn.__closure__ or ()
+            return {n: c.cell_contents for n, c in zip(names, cells)}
+
+        def _fallback_extract(ov):
+            if ov is None or not getattr(ov, "_minimax_h3_lighting_override", False):
+                return None
+            cm = _closure_map(ov)
+            ab, ak = cm.get("active_blocks"), cm.get("active_key")
+            if not isinstance(ab, (set, frozenset)) or not isinstance(ak, str):
+                return None
+            return {
+                "override": ov,
+                "prev_override": getattr(ov, "_minimax_prev_override", None),
+                "active_blocks": ab,
+                "active_key": ak,
+                "block_cache": cm.get("block_cache") if isinstance(cm.get("block_cache"), dict) else None,
+                "lse_disabled": cm.get("lse_disabled") if isinstance(cm.get("lse_disabled"), dict) else None,
+            }
+
+        def _fallback_active(info, b_idx, topts):
+            if info is None:
+                return False
+            dis = info.get("lse_disabled")
+            if dis is not None and dis.get("flag", False):
+                return False
+            return b_idx in info["active_blocks"] and bool(topts.get(info["active_key"], False))
+
+        extract_fn, active_fn = _fallback_extract, _fallback_active
+        fs_dir = ROOT.parent / "ComfyUI-H3-FastStream"
+        comfy_root = ROOT.parent.parent
+        if (fs_dir / "fast_block.py").exists() and (comfy_root / "comfy").exists():
+            added_path = False
+            if str(comfy_root) not in sys.path:
+                sys.path.insert(0, str(comfy_root))
+                added_path = True
+            try:
+                pkg_name = "_h3_fs_compat_test"
+                pkg = types.ModuleType(pkg_name)
+                pkg.__path__ = [str(fs_dir)]
+                sys.modules[pkg_name] = pkg
+                spec = importlib.util.spec_from_file_location(f"{pkg_name}.fast_block", fs_dir / "fast_block.py")
+                fb_mod = importlib.util.module_from_spec(spec)
+                sys.modules[f"{pkg_name}.fast_block"] = fb_mod
+                spec.loader.exec_module(fb_mod)
+                extract_fn = fb_mod._extract_lighting_override
+                active_fn = fb_mod._is_lighting_block_active
+            finally:
+                if added_path:
+                    sys.path.remove(str(comfy_root))
+                sys.modules.pop("_h3_fs_compat_test.fast_block", None)
+                sys.modules.pop("_h3_fs_compat_test", None)
+
+        # 1. All 4 overrides recognized by FastStream _extract_lighting_override & _is_lighting_block_active
+        mp_a = _FakeModelPatcher(n_blocks=50)
+        ov_a = _make_lighting_attn_override(None, prefix_steps=4, balance=1.6, mode="ref_img")
+        mp_a.model_options["transformer_options"]["optimized_attention_override"] = ov_a
+        mp_a.model_options["transformer_options"]["minimax_h3_ref_lighting_active"] = True
+
+        mp_l = attach_loop_convergence_wrapper(
+            _FakeModelPatcher(n_blocks=50), lead_steps=3, keep_steps=10, strength=1.50, lighting_balance=1.60
+        )
+        ov_l = mp_l.model_options["transformer_options"]["optimized_attention_override"]
+
+        mp_m = attach_midblock_attn_sink_wrapper(
+            _FakeModelPatcher(n_blocks=50), prefix_steps=4, enabled=True, unified_split_av=True
+        )
+        mp_m.model_options["transformer_options"]["minimax_h3_ref_lighting_active"] = True
+        ov_m = mp_m.model_options["transformer_options"]["optimized_attention_override"]
+
+        mp_o = attach_onetake_seam_identity_attn_wrapper(
+            _FakeModelPatcher(n_blocks=50), prefix_steps=4, enabled=True
+        )
+        ov_o = mp_o.model_options["transformer_options"]["optimized_attention_override"]
+
+        cases = [
+            ("anchor_sink", ov_a, "minimax_h3_ref_lighting_active", 31, 2, mp_a.model_options["transformer_options"]),
+            ("loop_guidance", ov_l, LOOP_CONVERGENCE_ACTIVE_KEY, 12, 2, mp_l.model_options["transformer_options"]),
+            ("midblock_attn_sink", ov_m, "minimax_h3_ref_lighting_active", 18, 2, mp_m.model_options["transformer_options"]),
+            ("one_take_guard", ov_o, ONETAKE_ATTN_ACTIVE_KEY, 12, 2, mp_o.model_options["transformer_options"]),
+        ]
+        for name, ov, exp_key, active_b, inactive_b, topts in cases:
+            info = extract_fn(ov)
+            self.assertIsNotNone(info, f"{name} not recognized by FastStream")
+            self.assertEqual(info["active_key"], exp_key, f"{name} wrong active_key")
+            self.assertTrue(active_fn(info, active_b, topts), f"{name} block {active_b} should be active")
+            self.assertFalse(active_fn(info, inactive_b, topts), f"{name} block {inactive_b} should be inactive")
+
+        # 2. Dynamic active_blocks shrinking on low-sigma steps for loop_guidance
+        loop_info = extract_fn(ov_l)
+        sigma_wrap = mp_l.wrappers["diffusion_model"][LOOP_SIGMA_WRAPPER_KEY]
+        self.assertTrue(active_fn(loop_info, 12, mp_l.model_options["transformer_options"]))
+        self.assertTrue(active_fn(loop_info, 31, mp_l.model_options["transformer_options"]))
+        sigma_wrap(lambda *a, **kw: None, torch.zeros(1), torch.tensor([100.0]), None, dict(mp_l.model_options["transformer_options"]))
+        self.assertFalse(active_fn(loop_info, 12, mp_l.model_options["transformer_options"]))
+        self.assertTrue(active_fn(loop_info, 31, mp_l.model_options["transformer_options"]))
+        sigma_wrap(lambda *a, **kw: None, torch.zeros(1), torch.tensor([900.0]), None, dict(mp_l.model_options["transformer_options"]))
+        self.assertTrue(active_fn(loop_info, 12, mp_l.model_options["transformer_options"]))
+        self.assertTrue(active_fn(loop_info, 31, mp_l.model_options["transformer_options"]))
+
+        # 3. Grouped 3x14-head loop_guidance matches full 42-head output bit-exactly
+        layout = types.SimpleNamespace(
+            seq_len=17,
+            signature=(4, 13, 2, 2, 10),
+            segments=[(0, 4, "text"), (4, 17, "video")],
+        )
+        torch.manual_seed(99)
+        q42 = torch.randn(1, 42, 17, 4)
+        k42 = torch.randn(1, 42, 17, 4)
+        v42 = torch.randn(1, 42, 17, 4)
+        topts_42 = {
+            "minimax_h3_layout": layout,
+            "block_index": 12,
+            LOOP_CONVERGENCE_ACTIVE_KEY: True,
+            LOOP_SIGMA_VALUE_KEY: 0.90,
+        }
+        id_attn = lambda fq, fk, fv, heads, *a, **kw: fk.clone()
+        full_k = ov_l(id_attn, q42, k42, v42, 42, skip_reshape=True, transformer_options=topts_42)
+        group_parts = [
+            ov_l(
+                id_attn,
+                q42[:, s:s + 14],
+                k42[:, s:s + 14],
+                v42[:, s:s + 14],
+                14,
+                skip_reshape=True,
+                transformer_options=dict(topts_42, minimax_head_chunks=1),
+            )
+            for s in (0, 14, 28)
+        ]
+        self.assertTrue(torch.equal(full_k, torch.cat(group_parts, dim=1)))
+
+        # 4. Lifecycle isolation: clear_anchor_sink_patches preserves sibling hooks; clear_loop_convergence_patches unwraps loop;
+        #    midblock and one_take cleanly subsume anchor_sink.
+        for label, mp_sib, marker in (
+            ("loop", mp_l, "_minimax_h3_loop_override"),
+            ("midblock", mp_m, "_minimax_h3_midblock_override"),
+            ("one_take", mp_o, "_minimax_h3_onetake_attn_override"),
+        ):
+            kept = clear_anchor_sink_patches(mp_sib)
+            kept_ov = kept.model_options["transformer_options"].get("optimized_attention_override")
+            self.assertTrue(getattr(kept_ov, marker, False), f"clear_anchor_sink_patches unwrapped {label}")
+
+        cleaned_l = clear_loop_convergence_patches(mp_l)
+        self.assertNotIn("optimized_attention_override", cleaned_l.model_options["transformer_options"])
+
+        mp_base_a = _FakeModelPatcher(n_blocks=50)
+        mp_base_a.model_options["transformer_options"]["optimized_attention_override"] = _make_lighting_attn_override(
+            None, prefix_steps=4, balance=1.6, mode="ref_img"
+        )
+        sub_m = attach_midblock_attn_sink_wrapper(mp_base_a, prefix_steps=4, enabled=True, unified_split_av=True)
+        self.assertIsNone(sub_m.model_options["transformer_options"]["optimized_attention_override"]._minimax_prev_override)
+        sub_o = attach_onetake_seam_identity_attn_wrapper(mp_base_a, prefix_steps=4, enabled=True)
+        self.assertIsNone(sub_o.model_options["transformer_options"]["optimized_attention_override"]._minimax_prev_override)
 
 
 if __name__ == "__main__":

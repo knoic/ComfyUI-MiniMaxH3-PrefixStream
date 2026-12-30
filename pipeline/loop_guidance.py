@@ -118,7 +118,15 @@ def loop_sigma_weight(
     return 0.5 * (1.0 - math.cos(math.pi * max(0.0, min(1.0, u))))
 
 
-def _make_loop_sigma_tracker_wrapper(call_state: Optional[Dict[str, Any]] = None):
+def _make_loop_sigma_tracker_wrapper(
+    call_state: Optional[Dict[str, Any]] = None,
+    *,
+    active_blocks: Optional[set] = None,
+    struct_blocks: Optional[set] = None,
+    light_blocks: Optional[set] = None,
+    sigma_lo: float = DEFAULT_LOOP_SIGMA_LO,
+    sigma_hi: float = DEFAULT_LOOP_SIGMA_HI,
+):
     def _wrapper(executor, x, timestep, context, transformer_options=None, **kwargs):
         if call_state is not None:
             call_state["block_idx"] = 0
@@ -127,6 +135,13 @@ def _make_loop_sigma_tracker_wrapper(call_state: Optional[Dict[str, Any]] = None
             sigma_v = float(timestep.flatten()[0].item()) / 1000.0
         except Exception:
             sigma_v = 0.0
+        if active_blocks is not None:
+            sig_w = loop_sigma_weight(sigma_v, sigma_lo=sigma_lo, sigma_hi=sigma_hi)
+            active_blocks.clear()
+            if sig_w > 1e-4 and struct_blocks:
+                active_blocks.update(struct_blocks)
+            if light_blocks:
+                active_blocks.update(light_blocks)
         new_topts = dict(topts)
         new_topts[LOOP_SIGMA_VALUE_KEY] = sigma_v
         return executor(x, timestep, context, new_topts, **kwargs)
@@ -229,6 +244,8 @@ def _make_loop_k_steering_override(
     sigma_hi: float,
     call_state: Dict[str, Any],
     block_prefs: Optional[Dict[int, Any]] = None,
+    active_blocks: Optional[set] = None,
+    lse_disabled: Optional[Dict[str, Any]] = None,
 ):
     """Zero-overhead backend-agnostic key-norm steering override.
 
@@ -283,7 +300,15 @@ def _make_loop_k_steering_override(
         span_gains = [(a, b, g_k) for a, b in right_spans] + [(a, b, g_c) for a, b in left_spans]
         return apply_span_gains(k, span_gains, seq_dim), None, b_idx
 
-    _override = make_kv_steering_override(prev_override, block_prefs, _steer_kv)
+    _override = make_kv_steering_override(
+        prev_override,
+        block_prefs,
+        _steer_kv,
+        faststream_active_blocks=active_blocks,
+        faststream_active_key=LOOP_CONVERGENCE_ACTIVE_KEY,
+        faststream_block_cache=None,
+        faststream_lse_disabled=lse_disabled,
+    )
     setattr(_override, LOOP_OVERRIDE_ATTR, True)
     setattr(_override, LOOP_PREV_OVERRIDE_ATTR, prev_override)
     return _override
@@ -396,11 +421,24 @@ def attach_loop_convergence_wrapper(
     if hi <= lo and l_bal <= 1.0 + 1e-4:
         return cloned
 
+    struct_blocks = set(range(lo, hi)) if bal > 1.0 + 1e-4 else set()
+    light_blocks = {b for b in _LIGHTING_BLOCK_SET if b < n_blocks} if l_bal > 1.0 + 1e-4 else set()
+    active_blocks = set(struct_blocks | light_blocks)
+    lse_disabled: Dict[str, Any] = {"flag": False}
+
     call_state: Dict[str, Any] = {"block_idx": 0}
+    sigma_wrapper = _make_loop_sigma_tracker_wrapper(
+        call_state,
+        active_blocks=active_blocks,
+        struct_blocks=struct_blocks,
+        light_blocks=light_blocks,
+        sigma_lo=sigma_lo,
+        sigma_hi=sigma_hi,
+    )
     if hasattr(cloned, "add_wrapper_with_key"):
-        cloned.add_wrapper_with_key(dm_key, LOOP_SIGMA_WRAPPER_KEY, _make_loop_sigma_tracker_wrapper(call_state))
+        cloned.add_wrapper_with_key(dm_key, LOOP_SIGMA_WRAPPER_KEY, sigma_wrapper)
     elif hasattr(cloned, "add_wrapper"):
-        cloned.add_wrapper(dm_key, _make_loop_sigma_tracker_wrapper(call_state))
+        cloned.add_wrapper(dm_key, sigma_wrapper)
 
     if hasattr(cloned, "model_options") and isinstance(cloned.model_options, dict):
         cloned.model_options = dict(cloned.model_options)
@@ -421,11 +459,13 @@ def attach_loop_convergence_wrapper(
             sigma_hi=sigma_hi,
             call_state=call_state,
             block_prefs=block_prefs,
+            active_blocks=active_blocks,
+            lse_disabled=lse_disabled,
         )
         topts[LOOP_CONVERGENCE_ACTIVE_KEY] = True
         cloned.model_options["transformer_options"] = topts
 
-    n_light = sum(1 for b in _LIGHTING_BLOCK_SET if b < n_blocks) if l_bal > 1.0 + 1e-4 else 0
+    n_light = len(light_blocks)
     logger.info(
         "[Loop Convergence] Native K-steering on blocks [%d:%d] + %d lighting blocks | "
         "lead=%d keep=%d bal=%.2f light=%.2f sigma=[%.2f, %.2f]",

@@ -33,6 +33,7 @@ try:
         attach_override_compat_attrs,
         call_attention_fallback,
         extract_block_preferred_attentions,
+        is_anchor_lighting_override,
         pause_malloc_graph,
         resolve_head_chunks,
     )
@@ -43,6 +44,7 @@ except (ImportError, ValueError):
         attach_override_compat_attrs,
         call_attention_fallback,
         extract_block_preferred_attentions,
+        is_anchor_lighting_override,
         pause_malloc_graph,
         resolve_head_chunks,
     )
@@ -2733,6 +2735,7 @@ def _make_lighting_attn_override(
         return is_pt, b_idx
 
     _override._minimax_h3_lighting_override = True
+    _override._minimax_h3_anchor_lighting_override = True
     _override._minimax_prev_override = prev_override
     attach_override_compat_attrs(
         _override,
@@ -2779,7 +2782,7 @@ def _attach_lighting_block_attention_patches(
     cloned.model_options = dict(cloned.model_options)
     topts = dict(cloned.model_options.get("transformer_options") or {})
     prev_ov = topts.get("optimized_attention_override")
-    while prev_ov is not None and getattr(prev_ov, "_minimax_h3_lighting_override", False):
+    while is_anchor_lighting_override(prev_ov):
         prev_ov = getattr(prev_ov, "_minimax_prev_override", None)
     call_state: Dict[str, Any] = {"block_idx": 0}
     block_prefs = extract_block_preferred_attentions(cloned)
@@ -3725,7 +3728,7 @@ def clear_anchor_sink_patches(model_patcher: Any) -> Any:
         topts = dict(cloned.model_options.get("transformer_options") or {})
         prev_ov = topts.get("optimized_attention_override")
         changed_ov = False
-        while prev_ov is not None and getattr(prev_ov, "_minimax_h3_lighting_override", False):
+        while is_anchor_lighting_override(prev_ov):
             prev_ov = getattr(prev_ov, "_minimax_prev_override", None)
             changed_ov = True
         if changed_ov:
