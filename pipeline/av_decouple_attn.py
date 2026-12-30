@@ -370,15 +370,41 @@ def attach_v2a_decouple_wrapper(
         if use_key_drop and keep_idx is not None:
             k_keep = k.index_select(2, keep_idx)
             v_keep = v.index_select(2, keep_idx)
+            route_via_fallback = prev_ov is not None and not hasattr(prev_ov, "is_dense_step")
             for q0, q1 in q_ranges:
-                hs = 0
-                for sz in sizes:
-                    he = hs + sz
-                    o_drop = F.scaled_dot_product_attention(
-                        q[:, hs:he, q0:q1], k_keep[:, hs:he], v_keep[:, hs:he], scale=scale
-                    )
-                    out_hnd[:, hs:he, q0:q1] = o_drop.to(out_hnd.dtype)
-                    hs = he
+                q_sub = q[:, :, q0:q1]
+                q_len = int(q1 - q0)
+                try:
+                    if route_via_fallback:
+                        o_drop = _fallback(
+                            func, q_sub, k_keep, v_keep, heads,
+                            b_idx=b_idx,
+                            mask=None, attn_precision=attn_precision,
+                            skip_reshape=True, skip_output_reshape=True,
+                            transformer_options=transformer_options, **kw,
+                        )
+                    else:
+                        o_drop = call_attention_fallback(
+                            func, q_sub, k_keep, v_keep, heads,
+                            prev_override=None,
+                            block_prefs=block_prefs,
+                            b_idx=b_idx,
+                            mask=None, attn_precision=attn_precision,
+                            skip_reshape=True, skip_output_reshape=True,
+                            transformer_options=transformer_options, **kw,
+                        )
+                    if o_drop.ndim == 3:
+                        o_drop = o_drop.view(1, q_len, h_all, hd).transpose(1, 2)
+                    out_hnd[:, :, q0:q1] = o_drop.to(out_hnd.dtype)
+                except Exception:
+                    hs = 0
+                    for sz in sizes:
+                        he = hs + sz
+                        o_drop = F.scaled_dot_product_attention(
+                            q[:, hs:he, q0:q1], k_keep[:, hs:he], v_keep[:, hs:he], scale=scale
+                        )
+                        out_hnd[:, hs:he, q0:q1] = o_drop.to(out_hnd.dtype)
+                        hs = he
             st["n_calls"] += 1
         else:
             for q0, q1 in q_ranges:

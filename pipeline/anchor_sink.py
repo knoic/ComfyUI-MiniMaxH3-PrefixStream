@@ -1893,16 +1893,23 @@ def _balanced_attention_group(
 
     out = oK = oC = lse = lseK = lseC = None
     if qb.is_cuda:
+        def _cuda_lse(q_, k_, v_):
+            if q_.dtype in (torch.bfloat16, torch.float16):
+                try:
+                    return torch.ops.aten._scaled_dot_product_flash_attention(
+                        q_, k_, v_, 0.0, False, scale=scale
+                    )[:2]
+                except RuntimeError as exc:
+                    if "out of memory" in str(exc).lower():
+                        raise
+            return torch.ops.aten._scaled_dot_product_efficient_attention(
+                q_, k_, v_, None, True, 0.0, False, scale=scale
+            )[:2]
+
         try:
-            out, lse = torch.ops.aten._scaled_dot_product_efficient_attention(
-                qb, kb, vb, None, True, 0.0, False, scale=scale
-            )[:2]
-            oK, lseK = torch.ops.aten._scaled_dot_product_efficient_attention(
-                qb_sub, kK, vK, None, True, 0.0, False, scale=scale
-            )[:2]
-            oC, lseC = torch.ops.aten._scaled_dot_product_efficient_attention(
-                qb_sub, kC, vC, None, True, 0.0, False, scale=scale
-            )[:2]
+            out, lse = _cuda_lse(qb, kb, vb)
+            oK, lseK = _cuda_lse(qb_sub, kK, vK)
+            oC, lseC = _cuda_lse(qb_sub, kC, vC)
             lse_sub = lse.float()[..., q0:q1]
             lseK = lseK.float()[..., :q_len]
             lseC = lseC.float()[..., :q_len]
@@ -2407,9 +2414,33 @@ def _make_lighting_attn_override(
     ):
         topts = transformer_options if isinstance(transformer_options, dict) else {}
         explicit_b = topts.get("block_index", None)
+        layout = topts.get("minimax_h3_layout")
         if explicit_b is not None:
             b_idx = int(explicit_b)
         else:
+            seq_ok = (
+                layout is not None
+                and hasattr(layout, "segments")
+                and hasattr(layout, "signature")
+                and q.ndim == 4
+            )
+            if seq_ok:
+                seq_len_q = int(q.shape[2])
+                layout_len = getattr(layout, "seq_len", None)
+                if layout_len is not None and seq_len_q != int(layout_len):
+                    seq_ok = False
+                else:
+                    v_seg = next((s for s in layout.segments if s[2] == "video"), None)
+                    if v_seg is None or int(v_seg[1]) > seq_len_q:
+                        seq_ok = False
+            if not seq_ok:
+                return _fallback(
+                    func, q, k, v, heads,
+                    b_idx=None,
+                    mask=mask, attn_precision=attn_precision,
+                    skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
+                    transformer_options=transformer_options, **kw,
+                )
             b_idx = int(state.get("block_idx", 0))
             state["block_idx"] = b_idx + 1
         if (
@@ -2430,7 +2461,6 @@ def _make_lighting_attn_override(
                 transformer_options=transformer_options, **kw,
             )
 
-        layout = topts.get("minimax_h3_layout")
         if layout is None or not hasattr(layout, "segments") or not hasattr(layout, "signature"):
             return _fallback(
                 func, q, k, v, heads,
@@ -2606,10 +2636,28 @@ def _make_lighting_attn_override(
         explicit_b = t_opts.get("block_index", None)
         if explicit_b is not None:
             b_idx = int(explicit_b)
+            seq_ok = True
         else:
-            b_idx = int(state.get("block_idx", 0))
+            layout = t_opts.get("minimax_h3_layout")
+            seq_ok = (
+                layout is not None
+                and hasattr(layout, "segments")
+                and hasattr(layout, "signature")
+                and q.ndim == 4
+            )
+            if seq_ok:
+                seq_len_q = int(q.shape[2])
+                layout_len = getattr(layout, "seq_len", None)
+                if layout_len is not None and seq_len_q != int(layout_len):
+                    seq_ok = False
+                else:
+                    v_seg = next((s for s in layout.segments if s[2] == "video"), None)
+                    if v_seg is None or int(v_seg[1]) > seq_len_q:
+                        seq_ok = False
+            b_idx = int(state.get("block_idx", 0)) if seq_ok else None
         is_pt = (
-            b_idx not in active_blocks
+            b_idx is None
+            or b_idx not in active_blocks
             or lse_disabled["flag"]
             or not kwargs.get("skip_reshape", False)
             or kwargs.get("mask", None) is not None
@@ -2618,7 +2666,7 @@ def _make_lighting_attn_override(
             or not t_opts.get(active_key, False)
             or (abs(float(balance) - 1.0) < 1e-6 and not head_forcing and ref_valcorr_beta <= 0.0)
         )
-        if is_pt and explicit_b is None:
+        if is_pt and explicit_b is None and seq_ok:
             state["block_idx"] = b_idx + 1
         return is_pt, b_idx
 
@@ -2658,81 +2706,65 @@ def _attach_lighting_block_attention_patches(
     ref_valcorr_tau: float = 0.72,
     seam_guard_steps: int = 3,
 ) -> int:
-    """Attach (or unwrap cleanly) lighting-block attention rebalancing patches on blocks 31-47.
+    """Attach lighting-block exact LSE rebalancing via `optimized_attention_override`.
 
-    Automatically routes through ``optimized_attention_override`` when H3-FastStream block
-    patches are active so blocks 31-47 are never silently bypassed.
+    Always routes through `optimized_attention_override` (zero `attn.forward`
+    `object_patches`) while preserving the closure variables inspected by
+    `ComfyUI-H3-FastStream` and the container/preferred-attention compat attrs.
     """
-    if not (hasattr(cloned, "get_model_object") and hasattr(cloned, "add_object_patch")):
+    if not (hasattr(cloned, "model_options") and isinstance(cloned.model_options, dict)):
         return 0
-    if _has_faststream_block_patches(cloned) and hasattr(cloned, "model_options") and isinstance(cloned.model_options, dict):
-        cloned.model_options = dict(cloned.model_options)
-        topts = dict(cloned.model_options.get("transformer_options") or {})
-        prev_ov = topts.get("optimized_attention_override")
-        while prev_ov is not None and getattr(prev_ov, "_minimax_h3_lighting_override", False):
-            prev_ov = getattr(prev_ov, "_minimax_prev_override", None)
-        call_state: Dict[str, Any] = {"block_idx": 0}
-        block_prefs = extract_block_preferred_attentions(cloned)
-        topts["optimized_attention_override"] = _make_lighting_attn_override(
-            prev_ov,
-            prefix_steps=prefix_steps,
-            balance=float(balance),
-            mode=mode,
-            include_ref_img=include_ref_img,
-            bridge_keep_steps=bridge_keep_steps,
-            head_forcing=head_forcing,
-            ref_valcorr_beta=ref_valcorr_beta,
-            ref_valcorr_tau=ref_valcorr_tau,
-            seam_guard_steps=seam_guard_steps,
-            call_state=call_state,
-            block_prefs=block_prefs,
-        )
-        cloned.model_options["transformer_options"] = topts
-        try:
-            from comfy.patcher_extension import WrappersMP
-            dm_key = WrappersMP.DIFFUSION_MODEL
-        except ImportError:
-            dm_key = "diffusion_model"
-        if hasattr(cloned, "remove_wrappers_with_key"):
-            cloned.remove_wrappers_with_key(dm_key, "minimax_h3_lighting_block_reset")
-        def _reset_wrapper(executor, *args, **kwargs):
-            call_state["block_idx"] = 0
-            return executor(*args, **kwargs)
-        if hasattr(cloned, "add_wrapper_with_key"):
-            cloned.add_wrapper_with_key(dm_key, "minimax_h3_lighting_block_reset", _reset_wrapper)
-        logger.info(
-            "[Lighting Attention (%s)] H3-FastStream detected; routed %d blocks via optimized_attention_override (head_forcing=%s, vc_beta=%.2f)",
-            mode, len(LIGHTING_BLOCK_INDICES), head_forcing, ref_valcorr_beta,
-        )
-        return len(LIGHTING_BLOCK_INDICES)
-    patched_blocks = 0
+    cloned.model_options = dict(cloned.model_options)
+    topts = dict(cloned.model_options.get("transformer_options") or {})
+    prev_ov = topts.get("optimized_attention_override")
+    while prev_ov is not None and getattr(prev_ov, "_minimax_h3_lighting_override", False):
+        prev_ov = getattr(prev_ov, "_minimax_prev_override", None)
+    call_state: Dict[str, Any] = {"block_idx": 0}
+    block_prefs = extract_block_preferred_attentions(cloned)
+    topts["optimized_attention_override"] = _make_lighting_attn_override(
+        prev_ov,
+        prefix_steps=prefix_steps,
+        balance=float(balance),
+        mode=mode,
+        include_ref_img=include_ref_img,
+        bridge_keep_steps=bridge_keep_steps,
+        head_forcing=head_forcing,
+        ref_valcorr_beta=ref_valcorr_beta,
+        ref_valcorr_tau=ref_valcorr_tau,
+        seam_guard_steps=seam_guard_steps,
+        call_state=call_state,
+        block_prefs=block_prefs,
+    )
+    cloned.model_options["transformer_options"] = topts
     try:
-        diff_model = cloned.get_model_object("diffusion_model")
-        blocks = getattr(diff_model, "blocks", None)
-        if blocks and hasattr(blocks[0], "attn") and hasattr(blocks[0].attn, "qkv_proj"):
-            obj_patches = getattr(cloned, "object_patches", {}) or {}
-            for b_idx in LIGHTING_BLOCK_INDICES:
-                if b_idx >= len(blocks):
-                    continue
-                attn = blocks[b_idx].attn
-                key_name = f"diffusion_model.blocks.{b_idx}.attn.forward"
-                prev = obj_patches.get(key_name)
-                while prev is not None and getattr(getattr(prev, "__func__", prev), "_minimax_h3_lighting_attn", False):
-                    prev = getattr(getattr(prev, "__func__", prev), "_minimax_prev_forward", None)
-                if prev is None:
-                    prev = types.MethodType(type(attn).forward, attn)
-                fwd = _make_lighting_attn_forward(
-                    prev,
-                    prefix_steps=prefix_steps,
-                    balance=float(balance),
-                    mode=mode,
-                    include_ref_img=include_ref_img,
-                    bridge_keep_steps=bridge_keep_steps,
-                )
-                cloned.add_object_patch(key_name, types.MethodType(fwd, attn))
-                patched_blocks += 1
-    except Exception as exc:
-        logger.warning("[Lighting Attention (%s)] Skipping lighting-block attention patch: %s", mode, exc)
+        from comfy.patcher_extension import WrappersMP
+        dm_key = WrappersMP.DIFFUSION_MODEL
+    except ImportError:
+        dm_key = "diffusion_model"
+    if hasattr(cloned, "remove_wrappers_with_key"):
+        cloned.remove_wrappers_with_key(dm_key, "minimax_h3_lighting_block_reset")
+
+    def _reset_wrapper(executor, *args, **kwargs):
+        call_state["block_idx"] = 0
+        return executor(*args, **kwargs)
+
+    if hasattr(cloned, "add_wrapper_with_key"):
+        cloned.add_wrapper_with_key(dm_key, "minimax_h3_lighting_block_reset", _reset_wrapper)
+
+    n_blocks = 50
+    try:
+        if hasattr(cloned, "get_model_object"):
+            diff_model = cloned.get_model_object("diffusion_model")
+            blocks = getattr(diff_model, "blocks", None)
+            if blocks is not None:
+                n_blocks = len(blocks)
+    except Exception:
+        pass
+    patched_blocks = sum(1 for b_idx in LIGHTING_BLOCK_INDICES if b_idx < n_blocks)
+    logger.info(
+        "[Lighting Attention (%s)] Routed %d blocks via exact-LSE optimized_attention_override (head_forcing=%s, vc_beta=%.2f)",
+        mode, patched_blocks, head_forcing, ref_valcorr_beta,
+    )
     return patched_blocks
 
 

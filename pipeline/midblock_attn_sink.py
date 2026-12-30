@@ -88,6 +88,15 @@ def _sdpa_with_lse(
 ) -> Optional[Tuple[torch.Tensor, torch.Tensor]]:
     """Return ``(out [1,h,Nq,D], lse [1,h,Nq])`` using fused CUDA kernel or exact CPU math."""
     if q.is_cuda:
+        if q.dtype in (torch.bfloat16, torch.float16):
+            try:
+                out, lse = torch.ops.aten._scaled_dot_product_flash_attention(
+                    q, k, v, 0.0, False, scale=scale
+                )[:2]
+                return out, lse.float()[..., : q.shape[2]]
+            except RuntimeError as exc:
+                if "out of memory" in str(exc).lower():
+                    raise
         try:
             out, lse = torch.ops.aten._scaled_dot_product_efficient_attention(
                 q, k, v, None, True, 0.0, False, scale=scale
@@ -581,9 +590,33 @@ def attach_midblock_attn_sink_wrapper(
     ):
         t_opts = transformer_options if isinstance(transformer_options, dict) else {}
         explicit_b = t_opts.get("block_index", None)
+        layout = t_opts.get("minimax_h3_layout")
         if explicit_b is not None:
             b_idx = int(explicit_b)
         else:
+            seq_ok = (
+                layout is not None
+                and hasattr(layout, "segments")
+                and hasattr(layout, "signature")
+                and q.ndim == 4
+            )
+            if seq_ok:
+                seq_len_q = int(q.shape[2])
+                layout_len = getattr(layout, "seq_len", None)
+                if layout_len is not None and seq_len_q != int(layout_len):
+                    seq_ok = False
+                else:
+                    v_seg = next((s for s in layout.segments if s[2] == "video"), None)
+                    if v_seg is None or int(v_seg[1]) > seq_len_q:
+                        seq_ok = False
+            if not seq_ok:
+                return _fallback(
+                    func, q, k, v, heads,
+                    b_idx=None,
+                    mask=mask, attn_precision=attn_precision,
+                    skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
+                    transformer_options=transformer_options, **kw,
+                )
             b_idx = int(call_state.get("block_idx", 0))
             call_state["block_idx"] = b_idx + 1
 
@@ -603,7 +636,6 @@ def attach_midblock_attn_sink_wrapper(
                 transformer_options=transformer_options, **kw,
             )
 
-        layout = t_opts.get("minimax_h3_layout")
         if layout is None or not hasattr(layout, "segments") or not hasattr(layout, "signature"):
             return _fallback(
                 func, q, k, v, heads,
@@ -828,17 +860,35 @@ def attach_midblock_attn_sink_wrapper(
         explicit_b = t_opts.get("block_index", None)
         if explicit_b is not None:
             b_idx = int(explicit_b)
+            seq_ok = True
         else:
-            b_idx = int(call_state.get("block_idx", 0))
+            layout = t_opts.get("minimax_h3_layout")
+            seq_ok = (
+                layout is not None
+                and hasattr(layout, "segments")
+                and hasattr(layout, "signature")
+                and q.ndim == 4
+            )
+            if seq_ok:
+                seq_len_q = int(q.shape[2])
+                layout_len = getattr(layout, "seq_len", None)
+                if layout_len is not None and seq_len_q != int(layout_len):
+                    seq_ok = False
+                else:
+                    v_seg = next((s for s in layout.segments if s[2] == "video"), None)
+                    if v_seg is None or int(v_seg[1]) > seq_len_q:
+                        seq_ok = False
+            b_idx = int(call_state.get("block_idx", 0)) if seq_ok else None
         is_pt = (
-            b_idx not in active_blocks
+            b_idx is None
+            or b_idx not in active_blocks
             or not kwargs.get("skip_reshape", False)
             or kwargs.get("mask", None) is not None
             or q.ndim != 4
             or int(q.shape[0]) != 1
             or not t_opts.get("minimax_h3_ref_lighting_active", False)
         )
-        if is_pt and explicit_b is None:
+        if is_pt and explicit_b is None and seq_ok:
             call_state["block_idx"] = b_idx + 1
         return is_pt, b_idx
 

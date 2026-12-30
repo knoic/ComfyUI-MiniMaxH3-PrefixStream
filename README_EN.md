@@ -174,6 +174,8 @@ With an existing continuation and mask workflow, add just two wires: **Tree Pick
 
 Drag from a shot's right port onto any target shot's head (or choose it in the sidebar) to lock the clip ending in a single **Native Masked AV** pass—supporting **seamless loops**, **cross-branch bridges**, and **tail-locked openings**.
 
+- Same-scene loops support `Seamless Loop` (single-pass native K-steering plus optional `MiniMaxClipBinLoopRefineDecode` ring seam refinement). All attention hooks route through `optimized_attention_override` for Comfy Kitchen (including `.container_function` early VRAM release), SageAttention, Sol-Attn, H3-FastStream, FlashAttention, and PyTorch SDPA (see [ATTENTION_COMPAT_EN.md](docs/ATTENTION_COMPAT_EN.md)).
+
 ![Tail context demo](assets/readme/tail-context-en.gif)
 
 <a id="import-video"></a>
@@ -211,6 +213,7 @@ Hover any middle clip and click **Regenerate** to lock both the previous clip's 
 | Node & Operations Guide | [USER_GUIDE_EN.md](docs/USER_GUIDE_EN.md) | [USER_GUIDE_CN.md](docs/USER_GUIDE_CN.md) | Continuation, presets, import, retakes, export & wiring |
 | Continuation Prompt Guide | [PROMPT_GUIDE_EN.md](docs/PROMPT_GUIDE_EN.md) | [PROMPT_GUIDE_CN.md](docs/PROMPT_GUIDE_CN.md) | Timeline offset, line budget, multi-shot/bridge/loop templates |
 | Anti-Degradation & Benchmarks (v2.10.0) | [ANTI_DEGRADATION_V210_EN.md](docs/ANTI_DEGRADATION_V210_EN.md) | [ANTI_DEGRADATION_V210_CN.md](docs/ANTI_DEGRADATION_V210_CN.md) | Split-Anchor, v7 closure, tonal notch, One-Take 61s & theory audit |
+| Attention Backend Compatibility | [ATTENTION_COMPAT_EN.md](docs/ATTENTION_COMPAT_EN.md) | [ATTENTION_COMPAT_CN.md](docs/ATTENTION_COMPAT_CN.md) | Comfy Kitchen, Sage, Sol-Attn, FastStream interop & FlashAttn2 LSE speedup |
 | Anti-Degradation & Benchmarks (v2.9.0) | [ANTI_DEGRADATION_V29_EN.md](docs/ANTI_DEGRADATION_V29_EN.md) | [ANTI_DEGRADATION_V29_CN.md](docs/ANTI_DEGRADATION_V29_CN.md) | Four-layer pipeline, preset matrix, 50s / 3-min tail & rolling results |
 | 3-Minute 36-Shot Report | [TALK3MIN_V28_EN.md](docs/TALK3MIN_V28_EN.md) | [TALK3MIN_V28_CN.md](docs/TALK3MIN_V28_CN.md) | Per-minute stability, full 36-shot prompts & bridge fix |
 | Ref2V-Latent & Closed-Loop 21D | [REF2V_LATENT_REFRESH_EN.md](docs/REF2V_LATENT_REFRESH_EN.md) | [REF2V_LATENT_REFRESH_CN.md](docs/REF2V_LATENT_REFRESH_CN.md) | Earlier ablations and 5-way face timeline details |

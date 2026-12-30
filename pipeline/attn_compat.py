@@ -13,7 +13,7 @@ cleanly with all ComfyUI & custom-node attention backends:
 """
 from __future__ import annotations
 
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Sequence, Tuple
 
 
 def _resolve_diffusion_model(model_patcher: Any) -> Optional[Any]:
@@ -218,3 +218,133 @@ def attach_override_compat_attrs(
 
             override.container_function = _passthrough_container_fn  # type: ignore[attr-defined]
     return override
+
+
+def apply_span_gains(
+    tensor: Any,
+    span_gains: Sequence[Tuple[int, int, float]],
+    seq_dim: int,
+) -> Any:
+    """Scale contiguous sequence slices of `tensor` by per-span gains.
+
+    Performs zero-copy in-place `.mul_()` on CUDA inference tensors and clones
+    on CPU or when `requires_grad=True` so caller inputs stay untouched.
+    """
+    if tensor is None or not span_gains:
+        return tensor
+    s_len = int(tensor.shape[seq_dim])
+    valid = [
+        (int(a), int(b), float(g))
+        for a, b, g in span_gains
+        if 0 <= int(a) < int(b) <= s_len and abs(float(g) - 1.0) >= 1e-5
+    ]
+    if not valid:
+        return tensor
+    if bool(getattr(tensor, "is_cuda", False)) and not bool(getattr(tensor, "requires_grad", False)):
+        target = tensor
+    else:
+        target = tensor.clone()
+    if seq_dim == 2:
+        for a, b, g in valid:
+            target[:, :, a:b].mul_(g)
+    else:
+        for a, b, g in valid:
+            target[:, a:b].mul_(g)
+    return target
+
+
+def resolve_block_index_and_check_seq(
+    topts: Any,
+    call_state: Dict[str, Any],
+    layout: Any,
+    seq_len: int,
+) -> Tuple[Optional[int], bool]:
+    """Validate `seq_len` against `layout` before advancing `call_state["block_idx"]`.
+
+    Prevents short `TokenRefiner` text-sequence calls from shifting block indices.
+    """
+    explicit_b = (
+        int(topts["block_index"])
+        if (isinstance(topts, dict) and topts.get("block_index") is not None)
+        else None
+    )
+    if layout is None or not hasattr(layout, "segments") or not hasattr(layout, "signature"):
+        return explicit_b, False
+    layout_len = getattr(layout, "seq_len", None)
+    if layout_len is not None and int(seq_len) != int(layout_len):
+        return explicit_b, False
+    video_seg = next((s for s in layout.segments if s[2] == "video"), None)
+    if video_seg is None or int(video_seg[1]) > int(seq_len):
+        return explicit_b, False
+    if explicit_b is not None:
+        return explicit_b, True
+    b_idx = int(call_state.get("block_idx", 0))
+    call_state["block_idx"] = b_idx + 1
+    return b_idx, True
+
+
+def make_kv_steering_override(
+    prev_override: Optional[Callable],
+    block_prefs: Optional[Dict[int, Callable]],
+    steer_fn: Callable[[Any, Any, Any, int, Dict[str, Any]], Tuple[Optional[Any], Optional[Any], Optional[int]]],
+) -> Callable:
+    """Build a backend-agnostic `optimized_attention_override` around `steer_fn`.
+
+    `steer_fn(q, k, v, heads, kwargs)` returns `(k_new, v_new, b_idx)` where `None`
+    or identity means unmodified. When safe, attaches `.container_function` peeking
+    raw tensors without consuming `q_c` so Comfy Kitchen INT8 prequantization keeps
+    its peak-VRAM savings even on steered blocks.
+    """
+
+    def _override(func, q, k, v, heads, *args, **kwargs):
+        k_new, v_new, b_idx = steer_fn(q, k, v, heads, kwargs)
+        return call_attention_fallback(
+            func,
+            q,
+            k if k_new is None else k_new,
+            v if v_new is None else v_new,
+            heads,
+            *args,
+            prev_override=prev_override,
+            block_prefs=block_prefs,
+            b_idx=b_idx,
+            **kwargs,
+        )
+
+    dispatch = resolve_container_dispatch(prev_override, block_prefs)
+    container_override = None
+    if dispatch is not None:
+
+        def _container_override(q_c, k_c, v_c, heads, *args, **kwargs):
+            k_new, v_new, b_idx = steer_fn(
+                _peek_container(q_c),
+                _peek_container(k_c),
+                _peek_container(v_c),
+                heads,
+                kwargs,
+            )
+            if k_new is None or k_new is _peek_container(k_c):
+                k_arg = k_c
+            else:
+                k_arg = type(k_c)(k_new) if hasattr(k_c, "peek") else k_new
+                if hasattr(k_c, "take"):
+                    k_c.take()
+                del k_c
+            if v_new is None or v_new is _peek_container(v_c):
+                v_arg = v_c
+            else:
+                v_arg = type(v_c)(v_new) if hasattr(v_c, "peek") else v_new
+                if hasattr(v_c, "take"):
+                    v_c.take()
+                del v_c
+            del k_new, v_new
+            return dispatch(q_c, k_arg, v_arg, heads, *args, b_idx=b_idx, **kwargs)
+
+        container_override = _container_override
+
+    return attach_override_compat_attrs(
+        _override,
+        prev_override,
+        block_prefs=block_prefs,
+        container_override=container_override,
+    )

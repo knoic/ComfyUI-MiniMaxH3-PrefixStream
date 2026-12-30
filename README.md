@@ -174,6 +174,8 @@ pip install -r requirements.txt
 
 将右侧端口拖向任意镜头片头（或在侧边栏选择目标），即可在单次 **Native Masked AV** 采样中锁定片尾，完成**首尾闭环循环**、**跨支线桥接**或**尾锁开场**。
 
+- 同场景回环可启用 `Seamless Loop`（单次原生 K-steering + 可选环缝双端重绘节点 `MiniMaxClipBinLoopRefineDecode`）；全仓库注意力钩子已统一通过 `optimized_attention_override` 兼容 Comfy Kitchen（含 `.container_function` 预量化释放）、SageAttention、Sol-Attn、H3-FastStream、FlashAttention 与 PyTorch SDPA（详参 [ATTENTION_COMPAT_CN.md](docs/ATTENTION_COMPAT_CN.md)）。
+
 ![指定尾部上下文操作演示](assets/readme/tail-context-zh.gif)
 
 <a id="import-video"></a>
@@ -211,6 +213,7 @@ pip install -r requirements.txt
 | 节点与操作指南 | [USER_GUIDE_CN.md](docs/USER_GUIDE_CN.md) | [USER_GUIDE_EN.md](docs/USER_GUIDE_EN.md) | 续写、预设、导入、重拍、导出与完整接线 |
 | 接续提示词指南 | [PROMPT_GUIDE_CN.md](docs/PROMPT_GUIDE_CN.md) | [PROMPT_GUIDE_EN.md](docs/PROMPT_GUIDE_EN.md) | 时间轴偏移、台词预算、跨段/桥接/循环范例 |
 | 防劣化架构与实测（v2.10.0） | [ANTI_DEGRADATION_V210_CN.md](docs/ANTI_DEGRADATION_V210_CN.md) | [ANTI_DEGRADATION_V210_EN.md](docs/ANTI_DEGRADATION_V210_EN.md) | Split-Anchor、v7 闭环、啸叫陷波、One-Take 61s 与理论验证 |
+| 注意力后端兼容与实测 | [ATTENTION_COMPAT_CN.md](docs/ATTENTION_COMPAT_CN.md) | [ATTENTION_COMPAT_EN.md](docs/ATTENTION_COMPAT_EN.md) | Comfy Kitchen、Sage、Sol-Attn、FastStream 兼容与 FlashAttn2 LSE 加速 |
 | 防劣化架构与实测（v2.9.0） | [ANTI_DEGRADATION_V29_CN.md](docs/ANTI_DEGRADATION_V29_CN.md) | [ANTI_DEGRADATION_V29_EN.md](docs/ANTI_DEGRADATION_V29_EN.md) | 四层管线、预设策略、50s / 3min 尾段与滚转实测 |
 | 3 分钟 36 段实测报告 | [TALK3MIN_V28_CN.md](docs/TALK3MIN_V28_CN.md) | [TALK3MIN_V28_EN.md](docs/TALK3MIN_V28_EN.md) | 分时段稳定性、36 段全部提示词与重生成修复 |
 | Ref2V-Latent 与闭环 21D | [REF2V_LATENT_REFRESH_CN.md](docs/REF2V_LATENT_REFRESH_CN.md) | [REF2V_LATENT_REFRESH_EN.md](docs/REF2V_LATENT_REFRESH_EN.md) | 早期消融与五方对照详情 |

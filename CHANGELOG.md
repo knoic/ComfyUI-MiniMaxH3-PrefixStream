@@ -4,6 +4,25 @@
 
 ---
 
+## Unreleased (dev) · 注意力后端通用兼容、FlashAttention2 精确 LSE 加速与无缝闭环升级
+
+- **注意力后端通用兼容层**（`pipeline/attn_compat.py`、`pipeline/anchor_sink.py`、`pipeline/midblock_attn_sink.py`、`pipeline/one_take_guard.py`、`pipeline/loop_guidance.py`、`pipeline/av_decouple_attn.py`）：
+  - 全部生产注意力钩子统一经 `optimized_attention_override` 链式接入（零 `blocks.{b}.attn.forward` `object_patches`），兼容 Comfy Kitchen（`--use-ck-attention`、`ModelAttentionBackend`、`preferred_attention`）、SageAttention / SageAttention3、ComfyUI-sol-attn（绝不绕过无 `.container_function` 的上层 override）、ComfyUI-H3-FastStream（透传 `.is_dense_step` 并保留 `_extract_lighting_override` 所需的 4 个直接闭包变量）、FlashAttention、xFormers 与 PyTorch SDPA。
+  - 修复 Comfy Kitchen `.container_function` 包装的张量生命周期：`_container_override` 不再保留 `q_raw/k_raw/v_raw` 局部变量，替换容器时立即 `take()` + `del` 旧容器，保证 `prequantize_int8_attention` 在 INT8 计算前释放原始 Q/K/V。
+  - `pipeline/loop_guidance.py` 复用共享 `make_kv_steering_override` / `apply_span_gains` 并清理废弃 SDPA 死代码；`pipeline/av_decouple_attn.py` 在 `alpha==0` (`key_drop`) 优先走原生后端。
+- **精确 LSE FlashAttention2 快路径与防移位校验**（`pipeline/anchor_sink.py`、`pipeline/midblock_attn_sink.py`、`pipeline/one_take_guard.py`）：
+  - 保留防劣化/身份/接缝保护的精确 query 作用域 LSE，确保负 `Q·K` 下锚点增强方向单调不反转、`text`/`audio`/`prefix`/接缝步比特级隔离及外部 `ref_img` 纯 AC 去直流（`dc_retain=0.0`）。
+  - CUDA `bf16`/`fp16` 下优先调用内置 `_scaled_dot_product_flash_attention` 返回 LSE（失败回退 `_scaled_dot_product_efficient_attention`），RTX 4080 实测提速 **`1.69×–1.73×`**（`mean_abs_diff <= 2e-5`）。
+  - 在递增 `block_idx` 前校验 `layout` 与 `seq_len`，避免 `TokenRefiner` 短文本调用偏移块索引。
+- **无缝闭环与审阅修复**（`pipeline/loop_guidance.py`、`pipeline/loop_seam.py`、`pipeline/loop_ring_refine.py`、`pipeline/tail_overshoot_filter.py`、`pipeline/latent_stitcher.py`、`engine/continuation_state.py`、`nodes.py`）：
+  - `Seamless Loop` 默认仅限同场景回环，升级为单次原生 K-steering + 可选环缝双端重绘节点 `MiniMaxClipBinLoopRefineDecode` 与 Clip Bin 补跑二采状态恢复；修复尾部预测指纹/源长度往返与非根片段闭环前导 Halo 对齐。
+- **实测与回归验证**（详表见 [ATTENTION_COMPAT_CN.md](docs/ATTENTION_COMPAT_CN.md)）：
+  - Stage 1（RTX 4080）：Comfy Kitchen INT8 `[1,24,24576,128]` 容器峰值显存 `648.6 MB`（`0.0 MB` 额外开销，修复前保留引用对照 `792.6 MB`）；`ComfyUI-H3-FastStream` 正确识别 `ref_img` / `bridge_target` / `slot0`（`dense_int8=37, ext_attn=13, fallback=0`）。
+  - Stage 2（ComfyUI 在线 `576×576` / `73f` / `4 steps`）：`ComfyKitchen` / `SageAttention` / `SolAttn` / `H3FastStream` 全部 8/8 通过；隔离 A/B 复测 `ComfyKitchen` `Seamless Loop` `18.97–19.07 s`、`Original` `18.48 s`、`SageAttention` `19.10 s`。
+  - 自动化测试：`unittest` `405` 通过（`skipped=1`）、顶层 `def test_*` `44/44` 通过、前端 JS `3/3` 通过。
+
+---
+
 ## v2.10.0 · 深层 Split-Anchor Joint-AV 注意力、v7 全轨迹流形闭环、静音啸叫陷波与 One-Take 场景无关守护
 
 - **精确索引 Split-Anchor Joint-AV 注意力**（`pipeline/midblock_attn_sink.py`、`pipeline/anchor_sink.py`）：改用精确 `transformer_options["block_index"]` 修复 `TokenRefiner` 导致的 `+2` 偏移（覆盖 blocks `10,12,14,16`、`18,21,24,27,30` 及 `31–47`）；分离同景 `Ref2V`（`dc_retain=1.0`）与外部 `char_sheet`（`dc_retain=0.0`），接入分头角色尾段衰减、正文流形内 `V_tail → V_ref2v` 清洗与原生 `Ref2A` 注意力增强（口播专用）。

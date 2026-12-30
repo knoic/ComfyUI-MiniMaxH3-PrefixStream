@@ -2,53 +2,43 @@
 
 Addresses the root cause of H3 seamless-loop discontinuities:
 - Structural/motion blocks (default 8..30) are dominated by left-to-right causal
-  inertia at high noise (sigma > 0.20), ignoring the distant frozen right-side head
+  inertia at high noise (sigma > 0.25), ignoring the distant frozen right-side head
   context until the final few frames.
 - This module attaches:
   1. A lightweight DIFFUSION_MODEL wrapper recording the current `sigma_v`.
-  2. LSE-preserving attention rebalancing on `blocks[lo..hi]` that smoothly ramps
-     body queries `[lead + seam_guard : keep]` toward the frozen right-side context
-     `[keep : latent_t]` relative to the frozen left-side prefix `[0 : lead]`.
+  2. A backend-agnostic single-pass K-steering `optimized_attention_override` on
+     `blocks[lo..hi]` plus the 13 lighting blocks (`LIGHTING_BLOCK_INDICES`) that
+     scales contiguous right/left anchor slices of K before delegating straight to
+     ComfyUI's native attention backend (Comfy Kitchen including `.container_function`,
+     SageAttention / SageAttention3, Sol-Attn, H3-FastStream, FlashAttention, xFormers,
+     or PyTorch SDPA).
   3. Cosine sigma decay so high/mid noise steers global pose & trajectory cleanly,
      while low noise (sigma <= sigma_lo) passes through unmodified to preserve sharp detail.
-- Supports both standard `object_patches` (`attn.forward` via `types.MethodType`) and
-  H3-FastStream block patches (via chained `optimized_attention_override`).
 """
 from __future__ import annotations
 
 import logging
 import math
 import os
-import types
 from typing import Any, Dict, List, Optional, Tuple
 
 import torch
 
 try:
-    from .anchor_sink import (
-        LIGHTING_BLOCK_INDICES,
-        _KEYSTONE_BLEND_SLICE,
-        _balanced_attention_group,
-        _has_faststream_block_patches,
-    )
+    from .anchor_sink import LIGHTING_BLOCK_INDICES
     from .attn_compat import (
-        attach_override_compat_attrs,
-        call_attention_fallback,
+        apply_span_gains,
         extract_block_preferred_attentions,
-        resolve_container_dispatch,
+        make_kv_steering_override,
+        resolve_block_index_and_check_seq,
     )
 except (ImportError, ValueError):
-    from pipeline.anchor_sink import (
-        LIGHTING_BLOCK_INDICES,
-        _KEYSTONE_BLEND_SLICE,
-        _balanced_attention_group,
-        _has_faststream_block_patches,
-    )
+    from pipeline.anchor_sink import LIGHTING_BLOCK_INDICES
     from pipeline.attn_compat import (
-        attach_override_compat_attrs,
-        call_attention_fallback,
+        apply_span_gains,
         extract_block_preferred_attentions,
-        resolve_container_dispatch,
+        make_kv_steering_override,
+        resolve_block_index_and_check_seq,
     )
 
 _LIGHTING_BLOCK_SET = frozenset(LIGHTING_BLOCK_INDICES)
@@ -142,14 +132,6 @@ def _make_loop_sigma_tracker_wrapper(call_state: Optional[Dict[str, Any]] = None
         return executor(x, timestep, context, new_topts, **kwargs)
 
     return _wrapper
-
-
-def _loop_k_gains(eff_balance: float) -> Tuple[float, float]:
-    """Map balance strength (>= 1.0) to single-pass native key gains (g_right, g_left)."""
-    delta = max(0.0, float(eff_balance) - 1.0)
-    g_k = min(1.35, 1.0 + 0.28 * delta)
-    g_c = max(0.85, 1.0 - 0.10 * delta)
-    return g_k, g_c
 
 
 def _compute_loop_ranges(layout: Any, lead_steps: int, keep_steps: int):
@@ -257,45 +239,26 @@ def _make_loop_k_steering_override(
     in 1 pass with zero copies on CUDA and zero graph breaks.
     """
 
-    def _fallback(func, q, k, v, heads, *args, b_idx: Optional[int] = None, **kwargs):
-        return call_attention_fallback(
-            func,
-            q,
-            k,
-            v,
-            heads,
-            *args,
-            prev_override=prev_override,
-            block_prefs=block_prefs,
-            b_idx=b_idx,
-            **kwargs,
-        )
-
-    def _steer_k(k: torch.Tensor, kwargs: Dict[str, Any]) -> Tuple[torch.Tensor, Optional[int]]:
+    def _steer_kv(q, k, v, heads, kwargs):
         topts = kwargs.get("transformer_options")
-        explicit_b = int(topts["block_index"]) if isinstance(topts, dict) and "block_index" in topts else None
+        explicit_b = (
+            int(topts["block_index"])
+            if (isinstance(topts, dict) and topts.get("block_index") is not None)
+            else None
+        )
         if not isinstance(topts, dict) or not topts.get(LOOP_CONVERGENCE_ACTIVE_KEY, False):
-            return k, explicit_b
-
-        layout = topts.get("minimax_h3_layout")
-        if layout is None or not hasattr(layout, "segments") or not hasattr(layout, "signature"):
-            return k, explicit_b
+            return None, None, explicit_b
 
         seq_dim = 2 if kwargs.get("skip_reshape", False) else 1
         s_len = int(k.shape[seq_dim])
-        layout_len = getattr(layout, "seq_len", None)
-        if layout_len is not None and s_len != int(layout_len):
-            return k, explicit_b
-
-        if explicit_b is not None:
-            b_idx = explicit_b
-        else:
-            b_idx = int(call_state.get("block_idx", 0))
-            call_state["block_idx"] = b_idx + 1
+        layout = topts.get("minimax_h3_layout")
+        b_idx, seq_ok = resolve_block_index_and_check_seq(topts, call_state, layout, s_len)
+        if not seq_ok or b_idx is None:
+            return None, None, b_idx
 
         win = topts.get("context_window", None)
         if win is not None and getattr(win, "index_list", None) and int(win.index_list[0]) > 0:
-            return k, b_idx
+            return None, None, b_idx
 
         sigma_v = float(topts.get(LOOP_SIGMA_VALUE_KEY, 1.0))
         sig_w = loop_sigma_weight(sigma_v, sigma_lo=sigma_lo, sigma_hi=sigma_hi)
@@ -311,265 +274,16 @@ def _make_loop_k_steering_override(
             g_k = 1.0 + 0.12 * l_delta
             g_c = 1.0 / (1.0 + 0.08 * l_delta)
         else:
-            return k, b_idx
+            return None, None, b_idx
 
         spans = _compute_loop_contiguous_spans(layout, lead_steps, keep_steps)
         if spans is None:
-            return k, b_idx
+            return None, None, b_idx
         right_spans, left_spans = spans
+        span_gains = [(a, b, g_k) for a, b in right_spans] + [(a, b, g_c) for a, b in left_spans]
+        return apply_span_gains(k, span_gains, seq_dim), None, b_idx
 
-        if k.is_cuda and not k.requires_grad:
-            if seq_dim == 2:
-                for a, b in right_spans:
-                    k[:, :, a:b].mul_(g_k)
-                for a, b in left_spans:
-                    k[:, :, a:b].mul_(g_c)
-            else:
-                for a, b in right_spans:
-                    k[:, a:b].mul_(g_k)
-                for a, b in left_spans:
-                    k[:, a:b].mul_(g_c)
-            return k, b_idx
-
-        k_mod = k.clone()
-        if seq_dim == 2:
-            for a, b in right_spans:
-                k_mod[:, :, a:b].mul_(g_k)
-            for a, b in left_spans:
-                k_mod[:, :, a:b].mul_(g_c)
-        else:
-            for a, b in right_spans:
-                k_mod[:, a:b].mul_(g_k)
-            for a, b in left_spans:
-                k_mod[:, a:b].mul_(g_c)
-        return k_mod, b_idx
-
-    def _override(func, q, k, v, heads, *args, **kwargs):
-        k_steered, b_idx = _steer_k(k, kwargs)
-        return _fallback(func, q, k_steered, v, heads, *args, b_idx=b_idx, **kwargs)
-
-    dispatch = resolve_container_dispatch(prev_override, block_prefs)
-    container_override = None
-    if dispatch is not None:
-        def _container_override(q_c, k_c, v_c, heads, *args, **kwargs):
-            if hasattr(k_c, "peek"):
-                k_raw = k_c.peek()
-                k_steered, b_idx = _steer_k(k_raw, kwargs)
-                k_arg = k_c if (k_steered is k_raw) else type(k_c)(k_steered)
-            else:
-                k_steered, b_idx = _steer_k(k_c, kwargs)
-                k_arg = k_steered
-            return dispatch(q_c, k_arg, v_c, heads, *args, b_idx=b_idx, **kwargs)
-
-        container_override = _container_override
-
-    attach_override_compat_attrs(
-        _override,
-        prev_override,
-        block_prefs=block_prefs,
-        container_override=container_override,
-    )
-    setattr(_override, LOOP_OVERRIDE_ATTR, True)
-    setattr(_override, LOOP_PREV_OVERRIDE_ATTR, prev_override)
-    return _override
-
-
-def _make_loop_convergence_attn_forward(
-    prev_fn: Any,
-    lead_steps: int,
-    keep_steps: int,
-    strength: float,
-    sigma_lo: float,
-    sigma_hi: float,
-):
-    """Single-pass native Sage/FlashAttention forward with zero-copy slice K-gain."""
-    def forward(self_attn, x, rope_freqs=None, transformer_options={}):
-        topts = transformer_options if isinstance(transformer_options, dict) else {}
-        if not topts.get(LOOP_CONVERGENCE_ACTIVE_KEY, False):
-            return prev_fn(x, rope_freqs=rope_freqs, transformer_options=transformer_options)
-
-        sigma_v = float(topts.get(LOOP_SIGMA_VALUE_KEY, 1.0))
-        sig_w = loop_sigma_weight(sigma_v, sigma_lo=sigma_lo, sigma_hi=sigma_hi)
-        eff_balance = 1.0 + (float(strength) - 1.0) * sig_w
-        if eff_balance <= 1.0 + 1e-4:
-            return prev_fn(x, rope_freqs=rope_freqs, transformer_options=transformer_options)
-
-        layout = topts.get("minimax_h3_layout")
-        if layout is None or not hasattr(layout, "segments") or not hasattr(layout, "signature"):
-            return prev_fn(x, rope_freqs=rope_freqs, transformer_options=transformer_options)
-
-        win = topts.get("context_window", None)
-        if win is not None and getattr(win, "index_list", None) and int(win.index_list[0]) > 0:
-            return prev_fn(x, rope_freqs=rope_freqs, transformer_options=transformer_options)
-
-        ranges = _compute_loop_ranges(layout, lead_steps, keep_steps)
-        if ranges is None:
-            return prev_fn(x, rope_freqs=rope_freqs, transformer_options=transformer_options)
-        _, _, _, ki_ranges, ci_ranges = ranges
-        g_k, g_c = _loop_k_gains(eff_balance)
-
-        if isinstance(x, list):
-            x = x.pop()
-        device = x.device
-        s_len = int(x.shape[0])
-
-        qkv = self_attn.qkv_proj(x)
-        del x
-        q, k, v = qkv.split(self_attn.heads * self_attn.head_dim, dim=-1)
-        v = v.view(s_len, self_attn.heads, self_attn.head_dim)
-        if rope_freqs is not None:
-            import comfy.model_management as mm
-            import comfy.quant_ops
-
-            q = q.view(1, s_len, self_attn.heads, self_attn.head_dim)
-            k = k.view(1, s_len, self_attn.heads, self_attn.head_dim)
-            rot = rope_freqs.shape[-3] * 2
-            if mm.in_training:
-                with self_attn.q_norm.cast_weight(q) as (qw, _), self_attn.k_norm.cast_weight(k) as (kw, _):
-                    from comfy_kitchen.backends import eager
-
-                    q, k = eager.rms_rope_split_half(q, k, rope_freqs, qw, kw, epsilon=self_attn.q_norm.eps, rot_dim=rot)
-            else:
-                qw = mm.cast_to(self_attn.q_norm.weight, device=device)
-                kw = mm.cast_to(self_attn.k_norm.weight, device=device)
-                comfy.quant_ops.ck.rms_rope_split_half_(
-                    q, k, rope_freqs, qw, kw, epsilon=self_attn.q_norm.eps, rot_dim=rot
-                )
-            q = q[0]
-            k = k[0]
-        else:
-            q = self_attn.q_norm(q.view(s_len, self_attn.heads, self_attn.head_dim))
-            k = self_attn.k_norm(k.view(s_len, self_attn.heads, self_attn.head_dim))
-
-        # Zero-copy in-place contiguous-slice key scaling on fresh qkv buffer.
-        if g_k != 1.0:
-            for a, b in ki_ranges:
-                k[a:b].mul_(g_k)
-        if g_c != 1.0:
-            for a, b in ci_ranges:
-                k[a:b].mul_(g_c)
-
-        q = q.transpose(0, 1).unsqueeze(0)
-        k = k.transpose(0, 1).unsqueeze(0)
-        v = v.transpose(0, 1).unsqueeze(0)
-        if hasattr(self_attn, "comfy_attention"):
-            from comfy.ldm.modules.attention import AttentionTensorContainer, optimized_attention
-
-            out = optimized_attention(
-                AttentionTensorContainer(q),
-                AttentionTensorContainer(k),
-                AttentionTensorContainer(v),
-                self_attn.heads,
-                preferred_attention=self_attn.comfy_attention,
-                mask=None,
-                skip_reshape=True,
-                transformer_options=transformer_options,
-            )
-            return self_attn.out_proj(out.squeeze(0))
-        out = torch.nn.functional.scaled_dot_product_attention(q, k, v)
-        return self_attn.out_proj(out.squeeze(0).transpose(0, 1).reshape(s_len, self_attn.heads * self_attn.head_dim))
-
-    setattr(forward, LOOP_ATTN_ATTR, True)
-    setattr(forward, LOOP_PREV_ATTR, prev_fn)
-    return forward
-
-
-def _make_loop_attn_override(
-    prev_override: Any,
-    lead_steps: int,
-    keep_steps: int,
-    strength: float,
-    block_lo: int,
-    block_hi: int,
-    sigma_lo: float,
-    sigma_hi: float,
-    call_state: Dict[str, Any],
-):
-    """FastStream/SLA-compatible single-pass optimized_attention_override using K-gain."""
-    def _fallback(func, q, k, v, heads, *args, **kwargs):
-        if prev_override is not None:
-            return prev_override(func, q, k, v, heads, *args, **kwargs)
-        return func(q, k, v, heads, *args, **kwargs)
-
-    def _override(
-        func,
-        q,
-        k,
-        v,
-        heads,
-        mask=None,
-        attn_precision=None,
-        skip_reshape=False,
-        skip_output_reshape=False,
-        transformer_options=None,
-        **kw,
-    ):
-        topts = transformer_options if isinstance(transformer_options, dict) else {}
-        explicit_b = topts.get("block_index", None)
-        if explicit_b is not None:
-            b_idx = int(explicit_b)
-        else:
-            b_idx = int(call_state.get("block_idx", 0))
-            call_state["block_idx"] = b_idx + 1
-        if (
-            b_idx < block_lo
-            or b_idx >= block_hi
-            or not skip_reshape
-            or mask is not None
-            or q.ndim != 4
-            or int(q.shape[0]) != 1
-            or not topts.get(LOOP_CONVERGENCE_ACTIVE_KEY, False)
-        ):
-            return _fallback(
-                func, q, k, v, heads,
-                mask=mask, attn_precision=attn_precision,
-                skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
-                transformer_options=transformer_options, **kw,
-            )
-
-        sigma_v = float(topts.get(LOOP_SIGMA_VALUE_KEY, 1.0))
-        eff_balance = 1.0 + (float(strength) - 1.0) * loop_sigma_weight(sigma_v, sigma_lo=sigma_lo, sigma_hi=sigma_hi)
-        if eff_balance <= 1.0 + 1e-4:
-            return _fallback(
-                func, q, k, v, heads,
-                mask=mask, attn_precision=attn_precision,
-                skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
-                transformer_options=transformer_options, **kw,
-            )
-
-        layout = topts.get("minimax_h3_layout")
-        if layout is None or not hasattr(layout, "segments") or not hasattr(layout, "signature"):
-            return _fallback(
-                func, q, k, v, heads,
-                mask=mask, attn_precision=attn_precision,
-                skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
-                transformer_options=transformer_options, **kw,
-            )
-
-        ranges = _compute_loop_ranges(layout, lead_steps, keep_steps)
-        if ranges is None:
-            return _fallback(
-                func, q, k, v, heads,
-                mask=mask, attn_precision=attn_precision,
-                skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
-                transformer_options=transformer_options, **kw,
-            )
-        _, _, _, ki_ranges, ci_ranges = ranges
-        g_k, g_c = _loop_k_gains(eff_balance)
-        k_mod = k.clone()
-        if g_k != 1.0:
-            for a, b in ki_ranges:
-                k_mod[:, :, a:b].mul_(g_k)
-        if g_c != 1.0:
-            for a, b in ci_ranges:
-                k_mod[:, :, a:b].mul_(g_c)
-        return _fallback(
-            func, q, k_mod, v, heads,
-            mask=mask, attn_precision=attn_precision,
-            skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
-            transformer_options=transformer_options, **kw,
-        )
-
+    _override = make_kv_steering_override(prev_override, block_prefs, _steer_kv)
     setattr(_override, LOOP_OVERRIDE_ATTR, True)
     setattr(_override, LOOP_PREV_OVERRIDE_ATTR, prev_override)
     return _override
