@@ -14,7 +14,7 @@
 | **`Ref2V` 被强制 `dc_retain=0`、退化尾段反超全量 `Ref2V` 1.8×** | **Split-Anchor Joint-AV 注意力**：同景 `Ref2V` 保持 `dc_retain=1.0`（全量肤色/光影），外部 `char_sheet` 保持 `dc_retain=0.0`（纯 AC 身份），分头角色门控仅对 memory/anchor 头衰减退化尾段，非接缝正文执行流形内 `V_tail → V_ref2v` 置信度清洗 | [`pipeline/midblock_attn_sink.py`](../pipeline/midblock_attn_sink.py) |
 | **`InLoop-CL21D` 漏掉第 6 步（`sigma=0.207`），3 分钟 `21lamMn` 坍缩至 `0.39–0.58`** | **v7 全轨迹流形闭环**：`steps 1–5` 在 `v6 CORAL-v4` 后仅启用纯下限特征值托底（`eigen_upper_cap=False`，`0.30 < lam < 0.92`，避免二次上界收缩）、跨子空间 `3D-RGB × 21D` 回归斜率对齐、五相位 `p0..p4` 方差平衡与护栏化 `Cb/Cr` 色度恢复（精确伪逆 `pinv(F)`，亮度 `dY` 泄漏 `< 5e-10`）；末步仅执行零软化边保真算子（`rgb3d` 沸腾抑制 + 跨协方差 + 相位 + 色度） | [`pipeline/v7_manifold_closure.py`](../pipeline/v7_manifold_closure.py) · [`pipeline/closed_loop_21d_anchor.py`](../pipeline/closed_loop_21d_anchor.py) |
 | **静音停顿窄带/漂移啸叫（`2.1–5.1 kHz` `qTonHi` 随链长指数攀升）** | **双通道 + 保中位数静音啸叫陷波**：`45ms` 快速静音包络检测 `>800 Hz` 持续窄带共振峰（帧归一化 + 能量加权双 PSD，`900–8500 Hz` 压制 `-33.6 ~ -34.5 dB`），并对极强漂移载波（`>60×` 帧中位数）仅钳位至 `4×`（不拉低中位数底噪，`P(白噪声)<1e-18`）；语音内区与纯白噪声静音段误差精确为 `0.0` | [`pipeline/audio_stabilizer.py`](../pipeline/audio_stabilizer.py) |
-| **One-Take 连续行走段防劣化真空**（`S03–S12` 锐度坍缩至 `LapPx=70`、沸腾 `+34%`、无 `Ref2A`） | **场景无关 One-Take 守护（`OneTake-Invariant`）**：仅作用于零均值 `3×3` 高频 21D（`0.000` 全局色偏/拉回），使用无钳位中位特征值归一化实现 `0.4×–4.0×` 纹理复杂度尺度不变性；配合二阶差分沸腾抑制（匀速平移精确为 `0`）、中后层外观块 `DEFAULT_OT_ID_BLOCKS=(22,26,30,31..47)` 的 `char_sheet` 纯 AC 身份增强（`char_ac=1.35`）、语音门控 1.5s 原生 `Ref2A`（`has_active_speech`）及二级滑行环境锚点（`DEFAULT_GLIDE_MAX_DRIFT=0.60`） | [`pipeline/one_take_guard.py`](../pipeline/one_take_guard.py) · [`pipeline/root_ref2a.py`](../pipeline/root_ref2a.py) · [`pipeline/rolling_scene_anchor.py`](../pipeline/rolling_scene_anchor.py) |
+| **One-Take 连续行走段防劣化真空**（`S03–S12` 锐度坍缩至 `LapPx=70`、沸腾 `+34%`、无 `Ref2A`） | **场景无关 One-Take 守护（`OneTake-Invariant`）**：仅作用于零均值 `3×3` 高频 21D（`0.000` 全局色偏/拉回），使用无钳位中位特征值归一化实现 `0.4×–4.0×` 纹理复杂度尺度不变性；配合二阶差分沸腾抑制（固定位置的信号随时间线性变化时为零）、中后层外观块 `DEFAULT_OT_ID_BLOCKS=(22,26,30,31..47)` 的 `char_sheet` 纯 AC 身份增强（`char_ac=1.35`）、语音门控 1.5s 原生 `Ref2A`（`has_active_speech`）及二级滑行环境锚点（`DEFAULT_GLIDE_MAX_DRIFT=0.60`） | [`pipeline/one_take_guard.py`](../pipeline/one_take_guard.py) · [`pipeline/root_ref2a.py`](../pipeline/root_ref2a.py) · [`pipeline/rolling_scene_anchor.py`](../pipeline/rolling_scene_anchor.py) |
 | **旧岭逆 `P_ridge` 存在 `2.67%` 回写偏差** | 在 `v7_manifold_closure.py`、`closed_loop_21d_anchor.py`、`one_take_guard.py` 与 `root_photo_anchor.py` 全部改用精确秩 3 伪逆 `torch.linalg.pinv(f_mat)`（`cond=5.24`），`‖PF−I‖` 从 `2.67e-2` 降至 `4.74e-7` | [`pipeline/v7_manifold_closure.py`](../pipeline/v7_manifold_closure.py) · [`pipeline/one_take_guard.py`](../pipeline/one_take_guard.py) · [`pipeline/root_photo_anchor.py`](../pipeline/root_photo_anchor.py) |
 
 ---
@@ -49,7 +49,7 @@
 ## 三、理论与代数验证摘要（纯 CPU 闭环）
 
 - **子空间严格正交**：`‖P21²−P21‖=3.84e-7`、`‖P21@F‖=7.97e-8`、`21D max|ΔRGB|=8.04e-8`、`pinv(F) dY_leak=4.66e-10`。
-- **沸腾滤波传递函数**：`H(0)=1.000`（静态锐边零模糊）、匀速横移 `max|boil|=9.54e-7`、Nyquist `H(π)=0.300=1−d`。
+- **沸腾滤波传递函数**：`H(0)=1.000`（静态锐边零模糊）、[纹理匀速平移仍可能触发抑制](MOTION_EVIDENCE_CN.md)、Nyquist `H(π)=0.300=1−d`。
 - **100 镜自回归动力系统**：膨胀模（`α=1.045/镜`）未锚定 `81.59 → v2.10: 1.032`；坍缩模（`α=0.978/镜`）`v2.9: 0.108 → v2.10: 0.913`。
 - **融合 LSE 多子集 Softmax**：视频/音频/Tail-VC 与暴力 log-bias Softmax 误差 `≤ 3.58e-7`；CharSheet 纯 AC 直流泄漏 `7.45e-9`。
 - **静音窄带/漂移啸叫陷波**：`900–8500 Hz` 稳态抑制 `-33.61 ~ -34.46 dB`，语音内区与纯白噪声静音段误差均为 `0.00e+00`。
