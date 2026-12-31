@@ -4,6 +4,14 @@
 
 ---
 
+## v2.11.1 · 修复 Clip Bin 左侧栏模式与采样阶段按钮样式溢出
+
+- **修复英文及非中文界面下「生成模式」按钮溢出重叠**（`web/clip_bin_picker.css`、`web/clip_bin_picker.js`，#14）：按 `getComfyLocale() === "zh"` 切换布局——中文保持 2 列紧凑网格，英文及其他非中文语言自动切为 `.minimax-rail-mode-list.is-stacked` 竖排全宽列表，并补齐 `min-width: 0; overflow: hidden; text-overflow: ellipsis;` 防止极端窄列溢出。
+- **修复「采样阶段」（一采 / 1+2采高清 / 补跑2采）按钮样式溢出**（`web/clip_bin_picker.css`）：将 `.minimax-rail-stage-grid` 从 3 等分窄列（每列约 `62px`）改为带深色圆角底座的竖排全宽列表，统一按钮高度与左对齐，消除中英文标签截断或溢出。
+- **验证**：`node --check web/clip_bin_picker.js`、`node tests/test_clip_bin_frontend.cjs` 与 `node tests/test_continuation_ui.mjs`（2/2）全部通过。
+
+---
+
 ## v2.11.0 · 无缝循环升级、注意力后端通用兼容、性能优化与时间轴稳定性加固
 
 - **注意力后端通用兼容层**（`pipeline/attn_compat.py`、`pipeline/anchor_sink.py`、`pipeline/midblock_attn_sink.py`、`pipeline/one_take_guard.py`、`pipeline/loop_guidance.py`、`pipeline/av_decouple_attn.py`）：
