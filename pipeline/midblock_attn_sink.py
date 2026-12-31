@@ -686,7 +686,7 @@ def attach_midblock_attn_sink_wrapper(
             )
         latent_t = int(layout.signature[1])
         video_seg = next((s for s in layout.segments if s[2] == "video"), None)
-        if video_seg is None or latent_t <= p_steps + p_guard or int(video_seg[1]) > int(q.shape[2]):
+        if video_seg is None or latent_t <= p_steps + p_guard or int(video_seg[1]) > int(q.shape[2]) or int(video_seg[1]) > int(k.shape[2]):
             return _fallback(
                 func, q, k, v, heads,
                 b_idx=b_idx,
@@ -808,6 +808,7 @@ def attach_midblock_attn_sink_wrapper(
                             precomputed_tail_kv=pre_kv,
                         )
                         if o_g is None:
+                            lse_disabled["flag"] = True
                             fallback_needed = True
                             break
                         if n_chunks == 1:
@@ -837,6 +838,7 @@ def attach_midblock_attn_sink_wrapper(
                                 q_range=q_range, dc_retain=dc_retain, frame_tokens=frame_tokens,
                             )
                             if o_g is None:
+                                lse_disabled["flag"] = True
                                 fallback_needed = True
                                 break
                             if n_chunks == 1:
@@ -880,6 +882,7 @@ def attach_midblock_attn_sink_wrapper(
                                 audio_tail_scale=p_atscale,
                             )
                             if o_g is None:
+                                lse_disabled["flag"] = True
                                 fallback_needed = True
                                 break
                             if n_chunks == 1:

@@ -320,6 +320,39 @@ def is_anchor_lighting_override(ov: Any) -> bool:
     )
 
 
+def unwrap_all_prefixstream_overrides(topts: Dict[str, Any]) -> bool:
+    """Peel all outermost PrefixStream `optimized_attention_override` wrappers.
+
+    Stops at the first non-PrefixStream override (e.g. FastStream, Sol-Attn,
+    Comfy Kitchen) or removes the key if none remains.
+    """
+    if not isinstance(topts, dict):
+        return False
+    ov = topts.get("optimized_attention_override")
+    changed = False
+    while ov is not None:
+        if getattr(ov, "_minimax_h3_loop_override", False):
+            ov = getattr(ov, "_minimax_prev_loop_override", None)
+            changed = True
+        elif (
+            getattr(ov, "_minimax_h3_anchor_lighting_override", False)
+            or getattr(ov, "_minimax_h3_lighting_override", False)
+            or getattr(ov, "_minimax_h3_midblock_override", False)
+            or getattr(ov, "_minimax_h3_onetake_attn_override", False)
+            or getattr(ov, "_minimax_h3_v2a_decouple", False)
+        ):
+            ov = getattr(ov, "_minimax_prev_override", None)
+            changed = True
+        else:
+            break
+    if changed:
+        if ov is None:
+            topts.pop("optimized_attention_override", None)
+        else:
+            topts["optimized_attention_override"] = ov
+    return changed
+
+
 def make_kv_steering_override(
     prev_override: Optional[Callable],
     block_prefs: Optional[Dict[int, Callable]],

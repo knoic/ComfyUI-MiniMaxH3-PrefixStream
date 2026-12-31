@@ -123,12 +123,14 @@ def build_ring_seam_masks(
     core_hi = tail_steps + core_right
     right_lock_start = win_steps - lock_right
 
+    b_sz = max(1, int(win_v_shape[0]))
     h, w = int(win_v_shape[3]), int(win_v_shape[4])
     v_1d = _fill_bell_1d(win_steps, lock_left, core_lo, core_hi, right_lock_start, device=device)
-    v_mask = v_1d.view(1, 1, win_steps, 1, 1).expand(1, 1, win_steps, h, w).contiguous()
+    v_mask = v_1d.view(1, 1, win_steps, 1, 1).expand(b_sz, 1, win_steps, h, w).contiguous()
 
     a_mask: Optional[torch.Tensor] = None
     if win_a_shape is not None and len(win_a_shape) == 4:
+        a_b = max(1, int(win_a_shape[0]))
         ch = int(win_a_shape[2])
         win_a_ticks = int(win_a_shape[3])
 
@@ -143,7 +145,7 @@ def build_ring_seam_masks(
             _step_to_tick(right_lock_start),
             device=device,
         )
-        a_mask = a_1d.view(1, 1, 1, win_a_ticks).expand(1, 1, ch, win_a_ticks).contiguous()
+        a_mask = a_1d.view(1, 1, 1, win_a_ticks).expand(a_b, 1, ch, win_a_ticks).contiguous()
     return v_mask, a_mask
 
 
@@ -239,20 +241,28 @@ def refine_closed_loop_ring_seam(
         if use_audio
         else None
     )
+    use_dummy_audio = (win_a is None and sample_fn is None)
+    sample_a = (
+        torch.zeros((int(win_v.shape[0]), 32, 2, win_a_ticks), device=win_v.device, dtype=win_v.dtype)
+        if use_dummy_audio
+        else win_a
+    )
 
     v_mask, a_mask = build_ring_seam_masks(
         tuple(win_v.shape),
-        tuple(win_a.shape) if win_a is not None else None,
+        tuple(sample_a.shape) if sample_a is not None else None,
         spec,
         device=win_v.device,
     )
+    if use_dummy_audio and a_mask is not None:
+        a_mask = torch.zeros_like(a_mask)
     seam_l1_before = float((win_v[:, :, tail_steps - 1] - win_v[:, :, tail_steps]).abs().mean().item())
 
     try:
         clean_model = clear_all_continuation_wrappers(model.clone()) if hasattr(model, "clone") else model
         clean_pos, clean_neg = prepare_ring_conditioning(positive, negative)
-        if win_a is not None and a_mask is not None:
-            latent_image = pack_nested_streams(win_v, win_a)
+        if sample_a is not None and a_mask is not None:
+            latent_image = pack_nested_streams(win_v, sample_a)
             noise_mask = pack_nested_streams(v_mask, a_mask)
         else:
             latent_image = win_v
@@ -352,5 +362,17 @@ def refine_closed_loop_ring_seam(
             "audio_refined": audio_refined,
         }
     except Exception as exc:
+        if (
+            (hasattr(torch.cuda, "OutOfMemoryError") and isinstance(exc, torch.cuda.OutOfMemoryError))
+            or "out of memory" in str(exc).lower()
+        ):
+            raise
+        try:
+            import comfy.model_management as mm
+
+            if isinstance(exc, mm.InterruptProcessingException):
+                raise
+        except ImportError:
+            pass
         logger.warning("[Ring Seam Refine] Skipped due to error: %s", exc)
         return combined_v, combined_a, {"applied": False, "reason": str(exc)}

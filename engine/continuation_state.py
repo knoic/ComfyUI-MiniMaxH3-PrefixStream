@@ -148,7 +148,16 @@ def decode_state(tensors, metadata):
     if PASS1_VIDEO_KEY in tensors and torch.is_tensor(tensors[PASS1_VIDEO_KEY]) and tensors[PASS1_VIDEO_KEY].ndim == 5:
         state[PASS1_VIDEO_KEY] = tensors[PASS1_VIDEO_KEY]
 
+    tail_ov = tensors.get(TAIL_OVERSHOOT_KEY)
     if (
+        isinstance(tail_ov, dict)
+        and torch.is_tensor(tail_ov.get("x0_prev"))
+        and torch.is_tensor(tail_ov.get("x0_last"))
+        and tail_ov["x0_prev"].ndim == 5
+        and tail_ov["x0_prev"].shape == tail_ov["x0_last"].shape
+    ):
+        state[TAIL_OVERSHOOT_KEY] = dict(tail_ov)
+    elif (
         TAIL_OVERSHOOT_PREV_TENSOR in tensors
         and TAIL_OVERSHOOT_LAST_TENSOR in tensors
         and torch.is_tensor(tensors[TAIL_OVERSHOOT_PREV_TENSOR])

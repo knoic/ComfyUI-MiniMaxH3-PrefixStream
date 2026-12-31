@@ -1263,6 +1263,24 @@ class TestLoopUpgrade(unittest.TestCase):
             self.assertEqual(kfs[1]["latent"].shape[2], 7)
             self.assertTrue(out_m.model_options["transformer_options"].get(LOOP_CONVERGENCE_ACTIVE_KEY))
 
+    def test_v211_loop_routing_and_wsola_slice_parity(self):
+        from engine.clip_frames import _is_pass2_boundary
+        from pipeline.loop_seam import blend_loop_audio
+
+        # 1. MiniMaxLoopTakeSelector is treated as a Pass-2 boundary so pass1_only never drops take selection
+        self.assertTrue(_is_pass2_boundary({"class_type": "MiniMaxLoopTakeSelector"}))
+
+        # 2. Local-cand WSOLA blend produces finite exact-period output and keeps interior bit-exact
+        sr = 32000
+        t = torch.arange(sr * 2, dtype=torch.float32) / float(sr)
+        wav = torch.sin(2.0 * math.pi * 220.0 * t).unsqueeze(0).unsqueeze(0).repeat(1, 2, 1)
+        start, end = 16000, 48000
+        out = blend_loop_audio(wav, start, end, sr)
+        self.assertEqual(tuple(out.shape), (1, 2, end - start))
+        self.assertTrue(bool(torch.isfinite(out).all()))
+        radius = round(0.04 * sr)
+        self.assertTrue(torch.equal(out[..., radius:-radius], wav[..., start + radius:end - radius]))
+
 
 if __name__ == "__main__":
     unittest.main()

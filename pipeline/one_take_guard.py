@@ -520,8 +520,12 @@ def attach_onetake_seam_identity_attn_wrapper(
         )
         from pipeline.midblock_attn_sink import _sdpa_with_lse, split_ref_and_audio_segments
 
-    seam_set = set(int(b) for b in seam_blocks)
-    id_set = set(int(b) for b in id_blocks)
+    seam_set = set(int(b) for b in seam_blocks) if float(seam_tail_boost) > 1.0 + 1e-3 else set()
+    id_set = (
+        set(int(b) for b in id_blocks)
+        if (float(char_ac_balance) > 1.0 + 1e-3 or float(ref2a_balance) > 1.0 + 1e-3)
+        else set()
+    )
     active_blocks = seam_set | id_set
     active_key = ONETAKE_ATTN_ACTIVE_KEY
     p_seam_n = max(1, int(seam_steps))
@@ -580,7 +584,7 @@ def attach_onetake_seam_identity_attn_wrapper(
             )
         lt = int(layout.signature[1])
         video_seg = next((s for s in layout.segments if s[2] == "video"), None)
-        if video_seg is None or lt <= p_steps + p_seam_n or int(video_seg[1]) > int(q.shape[2]):
+        if video_seg is None or lt <= p_steps + p_seam_n or int(video_seg[1]) > int(q.shape[2]) or int(video_seg[1]) > int(k.shape[2]):
             return _fallback(
                 func, q, k, v, heads,
                 b_idx=b_idx,
@@ -609,7 +613,7 @@ def attach_onetake_seam_identity_attn_wrapper(
         lse_failed = False
         with pause_malloc_graph():
             char_i, r2v_i, r2a_i = split_ref_and_audio_segments(layout, ft, dev)
-            if not do_seam and (char_i is None and r2v_i is None and r2a_i is None):
+            if (not do_seam and not do_id) or (not do_seam and char_i is None and r2v_i is None and r2a_i is None):
                 lse_failed = True
             else:
                 tail_n = min(3, p_steps)
@@ -655,6 +659,7 @@ def attach_onetake_seam_identity_attn_wrapper(
                     qg, kg, vg = q[:, hs:he], k[:, hs:he], v[:, hs:he]
                     base = _sdpa_with_lse(qg, kg, vg, scale)
                     if base is None:
+                        lse_disabled["flag"] = True
                         lse_failed = True
                         break
                     o_full, lse_full = base

@@ -27,6 +27,7 @@ try:
         attach_override_compat_attrs,
         call_attention_fallback,
         extract_block_preferred_attentions,
+        resolve_block_index_and_check_seq,
     )
     from .midblock_attn_sink import _sdpa_with_lse
 except (ImportError, ValueError):
@@ -34,6 +35,7 @@ except (ImportError, ValueError):
         attach_override_compat_attrs,
         call_attention_fallback,
         extract_block_preferred_attentions,
+        resolve_block_index_and_check_seq,
     )
     from pipeline.midblock_attn_sink import _sdpa_with_lse
 
@@ -268,11 +270,17 @@ def attach_v2a_decouple_wrapper(
                 transformer_options=transformer_options, **kw,
             )
 
-        if explicit_b is not None:
-            b_idx = int(explicit_b)
-        else:
-            b_idx = int(st["block_idx"])
-            st["block_idx"] = b_idx + 1
+        layout = t_opts.get("minimax_h3_layout")
+        seq_dim = 2 if skip_reshape else 1
+        b_idx, seq_ok = resolve_block_index_and_check_seq(t_opts, st, layout, int(q.shape[seq_dim]))
+        if not seq_ok or b_idx is None:
+            return _fallback(
+                func, q, k, v, heads,
+                b_idx=(int(explicit_b) if explicit_b is not None else None),
+                mask=mask, attn_precision=attn_precision,
+                skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
+                transformer_options=transformer_options, **kw,
+            )
 
         if (
             (active_blocks is not None and b_idx not in active_blocks)
@@ -289,18 +297,9 @@ def attach_v2a_decouple_wrapper(
                 transformer_options=transformer_options, **kw,
             )
 
-        layout = t_opts.get("minimax_h3_layout")
-        if layout is None or not hasattr(layout, "segments") or not hasattr(layout, "signature"):
-            return _fallback(
-                func, q, k, v, heads,
-                b_idx=b_idx,
-                mask=mask, attn_precision=attn_precision,
-                skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
-                transformer_options=transformer_options, **kw,
-            )
         latent_t = int(layout.signature[1])
         video_seg = next((s for s in layout.segments if s[2] == "video"), None)
-        if video_seg is None or latent_t <= p_steps + p_guard or int(video_seg[1]) > int(q.shape[2]):
+        if video_seg is None or latent_t <= p_steps + p_guard or int(video_seg[1]) > int(q.shape[2]) or int(video_seg[1]) > int(k.shape[2]):
             return _fallback(
                 func, q, k, v, heads,
                 b_idx=b_idx,
@@ -364,7 +363,7 @@ def attach_v2a_decouple_wrapper(
         if skip_output_reshape:
             out_hnd = out_prev.clone()
         else:
-            out_hnd = out_prev.view(1, s_len, h_all, hd).transpose(1, 2).contiguous()
+            out_hnd = out_prev.reshape(1, s_len, h_all, hd).transpose(1, 2).contiguous()
 
         pa_vals: List[float] = []
         if use_key_drop and keep_idx is not None:
@@ -394,9 +393,14 @@ def attach_v2a_decouple_wrapper(
                             transformer_options=transformer_options, **kw,
                         )
                     if o_drop.ndim == 3:
-                        o_drop = o_drop.view(1, q_len, h_all, hd).transpose(1, 2)
+                        o_drop = o_drop.reshape(1, q_len, h_all, hd).transpose(1, 2)
                     out_hnd[:, :, q0:q1] = o_drop.to(out_hnd.dtype)
-                except Exception:
+                except Exception as exc:
+                    if (
+                        (hasattr(torch.cuda, "OutOfMemoryError") and isinstance(exc, torch.cuda.OutOfMemoryError))
+                        or "out of memory" in str(exc).lower()
+                    ):
+                        raise
                     hs = 0
                     for sz in sizes:
                         he = hs + sz
@@ -434,7 +438,12 @@ def attach_v2a_decouple_wrapper(
         st = step_state.get()
         if st is None or st["sigma"] <= p_min_sigma:
             return True, (int(explicit_b) if explicit_b is not None else None)
-        b_idx = int(explicit_b) if explicit_b is not None else int(st["block_idx"])
+        layout = t_opts.get("minimax_h3_layout")
+        seq_dim = 2 if kwargs.get("skip_reshape", False) else 1
+        seq_len_q = int(q.shape[seq_dim]) if q.ndim >= seq_dim + 1 else -1
+        b_idx, seq_ok = resolve_block_index_and_check_seq(t_opts, st, layout, seq_len_q)
+        if not seq_ok or b_idx is None:
+            return True, (int(explicit_b) if explicit_b is not None else None)
         is_pt = (
             (active_blocks is not None and b_idx not in active_blocks)
             or not kwargs.get("skip_reshape", False)
@@ -442,8 +451,6 @@ def attach_v2a_decouple_wrapper(
             or q.ndim != 4
             or int(q.shape[0]) != 1
         )
-        if is_pt and explicit_b is None:
-            st["block_idx"] = b_idx + 1
         return is_pt, b_idx
 
     _override._minimax_h3_v2a_decouple = True  # type: ignore[attr-defined]

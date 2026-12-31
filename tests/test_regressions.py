@@ -259,6 +259,23 @@ class StorageRegressions(unittest.TestCase):
         self.assertEqual(json.loads(Path(manifest).read_text())["total_frames"], 24)
         self.assertEqual(len(list(stream_dir.glob("segment_*.mkv"))), 1)
 
+    def test_disk_stream_rejects_invalid_fps_and_uses_get_ffmpeg_path_fallback(self):
+        from pipeline.disk_stream import append_disk_clip
+
+        images = torch.zeros(24, 16, 16, 3)
+        with self.assertRaises(ValueError):
+            append_disk_clip("Project", "bad_fps", images, fps=0.0)
+        with self.assertRaises(ValueError):
+            append_disk_clip("Project", "bad_fps", images, fps=float("nan"))
+        real_ffmpeg = shutil.which("ffmpeg")
+        if real_ffmpeg:
+            with patch("pipeline.disk_stream.shutil.which", return_value=None), \
+                 patch("pipeline.disk_stream.get_ffmpeg_path", return_value=real_ffmpeg), \
+                 patch("engine.timeline_session_manager.get_ffmpeg_path", return_value=real_ffmpeg):
+                _, out, total = append_disk_clip("Project", "fallback_ff", images, export=True)
+                self.assertEqual(total, 24)
+                self.assertTrue(os.path.isfile(out))
+
 
 if __name__ == "__main__":
     unittest.main()

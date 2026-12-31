@@ -2,36 +2,77 @@
 
 # ComfyUI-MiniMaxH3-PrefixStream
 
-**MiniMax H3 音画同步长视频续写与故事板工作台**
+**在 ComfyUI 里，把 MiniMax H3 的有声短片接成长片。**
 
-基于 Native Masked AV 逐段续写音视频；通过 Latent 连续解码与多层级防劣化锚定抑制长链变暗、纹理漂移和声音杂音，并在 2D Canvas 故事板中完成分叉、重拍、闭环与遮罩重绘。
+音画同步续写，用分镜故事板管理分支、重拍与闭环。长链防劣化同时保护画面纹理、亮度和人声。
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.10.0-blue.svg)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/tag/v2.10.0)
-[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-green.svg)]()
-[![Model](https://img.shields.io/badge/model-MiniMax--H3-orange.svg)]()
+[![Version](https://img.shields.io/badge/version-2.11.0-blue.svg)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/tag/v2.11.0)
 
-[English](README_EN.md) · [节点指南](docs/USER_GUIDE_CN.md) · [提示词指南](docs/PROMPT_GUIDE_CN.md) · [防劣化架构与实测](docs/ANTI_DEGRADATION_V210_CN.md) · [更新日志](CHANGELOG.md)
+[v2.11.0 新功能](#whats-new) · [长链防劣化](#anti-degradation) · [实际成片](#demo) · [快速开始](#installation) · [English](README_EN.md)
 
-[效果演示](#demo) · [快速开始](#installation) · [续写预设](#presets) · [二采高清](#two-pass) · [故事板与编辑](#storyboard) · [文档与更新](#docs) · [致谢](#acknowledgements)
+![在 PrefixStream 故事板生成首段、接拍、分叉并导出选定路线](assets/readme/overview-zh.gif)
 
-![PrefixStream 工作流总览：生成首个镜头、逐段续写、分叉并导出](assets/readme/overview-zh.gif)
-
-*动图展示真实插件界面，帆船动画与生成导出过程为演示模拟。[查看实际导出视频](#demo)*
+*故事板操作演示，帆船片段和进度为模拟。*
 
 </div>
 
 ---
 
-<a id="demo"></a><a id="anti-degradation"></a>
+<a id="whats-new"></a>
 
-## 效果演示
+## v2.11.0 版本亮点
 
-### 50 秒 10 段有声口播（v2.9.0）
+- **无缝循环升级。** 同场景首尾回环支持单次采样引导，可用 `MiniMaxLoopTakeSelector` 从多个候选中择优，再用 `MiniMaxClipBinLoopRefineDecode` 精修环缝两侧。导出时也会处理回环处的音频衔接。[闭环与桥接操作](#tail-context)
+- **注意力后端兼容与加速。** 支持 Comfy Kitchen INT8、SageAttention / SageAttention3、Sol-Attn、H3-FastStream 等后端。RTX 4080 上的两项 FlashAttention2 LSE 内核基准提速 **1.69×–1.73×**。[后端矩阵与测试条件](docs/ATTENTION_COMPAT_CN.md)
+- **时间轴预览与导出。** 修复拖动进度时卡死的问题，MP4 导出改为原子写入，并补齐 Windows 磁盘流式导出的 FFmpeg 回退。[完整更新日志](CHANGELOG.md) · [发布页](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases)
+
+![在故事板上指定尾部上下文，连接首尾或跨分支桥接](assets/readme/tail-context-zh.gif)
+
+*在故事板上连到目标片头，就能为回环或桥接指定尾部上下文。*
+
+---
+
+<a id="anti-degradation"></a>
+
+## 长链防劣化
+
+Native Masked AV 用上一段的音视频潜变量续写。随着段数增加，**口播模式**会用首镜音色和画面参考抑制人声、亮度与纹理漂移，**一镜到底模式**则在运镜和换景时调整锚定，降低画面被拉回旧景的风险。成片导出时，先拼接所选路线的音视频潜变量，再用 VAE 连续解码，减少逐段解码带来的接缝。[续写预设](#presets)
+
+**同种子、同提示词实测，v2.9.0 → v2.10.0**
+
+| 测试 | 画面 | 声音 |
+| :--- | :--- | :--- |
+| **50 秒口播 · 10 段** | 平均亮度 `Y` 为 **139.94**（首段 **140.72**） | 停顿啸叫指标 `qTonHi` 从 **179.3 → 8.9（−95.0%）** |
+| **61.1 秒一镜到底 · 12 段** | 第 2–12 段平均锐度指标 `LapPx` 从 **157.9 → 179.6（+13.7%）** | 全片啸叫指标 `qTonHi` 从 **449.6 → 21.8（−95.2%）** |
+
+v2.11.0 沿用这套防劣化管线，并通过 H3-FastStream 完成 **51.21 秒、10 段**口播回归，最大前缀误差为 **0.0**。[防劣化架构与实测](docs/ANTI_DEGRADATION_V210_CN.md) · [v2.11.0 回归记录](CHANGELOG.md)
+
+<a id="demo"></a>
+
+### 实际成片
+
+#### 50 秒有声口播 · 10 段（v2.9.0）
 
 https://github.com/user-attachments/assets/c8e98a86-edb9-492b-bb87-0dc872cac9cd
 
-同一首段连续续写 **10 段（50 秒 / 1,200 帧）**，31s 摇头 / 36s 抬手 / 41s 跨段托腮 / 46s 转身回望，全程 `prefix_max_err = 0.0`。同首段 / 同提示词 / 同种子演进对照（Shots 2–10 均值）：
+从同一个片头接成 **10 段、1,200 帧**。播放到 **41 秒**，可以看人物如何跨段接上托腮动作，同时听台词怎样衔接。[v2.9.0 基准报告](docs/ANTI_DEGRADATION_V29_CN.md)
+
+<details>
+<summary>3 分钟有声口播 · 36 段的关键帧时间轴（v2.8.0）</summary>
+
+![3 分钟有声口播的 36 段关键帧时间轴](assets/ref2v/talk3min-v28-timeline.jpg)
+
+全片 **4,320 帧**，从首段连续接出其余 35 段。报告收录每段的提示词，以及第 18 段动作跳变的双端重拍实验。[下载原片（MP4，90.5 MiB）](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/download/v2.8.0/HuangRong_3min.mp4) · [完整案例](docs/TALK3MIN_V28_CN.md)
+
+</details>
+
+<details>
+<summary>展开历史实测数据（v2.7.0 → v2.10.0）</summary>
+
+#### 50 秒口播历史量化演进（Shots 2–10 均值，同首段 / 同提示词 / 同种子）
+
+v2.9.0 样片的全链前缀误差为 `prefix_max_err = 0.0`。
 
 | 版本 | 21D 纹理异常 ↓ | 亮度 `Y`（首段 140.72） | 通道偏移 `ch16` →0 | 人声清晰度 `HNR` ↑ | 停顿底噪 `nf10` ↓ | 削波 `c99` |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -39,18 +80,7 @@ https://github.com/user-attachments/assets/c8e98a86-edb9-492b-bb87-0dc872cac9cd
 | `v2.8.0` | 17.21% | 140.22 | +0.0061 | 6.36 dB | 0.00183 | 0 |
 | **`v2.9.0`** | **15.91%** | **139.91** | **+0.0003** | **7.04 dB** | **0.00096** | **0** |
 
-在 **v2.10.0** 中，同首段/同提示词/同种子 50 秒口播（`Prod_v210r2_TH50`）进一步将 `corrD` 从 `0.0731` 降至 `0.0701`、`mean_L2` 从 `0.0473` 降至 `0.0465`、`seam_lat` 从 `1.0143` 收敛至 `1.0107`、`HNR` 升至 `7.28 dB`、`nf10` 降至 `0.00074`（`-22.9%`）、静音高频啸叫 `qTonHi` 下降 `95.0%`（`179.3 → 8.9`）；61.1 秒 12 镜 Steadicam 一镜到底（`Prod_v210r2_OneTake_60s`）`S2–S12` 均值 `LapPx` 从 `157.9` 升至 `179.6`（`+13.7%`；`S08 +48.0%`、`S10 +53.8%`）、完整导出 `qTonHi` 下降 `95.2%`（`449.6 → 21.8`）、说话镜均值 `qTonHi` 下降 `91.3%`（`2219.9 → 192.3`）。完整架构与实测见 [v2.10.0 防劣化架构与实测](docs/ANTI_DEGRADATION_V210_CN.md) 与 [v2.9.0 基准报告](docs/ANTI_DEGRADATION_V29_CN.md)。
-
-<details>
-<summary>展开更多演示：3 分钟 36 段关键帧时间轴与故事板树谱</summary>
-
-#### 3 分钟 36 段有声口播（v2.8.0 原版）
-
-![黄蓉 3 分钟 36 段关键帧时间轴（Shot 01–36）](assets/ref2v/talk3min-v28-timeline.jpg)
-
-同一首段连续续写 **36 段（3 分钟 / 4,320 帧）**。[下载 3 分钟原片（MP4，90.5 MiB）](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/download/v2.8.0/HuangRong_3min.mp4) · [查看 36 段报告与提示词](docs/TALK3MIN_V28_CN.md)
-
-![MiniMax H3 2D Canvas 故事板树谱](assets/readme/storyboard-tree-zh.jpg)
+在 **v2.10.0** 中，同首段 / 同提示词 / 同种子 50 秒口播（`Prod_v210r2_TH50`）进一步将 `corrD` 从 `0.0731` 降至 `0.0701`、`mean_L2` 从 `0.0473` 降至 `0.0465`、`seam_lat` 从 `1.0143` 收敛至 `1.0107`、`HNR` 升至 `7.28 dB`、`nf10` 降至 `0.00074`（`-22.9%`）、静音高频啸叫 `qTonHi` 下降 `95.0%`（`179.3 → 8.9`）；61.1 秒 12 镜 Steadicam 一镜到底（`Prod_v210r2_OneTake_60s`）`S2–S12` 均值 `LapPx` 从 `157.9` 升至 `179.6`（`+13.7%`；`S08 +48.0%`、`S10 +53.8%`）、完整导出 `qTonHi` 下降 `95.2%`（`449.6 → 21.8`）、说话镜均值 `qTonHi` 下降 `91.3%`（`2219.9 → 192.3`）。
 
 </details>
 
@@ -60,6 +90,8 @@ https://github.com/user-attachments/assets/c8e98a86-edb9-492b-bb87-0dc872cac9cd
 
 ## 快速开始
 
+Windows 和 Linux 均可使用。请用运行 ComfyUI 的 Python 环境安装依赖。
+
 ```bash
 cd ComfyUI/custom_nodes
 git clone https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream.git
@@ -67,22 +99,29 @@ cd ComfyUI-MiniMaxH3-PrefixStream
 pip install -r requirements.txt
 ```
 
-重启 ComfyUI 后，直接将下方任一示例工作流拖入画布即可使用：
+1. 重启 ComfyUI，拖入[完整续写工作流](examples/MiniMaxH3_PrefixStream_v1.0.json)，选好 H3 模型、文本编码器、视频 VAE 和音频 VAE。示例还用到 VideoHelperSuite、KJNodes 和 LayerStyle。
+2. 在故事板新建项目，选 **自动续写**，写开场提示词并排队。第一张卡片出现后，选中它，写下一段动作并再次排队。
+3. 选中最后一段，确认蓝线经过预期镜头，点击 **仅导出**。[查看完整接线与操作](docs/USER_GUIDE_CN.md#生成第一段)
+
+<details>
+<summary>查看其他示例与接线图</summary>
 
 | 示例工作流 | 用途 |
 | :--- | :--- |
-| [`MiniMaxH3_PrefixStream_v1.0.json`](examples/MiniMaxH3_PrefixStream_v1.0.json) | 完整续写 + 一键连续导出（推荐） |
 | [`MiniMaxH3_PrefixStream_TwoPass.json`](examples/MiniMaxH3_PrefixStream_TwoPass.json) | 二采模式 1（默认推荐）：完整一采 `1→0` + 超分重加噪二采，自动落库干净一采，支持 3 阶段切换 |
 | [`MiniMaxH3_PrefixStream_TwoPass_TruncatedX0.json`](examples/MiniMaxH3_PrefixStream_TwoPass_TruncatedX0.json) | 二采模式 2（LBH / Spark-H3）：8 步 `SplitSigmas(4)` 取 `denoised_output` 超分 + `ManualSigmas (0.9035→0.0)` 联合精修 |
 | [`MiniMaxH3_PrefixStream_TwoPass_SplitWarmup.json`](examples/MiniMaxH3_PrefixStream_TwoPass_SplitWarmup.json) | 二采模式 3（连续切分 / Warmup 换模）：`SplitSigmas` + `DisableNoise` 同分 `1.0×` 续跑，支持 `pass2_model` 换模 |
 | [`MiniMaxH3_Mask_Edit_SAM31.json`](examples/MiniMaxH3_Mask_Edit_SAM31.json) | SAM 3.1 遮罩局部重绘 + 自动切回续写 |
 | [`MiniMaxH3_LatentChain_ContinuousDecode.json`](examples/MiniMaxH3_LatentChain_ContinuousDecode.json) | 独立全量导出（不加载 DiT） |
+| [`MiniMaxH3_LongVideo_Slicer_Reassembler_Template.json`](examples/MiniMaxH3_LongVideo_Slicer_Reassembler_Template.json) | 长视频切片与时间轴重组工作流 |
 
 ![生成与仅导出两条流程](assets/readme/workflow-zh.svg)
 
 ![六个核心节点的输入和输出](assets/readme/core-nodes-zh.svg)
 
 详细接线与端口说明见 [节点与操作指南](docs/USER_GUIDE_CN.md#核心节点与接线)。
+
+</details>
 
 <details>
 <summary>核心节点清单、自定义媒体库目录与本地测试</summary>
@@ -96,6 +135,8 @@ pip install -r requirements.txt
 | **`MiniMax H3 Clip Bin Tree Picker`** | `MiniMaxH3/ClipBin` | 管理故事板、导入视频、选定续写/导出路线 |
 | **`MiniMax H3 Clip Bin Saver (PrefixStream)`** | `MiniMaxH3/ClipBin` | 保存生成片段到项目媒体库 |
 | **`MiniMax H3 Clip Bin Lineage Decode`** | `MiniMaxH3/ClipBin` | 沿选定路线连续解码并输出成片 |
+| **`MiniMaxClipBinLoopRefineDecode`** | `MiniMaxH3/ClipBin` | 闭环导出并可选执行环缝双端重绘 |
+| **`MiniMaxLoopTakeSelector`** | `MiniMaxH3/ClipBin` | 多候选闭环片段环缝质量自动择优 |
 
 - **自定义媒体库目录**：默认保存在 `Output/minimax_h3_bins`。编辑根目录 [`clip_bin_config.json`](clip_bin_config.json) 中的 `clip_bin_dir`（支持完整路径或相对路径，或设置环境变量 `MINIMAX_CLIP_BIN_DIR`）即可切换。
 - **本地单元测试**：
@@ -130,7 +171,20 @@ pip install -r requirements.txt
 
 ## 故事板与编辑功能
 
-2D Canvas 故事板支持关系树 / 卡片流切换、中段截断分叉、切镜新场景、片段原地改名与仅导出成片。
+[中段分叉与重拍](#two-sided-retake) · [二采高清](#two-pass) · [遮罩重绘](#mask-edit) · [循环与桥接](#tail-context) · [导入视频](#import-video)
+
+![PrefixStream 故事板的多条分支，蓝线标出当前导出路线 Shot 2 → Shot 8](assets/readme/storyboard-tree-zh.jpg)
+
+选中一张卡片即可续写。导出时，蓝线标出选定的起点和终点之间经过的镜头。[导出操作](docs/USER_GUIDE_CN.md#导出成片)
+
+<a id="two-sided-retake"></a>
+
+### 从中途分叉，或只重拍中间一段
+
+- **换个走向。** 把「下一段从哪接续」拖到想保留的位置，改写提示词并排队。新分支从该位置接拍，原片仍可选用。[裁剪接续步骤](docs/USER_GUIDE_CN.md#从片段中间裁剪接续)
+- **换掉一段。** 悬停中间镜头，点「重生成」，确认两端连到前段片尾和后段片头。保存后可切换原版和新版，导出时按蓝线选用对应版本。[双端重拍步骤](docs/USER_GUIDE_CN.md#重拍中间一段)
+
+![重拍 Shot 9 时，两条虚线分别连到 Shot 8 的片尾和 Shot 10 的片头](assets/readme/two-sided-retake.png)
 
 <a id="two-pass"></a>
 
@@ -174,9 +228,7 @@ pip install -r requirements.txt
 
 将右侧端口拖向任意镜头片头（或在侧边栏选择目标），即可在单次 **Native Masked AV** 采样中锁定片尾，完成**首尾闭环循环**、**跨支线桥接**或**尾锁开场**。
 
-- 同场景回环可启用 `Seamless Loop`（单次原生 K-steering + 可选环缝双端重绘节点 `MiniMaxClipBinLoopRefineDecode`）；全仓库注意力钩子已统一通过 `optimized_attention_override` 兼容 Comfy Kitchen（含 `.container_function` 预量化释放）、SageAttention、Sol-Attn、H3-FastStream、FlashAttention 与 PyTorch SDPA（详参 [ATTENTION_COMPAT_CN.md](docs/ATTENTION_COMPAT_CN.md)）。
-
-![指定尾部上下文操作演示](assets/readme/tail-context-zh.gif)
+同场景回环可启用 `Seamless Loop`，导出时可选环缝修复。[操作演示](#whats-new) · [闭环模式与节点说明](docs/USER_GUIDE_CN.md#无缝闭环与-v2110-兼容性补充)
 
 <a id="import-video"></a>
 
@@ -186,27 +238,15 @@ pip install -r requirements.txt
 
 ![导入视频并选择区间操作演示](assets/readme/import-video-zh.gif)
 
-<a id="two-sided-retake"></a>
-
-### 中段分叉与双端重生成
-
-悬停任意中间镜头点击 **「重生成」**，新版会同时锁定前段片尾与后段片头无缝接回后续镜头，原版完整保留并可在树谱中一键切换导出路线；也可从片段中段任意位置裁剪分叉，详参 [节点与操作指南](docs/USER_GUIDE_CN.md#重拍中间一段)。
-
-![双端重生成示意](assets/readme/two-sided-retake.png)
-
 ---
 
-<a id="docs"></a><a id="changelog"></a>
+<a id="docs"></a>
 
 ## 文档与更新
 
-### 最新版本（v2.10.0）
+<a id="changelog"></a>
 
-- **精确索引 Split-Anchor Joint-AV 注意力**：修复 `TokenRefiner` 引起的 `block_index +2` 偏移，分离同景 `Ref2V`（`dc_retain=1.0`）与外部 `char_sheet`（`dc_retain=0.0`），并接入分头尾段衰减、正文流形内 `V_tail → V_ref2v` 清洗及原生 `Ref2A` 注意力增强。
-- **v7 全轨迹流形闭环 + 双通道保中位数静音啸叫陷波**：`steps 1–5` 去重上界收缩仅做反坍缩托底，全链路改用精确伪逆 `pinv(F)`（`dY` 泄漏 `< 5e-10`）；新增 `45ms` 包络 `>800 Hz` 稳态陷波（`-33.6 ~ -34.5 dB`）与极强漂移载波钳位（语音内区与纯白噪声静音段误差 `0.0`）。
-- **One-Take 场景无关守护与二级滑行锚点**：新增无钳位中位特征值尺度不变 HF-21D + 二阶差分沸腾守护、中后层外观块（`22,26,30,31..47`）`char_sheet` 纯 AC 身份增强、语音门控 1.5s 原生 `Ref2A` 与二级滑行环境锚点。完整历史见 [`CHANGELOG.md`](CHANGELOG.md) 与 [GitHub Releases](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases)。
-
-### 文档索引
+[更新日志](CHANGELOG.md) · [GitHub Releases](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases)
 
 | 文档 | 中文 | English | 内容 |
 | :--- | :---: | :---: | :--- |

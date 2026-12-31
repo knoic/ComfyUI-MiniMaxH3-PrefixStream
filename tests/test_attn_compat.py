@@ -956,7 +956,7 @@ class TestAttentionCompatibility(unittest.TestCase):
             ("anchor_sink", ov_a, "minimax_h3_ref_lighting_active", 31, 2, mp_a.model_options["transformer_options"]),
             ("loop_guidance", ov_l, LOOP_CONVERGENCE_ACTIVE_KEY, 12, 2, mp_l.model_options["transformer_options"]),
             ("midblock_attn_sink", ov_m, "minimax_h3_ref_lighting_active", 18, 2, mp_m.model_options["transformer_options"]),
-            ("one_take_guard", ov_o, ONETAKE_ATTN_ACTIVE_KEY, 12, 2, mp_o.model_options["transformer_options"]),
+            ("one_take_guard", ov_o, ONETAKE_ATTN_ACTIVE_KEY, 22, 12, mp_o.model_options["transformer_options"]),
         ]
         for name, ov, exp_key, active_b, inactive_b, topts in cases:
             info = extract_fn(ov)
@@ -1031,6 +1031,74 @@ class TestAttentionCompatibility(unittest.TestCase):
         self.assertIsNone(sub_m.model_options["transformer_options"]["optimized_attention_override"]._minimax_prev_override)
         sub_o = attach_onetake_seam_identity_attn_wrapper(mp_base_a, prefix_steps=4, enabled=True)
         self.assertIsNone(sub_o.model_options["transformer_options"]["optimized_attention_override"]._minimax_prev_override)
+
+    def test_v211_stacked_cleanup_bounds_and_token_refiner_guards(self):
+        from pipeline.anchor_sink import _make_lighting_attn_override
+        from pipeline.av_decouple_attn import attach_v2a_decouple_wrapper
+        from pipeline.continuation_orchestrator import clear_all_continuation_wrappers
+        from pipeline.midblock_attn_sink import attach_midblock_attn_sink_wrapper
+        from pipeline.one_take_guard import attach_onetake_seam_identity_attn_wrapper
+
+        # 1. Stacked anchor_sink -> midblock(legacy) -> v2a_decouple all peel cleanly
+        base_ov = lambda func, q, k, v, heads, *a, **kw: q
+        mp = _FakeModelPatcher(n_blocks=50)
+        mp.model_options["transformer_options"]["optimized_attention_override"] = base_ov
+        mp.model_options["transformer_options"]["optimized_attention_override"] = _make_lighting_attn_override(
+            base_ov, prefix_steps=4, balance=1.6, mode="ref_img"
+        )
+        mp = attach_midblock_attn_sink_wrapper(mp, prefix_steps=4, enabled=True, unified_split_av=False)
+        mp = attach_v2a_decouple_wrapper(mp, prefix_steps=4, alpha=0.0, enabled=True)
+        cleaned = clear_all_continuation_wrappers(mp)
+        self.assertIs(cleaned.model_options["transformer_options"].get("optimized_attention_override"), base_ov)
+
+        # 2. _make_lighting_attn_override rejects short k/q even when block_index is set
+        layout = _make_layout()
+        ov_ref = _make_lighting_attn_override(None, prefix_steps=4, balance=1.6, mode="ref_img")
+        q_short = torch.randn(1, 2, 10, 8)
+        k_short = torch.randn(1, 2, 10, 8)
+        v_short = torch.randn(1, 2, 10, 8)
+        fb = lambda q, k, v, heads, *a, **kw: torch.full_like(q, 42.0)
+        res = ov_ref(
+            fb, q_short, k_short, v_short, 2,
+            skip_reshape=True, skip_output_reshape=True,
+            transformer_options={"minimax_h3_layout": layout, "block_index": 31, "minimax_h3_ref_lighting_active": True},
+        )
+        self.assertTrue(torch.all(res == 42.0))
+
+        # 3. av_decouple_attn does not shift block_idx or pass block_index=0 on short TokenRefiner calls
+        seen_pref = []
+        av_layout = types.SimpleNamespace(
+            seq_len=24,
+            signature=(4, 10, 2, 2, 10),
+            segments=[(0, 4, "text"), (4, 20, "video"), (20, 24, "audio")],
+        )
+        prefs = {
+            i: (lambda q, k, v, h, *a, _i=i, **kw: (seen_pref.append(_i), q)[1])
+            for i in range(50)
+        }
+        mp_dec = _FakeModelPatcher(n_blocks=50, block_prefs=prefs)
+        mp_dec = attach_v2a_decouple_wrapper(mp_dec, prefix_steps=4, alpha=0.0, enabled=True)
+        dm_wrap = mp_dec.wrappers["diffusion_model"]["minimax_h3_v2a_decouple"]
+        ov_dec = mp_dec.model_options["transformer_options"]["optimized_attention_override"]
+        fb_id = lambda q, k, v, heads, *a, **kw: q
+
+        def _exec_step(x, timestep, context, *a, **kw):
+            # 2 short TokenRefiner calls must bypass block_prefs[0..1]
+            ov_dec(fb_id, torch.randn(1, 2, 6, 8), torch.randn(1, 2, 6, 8), torch.randn(1, 2, 6, 8), 2,
+                   skip_reshape=True, skip_output_reshape=True, transformer_options={"minimax_h3_layout": av_layout})
+            ov_dec(fb_id, torch.randn(1, 2, 6, 8), torch.randn(1, 2, 6, 8), torch.randn(1, 2, 6, 8), 2,
+                   skip_reshape=True, skip_output_reshape=True, transformer_options={"minimax_h3_layout": av_layout})
+            return None
+
+        dm_wrap(_exec_step, None, torch.tensor([900.0]), None)
+        self.assertEqual(seen_pref, [])
+
+        # 4. onetake seam_set skipped when seam_tail_boost == 1.0
+        mp_ot = _FakeModelPatcher(n_blocks=50)
+        mp_ot = attach_onetake_seam_identity_attn_wrapper(mp_ot, prefix_steps=4, seam_tail_boost=1.0, char_ac_balance=1.3, enabled=True)
+        ov_ot = mp_ot.model_options["transformer_options"]["optimized_attention_override"]
+        self.assertTrue(ov_ot(fb, q_short, k_short, v_short, 2, skip_reshape=True, transformer_options={"block_index": 12}).eq(42.0).all())
+
 
 
 if __name__ == "__main__":

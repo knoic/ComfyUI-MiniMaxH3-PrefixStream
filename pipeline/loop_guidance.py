@@ -179,7 +179,7 @@ def _compute_loop_ranges(layout: Any, lead_steps: int, keep_steps: int):
     for a, b, kind in getattr(layout, "segments", None) or ():
         if kind == "cond" and int(b) > int(a):
             rng = (int(a), int(b))
-            if t_mid is not None and float(pos_ids[int(a), 0].item()) < t_mid:
+            if t_mid is not None and int(a) < int(pos_ids.shape[0]) and float(pos_ids[int(a), 0].item()) < t_mid:
                 ci_ranges.append(rng)
             else:
                 ki_ranges.append(rng)
@@ -225,7 +225,7 @@ def _compute_loop_contiguous_spans(
         t_mid = 0.5 * (t_lead + t_keep)
     for a, b, kind in getattr(layout, "segments", None) or ():
         if kind == "cond" and int(b) > int(a):
-            if t_mid is not None and float(pos_ids[int(a), 0].item()) < t_mid:
+            if t_mid is not None and int(a) < int(pos_ids.shape[0]) and float(pos_ids[int(a), 0].item()) < t_mid:
                 left_spans.append((int(a), int(b)))
             else:
                 right_spans.append((int(a), int(b)))
@@ -348,7 +348,10 @@ def clear_loop_convergence_patches(model_patcher: Any) -> Any:
         cloned.remove_wrappers_with_key(dm_key, LOOP_SIGMA_WRAPPER_KEY)
 
     if hasattr(cloned, "model_options") and isinstance(cloned.model_options, dict):
-        cloned.model_options = dict(cloned.model_options)
+        try:
+            cloned.model_options = dict(cloned.model_options)
+        except AttributeError:
+            pass
         topts = dict(cloned.model_options.get("transformer_options") or {})
         prev_ov = topts.get("optimized_attention_override")
         # Unwrap loop override even if another override sits outside it? Clean outer loop layers.
@@ -441,7 +444,10 @@ def attach_loop_convergence_wrapper(
         cloned.add_wrapper(dm_key, sigma_wrapper)
 
     if hasattr(cloned, "model_options") and isinstance(cloned.model_options, dict):
-        cloned.model_options = dict(cloned.model_options)
+        try:
+            cloned.model_options = dict(cloned.model_options)
+        except AttributeError:
+            pass
         topts = dict(cloned.model_options.get("transformer_options") or {})
         prev_ov = topts.get("optimized_attention_override")
         while prev_ov is not None and getattr(prev_ov, LOOP_OVERRIDE_ATTR, False):

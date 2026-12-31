@@ -337,7 +337,7 @@
   },
   "MiniMaxLoopTakeSelector": {
     "display_name": "MiniMax H3 循环末段择优",
-    "description": "接入同一路线的 2 至 4 个末段采样结果，在裁切前用视频 VAE 检查前段接入和回到片头两处接缝。选择得分最低的整段音视频，分数只评估画面。",
+    "description": "接入同一路线的 2 至 4 个末段采样结果，在裁切前用视频 VAE 检查前段接入和回到片头两处接缝。选择综合得分最低的整段音视频（结合画面接缝指标与音频潜空间接缝误差）。",
     "inputs": {
       "video_vae": {
         "name": "视频 VAE",

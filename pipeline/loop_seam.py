@@ -227,11 +227,11 @@ def blend_loop_audio(waveform: torch.Tensor, start: int, end: int, sample_rate: 
             win_len = 2 * radius
             idx_base = torch.arange(win_len, device=waveform.device, dtype=torch.float32)
             env = torch.sin(math.pi * idx_base / float(win_len - 1))
-            pos = float(start - radius) + idx_base + float(best_lag) * env
-            idx0 = pos.floor().long().clamp(0, wav_len - 2)
-            frac = (pos - idx0.float()).clamp(0.0, 1.0)
-            wav_f = waveform.float()
-            seg_b_f = wav_f[..., idx0] * (1.0 - frac) + wav_f[..., idx0 + 1] * frac
+            pos_local = float(max_lag) + idx_base + float(best_lag) * env
+            cand_len = int(cand.shape[-1])
+            idx0 = pos_local.floor().long().clamp(0, cand_len - 2)
+            frac = (pos_local - idx0.float()).clamp(0.0, 1.0)
+            seg_b_f = cand[..., idx0] * (1.0 - frac) + cand[..., idx0 + 1] * frac
             eff_rho = best_rho
         else:
             seg_b_f = waveform[..., start - radius:start + radius].float()

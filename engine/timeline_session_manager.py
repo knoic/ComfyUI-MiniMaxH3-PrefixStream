@@ -254,7 +254,10 @@ def probe_video_info(video_path: str) -> Dict[str, Any]:
         except Exception as e:
             logger.warning("[Timeline] ffprobe failed for %s: %s", video_path, e)
 
-    _VIDEO_PROBE_CACHE[cache_key] = info
+    if info["width"] > 0 or info["total_frames"] > 0:
+        if len(_VIDEO_PROBE_CACHE) >= 256:
+            _VIDEO_PROBE_CACHE.pop(next(iter(_VIDEO_PROBE_CACHE)), None)
+        _VIDEO_PROBE_CACHE[cache_key] = info
     return info
 
 
@@ -301,7 +304,12 @@ def extract_video_chunk_ffmpeg(
     ]
 
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    raw_bytes, stderr_bytes = proc.communicate()
+    try:
+        raw_bytes, stderr_bytes = proc.communicate(timeout=300)
+    except BaseException:
+        proc.kill()
+        proc.wait()
+        raise
 
     if proc.returncode != 0 and len(raw_bytes) == 0:
         err_msg = stderr_bytes.decode("utf-8", errors="replace")
@@ -434,11 +442,17 @@ def extract_audio_chunk_ffmpeg(
     ]
 
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    raw_bytes, _ = proc.communicate()
-    if len(raw_bytes) < 4:
+    try:
+        raw_bytes, _ = proc.communicate(timeout=300)
+    except BaseException:
+        proc.kill()
+        proc.wait()
+        raise
+    usable = (len(raw_bytes) // 8) * 8
+    if usable == 0:
         return None
 
-    arr = np.frombuffer(raw_bytes, dtype=np.float32)
+    arr = np.frombuffer(raw_bytes[:usable], dtype=np.float32)
     num_samples = len(arr) // 2
     if num_samples == 0:
         return None
@@ -486,6 +500,7 @@ class TimelineSession:
 
     def __init__(self, project_name: str):
         self.project_name = project_name
+        self._lock = threading.RLock()
         self.meta: Dict[str, Any] = {
             "project_name": project_name,
             "source_video_path": "",
@@ -515,6 +530,10 @@ class TimelineSession:
         self._patch_cache_max_entries: int = PATCH_CACHE_MAX_ENTRIES
         self._patch_cache_max_bytes: int = PATCH_CACHE_MAX_BYTES
         self._load_from_disk()
+
+    def get_meta_snapshot(self) -> Dict[str, Any]:
+        with self._lock:
+            return copy.deepcopy(self.meta)
 
     def _master_file_path(self, filename: str = "") -> str:
         fname = os.path.basename(str(filename or self.meta.get("master_tensor_file") or ""))
@@ -798,7 +817,11 @@ class TimelineSession:
 
     @staticmethod
     def _fit_frames_u8(raw_f: torch.Tensor, expected_len: int, target_h: int, target_w: int) -> torch.Tensor:
+        if raw_f is None or raw_f.shape[0] == 0:
+            return torch.zeros((max(0, int(expected_len)), max(1, int(target_h)), max(1, int(target_w)), 3), dtype=torch.uint8)
         f = raw_f.detach().cpu()
+        if f.shape[-1] > 3:
+            f = f[..., :3]
         if f.dtype != torch.uint8:
             f = (torch.clamp(f, 0.0, 1.0) * 255.0).round().to(torch.uint8)
         if f.shape[0] != expected_len:
@@ -945,7 +968,7 @@ class TimelineSession:
         covered = torch.zeros(seg_len, dtype=torch.bool)
         if not fully_covered:
             if src_video and os.path.isfile(src_video):
-                out_u8 = extract_video_chunk_ffmpeg(
+                raw_out = extract_video_chunk_ffmpeg(
                     video_path=src_video,
                     start_frame=start_frame,
                     chunk_length=seg_len,
@@ -954,6 +977,7 @@ class TimelineSession:
                     target_height=target_h,
                     as_uint8=True,
                 )
+                out_u8 = self._fit_frames_u8(raw_out, seg_len, target_h, target_w)
             else:
                 out_u8 = torch.zeros((seg_len, target_h, target_w, 3), dtype=torch.uint8)
             covered[:] = True
@@ -975,7 +999,7 @@ class TimelineSession:
 
         if out_u8 is None or not bool(covered.all().item()):
             if src_video and os.path.isfile(src_video):
-                base_u8 = extract_video_chunk_ffmpeg(
+                raw_base = extract_video_chunk_ffmpeg(
                     video_path=src_video,
                     start_frame=start_frame,
                     chunk_length=seg_len,
@@ -984,6 +1008,7 @@ class TimelineSession:
                     target_height=target_h,
                     as_uint8=True,
                 )
+                base_u8 = self._fit_frames_u8(raw_base, seg_len, target_h, target_w)
             else:
                 base_u8 = torch.zeros((seg_len, target_h, target_w, 3), dtype=torch.uint8)
             if out_u8 is None:
@@ -1112,37 +1137,6 @@ class TimelineSession:
 
         return {"waveform": assembled_wave, "sample_rate": target_sr}
 
-    def save_chunk_patch(
-        self,
-        chunk_index: int,
-        patch_frames: torch.Tensor,
-        patch_audio: Optional[Dict[str, Any]] = None,
-    ) -> str:
-        """Atomically saves a single edited chunk patch as contiguous uint8 safetensors."""
-        if patch_frames.dtype != torch.uint8:
-            frames_u8 = (torch.clamp(patch_frames.detach().cpu(), 0.0, 1.0) * 255.0).round().to(torch.uint8)
-        else:
-            frames_u8 = patch_frames.detach().cpu()
-        frames_u8 = _detach_compact_tensor(frames_u8)
-
-        tensors: Dict[str, torch.Tensor] = {"frames": frames_u8}
-        cached_entry: Dict[str, Any] = {"frames": frames_u8, "audio": None}
-
-        if patch_audio is not None and isinstance(patch_audio, dict) and "waveform" in patch_audio:
-            norm_aud = standardize_audio_dict(patch_audio)
-            w = _detach_compact_tensor(norm_aud["waveform"].detach().cpu().float())
-            sr = int(norm_aud["sample_rate"])
-            tensors["audio_waveform"] = w
-            tensors["audio_sample_rate"] = torch.tensor([sr], dtype=torch.int32)
-            cached_entry["audio"] = {"waveform": w, "sample_rate": sr}
-
-        patch_path = _get_chunk_patch_path(self.project_name, chunk_index)
-        if st_save is not None:
-            _atomic_save_safetensors(tensors, patch_path)
-
-        self._cache_put(f"chunk:{chunk_index}", cached_entry)
-        return patch_path
-
     def _chunk_bounds(self, chunk_index: int) -> Optional[Tuple[int, int]]:
         for c in self.meta.get("chunks", []):
             if c.get("chunk_index") == chunk_index:
@@ -1243,6 +1237,10 @@ class TimelineSession:
 
     def get_range_audio(self, start_frame: int, end_frame: int) -> Optional[Dict[str, Any]]:
         """Returns audio strictly for [start_frame, end_frame) in tensor or streaming mode."""
+        with self._lock:
+            return self._get_range_audio_locked(start_frame, end_frame)
+
+    def _get_range_audio_locked(self, start_frame: int, end_frame: int) -> Optional[Dict[str, Any]]:
         start_frame = max(0, int(start_frame))
         end_frame = max(start_frame, int(end_frame))
         if end_frame <= start_frame:
@@ -1267,12 +1265,13 @@ class TimelineSession:
 
     def get_assembled_audio(self) -> Optional[Dict[str, Any]]:
         """Returns master audio or composes source audio with edited patch audio."""
-        if self.master_frames is not None:
-            return self.master_audio
-        total_frames = int(self.meta.get("total_frames", 0))
-        if total_frames <= 0:
-            return None
-        return self.get_range_audio(0, total_frames)
+        with self._lock:
+            if self.master_frames is not None:
+                return self.master_audio
+            total_frames = int(self.meta.get("total_frames", 0))
+            if total_frames <= 0:
+                return None
+            return self._get_range_audio_locked(0, total_frames)
 
     def has_chunk_patch(self, chunk_index: int) -> bool:
         bounds = self._chunk_bounds(chunk_index)
@@ -1380,58 +1379,20 @@ class TimelineSession:
                 except OSError:
                     pass
 
-    def remove_chunk_patch(self, chunk_index: int):
-        self._cache_pop(f"chunk:{chunk_index}")
-        bounds = self._chunk_bounds(chunk_index)
-        if bounds is not None:
-            remaining, _, removed_ids, obsolete_files = self._remove_range_from_edits(bounds[0], bounds[1])
-            self.meta["edits"] = remaining
-            for rid in removed_ids:
-                self._cache_pop(rid)
-            for p in obsolete_files:
-                if os.path.isfile(p):
-                    try:
-                        os.remove(p)
-                    except OSError:
-                        pass
-        patch_path = _get_chunk_patch_path(self.project_name, chunk_index)
-        still_used = {self._edit_patch_path(e) for e in self.meta.get("edits", [])}
-        if patch_path not in still_used and os.path.isfile(patch_path):
-            try:
-                os.remove(patch_path)
-            except OSError:
-                pass
-        thumb_path = os.path.join(_get_timeline_dir(self.project_name), f"chunk_{chunk_index}_thumb.jpg")
-        if os.path.isfile(thumb_path):
-            try:
-                os.remove(thumb_path)
-            except OSError:
-                pass
-
-    def clear_all_patches(self):
-        self._cache_clear()
-        self.meta["edits"] = []
-        patches_dir = _get_patches_dir(self.project_name)
-        if os.path.isdir(patches_dir):
-            try:
-                shutil.rmtree(patches_dir, ignore_errors=True)
-            except Exception:
-                pass
-        tl_dir = _get_timeline_dir(self.project_name)
-        if os.path.isdir(tl_dir):
-            for fname in os.listdir(tl_dir):
-                if fname.startswith("chunk_") and fname.endswith("_thumb.jpg"):
-                    try:
-                        os.remove(os.path.join(tl_dir, fname))
-                    except OSError:
-                        pass
-
     def save_to_disk(
         self,
         base_frames_to_save: Optional[torch.Tensor] = None,
         base_audio_to_save: Optional[Dict[str, Any]] = None,
     ):
         """Atomically commits versioned master/base tensors first, then switches active pointers in JSON."""
+        with self._lock:
+            return self._save_to_disk_locked(base_frames_to_save, base_audio_to_save)
+
+    def _save_to_disk_locked(
+        self,
+        base_frames_to_save: Optional[torch.Tensor] = None,
+        base_audio_to_save: Optional[Dict[str, Any]] = None,
+    ):
         src_video = self.meta.get("source_video_path", "")
         old_master_file = str(self.meta.get("master_tensor_file") or "")
         old_base_file = str(self.meta.get("base_tensor_file") or "")
@@ -1542,6 +1503,19 @@ class TimelineSession:
         target_height: int = 0,
     ) -> bool:
         """Initializes session directly from video file metadata without loading all frames into RAM."""
+        with self._lock:
+            return self._initialize_from_video_file_locked(
+                video_path, force_fps, chunk_length, target_width, target_height
+            )
+
+    def _initialize_from_video_file_locked(
+        self,
+        video_path: str,
+        force_fps: float,
+        chunk_length: int,
+        target_width: int = 0,
+        target_height: int = 0,
+    ) -> bool:
         probe = probe_video_info(video_path)
         fps = float(force_fps) if force_fps > 0 else (probe.get("fps", 24.0) or 24.0)
         dur = float(probe.get("duration", 0.0))
@@ -1556,11 +1530,13 @@ class TimelineSession:
         chunk_length = max(16, int(chunk_length))
         total_chunks = math.ceil(total_frames / chunk_length)
 
+        fps_changed = (round(float(self.meta.get("fps", 24.0)), 3) != round(fps, 3))
         video_metadata_changed = (
             self.meta.get("source_video_path") != video_path
             or self.meta.get("total_frames") != total_frames
             or self.meta.get("width") != w
             or self.meta.get("height") != h
+            or fps_changed
         )
         chunk_len_changed = (self.meta.get("chunk_length") != chunk_length)
         chunks_structure_invalid = (
@@ -1651,6 +1627,16 @@ class TimelineSession:
         chunk_length: int,
     ) -> bool:
         """Initializes or updates base video reference from raw Tensor."""
+        with self._lock:
+            return self._initialize_base_locked(images, audio, fps, chunk_length)
+
+    def _initialize_base_locked(
+        self,
+        images: torch.Tensor,
+        audio: Optional[Dict[str, Any]],
+        fps: float,
+        chunk_length: int,
+    ) -> bool:
         T, H, W, C = images.shape
         fps = float(fps) if fps > 0 else 24.0
         chunk_length = max(16, int(chunk_length))
@@ -1930,6 +1916,22 @@ class TimelineSession:
         seam_blend_frames: int = 2,
     ) -> Dict[str, Any]:
         """In-place replaces frames in the master video tensor or saves incremental chunk patch."""
+        with self._lock:
+            return self._patch_chunk_locked(
+                chunk_index, start_frame, end_frame, edited_images, edited_audio, seam_blend_frames
+            )
+
+    def _patch_chunk_locked(
+        self,
+        chunk_index: int,
+        start_frame: int,
+        end_frame: int,
+        edited_images: torch.Tensor,
+        edited_audio: Optional[Dict[str, Any]] = None,
+        seam_blend_frames: int = 2,
+    ) -> Dict[str, Any]:
+        if edited_images is None or edited_images.shape[0] == 0:
+            raise ValueError("Cannot patch chunk with an empty image tensor")
         total_frames = int(self.meta.get("total_frames") or edited_images.shape[0])
         meta_w = int(self.meta.get("width") or 0)
         meta_h = int(self.meta.get("height") or 0)
@@ -1940,6 +1942,8 @@ class TimelineSession:
         start_frame = max(0, min(start_frame, total_frames))
         end_frame = max(start_frame, min(end_frame, total_frames))
         expected_len = end_frame - start_frame
+        if expected_len <= 0:
+            raise ValueError(f"Invalid patch frame range [{start_frame}, {end_frame}) for total_frames={total_frames}")
 
         if edited_images.shape[0] != expected_len:
             if edited_images.shape[0] > expected_len:
@@ -1997,9 +2001,17 @@ class TimelineSession:
                             logger.warning("[Timeline] Failed to extract seam blend frames from video: %s", e)
 
                 if orig_left is not None and orig_left.shape[0] == blend:
-                    t = torch.linspace(0.0, math.pi, blend, device="cpu", dtype=torch.float32)
+                    t = torch.linspace(
+                        math.pi / (blend + 1),
+                        math.pi * blend / (blend + 1),
+                        blend,
+                        device="cpu",
+                        dtype=torch.float32,
+                    )
                     alpha = (0.5 - 0.5 * torch.cos(t)).view(blend, 1, 1, 1)
-                    patch_cpu[:blend] = orig_left.to(device="cpu", dtype=torch.float32) * (1.0 - alpha) + patch_cpu[:blend] * alpha
+                    left_f = orig_left.to(device="cpu", dtype=torch.float32)
+                    min_c = min(int(left_f.shape[-1]), int(patch_cpu.shape[-1]))
+                    patch_cpu[:blend, ..., :min_c] = left_f[..., :min_c] * (1.0 - alpha) + patch_cpu[:blend, ..., :min_c] * alpha
 
             # Right seam: Only blend if frames immediately after end_frame are ALREADY edited.
             # NEVER blend into unedited video on the right, because that would force the chunk's tail to revert
@@ -2010,9 +2022,17 @@ class TimelineSession:
                     orig_right = self.master_frames[end_frame - blend:end_frame]
 
                 if orig_right is not None and orig_right.shape[0] == blend:
-                    t = torch.linspace(0.0, math.pi, blend, device="cpu", dtype=torch.float32)
+                    t = torch.linspace(
+                        math.pi / (blend + 1),
+                        math.pi * blend / (blend + 1),
+                        blend,
+                        device="cpu",
+                        dtype=torch.float32,
+                    )
                     alpha = (0.5 + 0.5 * torch.cos(t)).view(blend, 1, 1, 1)
-                    patch_cpu[-blend:] = orig_right.to(device="cpu", dtype=torch.float32) * (1.0 - alpha) + patch_cpu[-blend:] * alpha
+                    right_f = orig_right.to(device="cpu", dtype=torch.float32)
+                    min_c = min(int(right_f.shape[-1]), int(patch_cpu.shape[-1]))
+                    patch_cpu[-blend:, ..., :min_c] = right_f[..., :min_c] * (1.0 - alpha) + patch_cpu[-blend:, ..., :min_c] * alpha
 
         # Persist the absolute frame-range edit patch FIRST; any write error aborts before state mutation.
         edit_id = f"edit_{uuid.uuid4().hex[:12]}"
@@ -2039,7 +2059,12 @@ class TimelineSession:
                         pad_count = total_frames - self.master_frames.shape[0]
                         last_frame = self.master_frames[-1:].repeat(pad_count, 1, 1, 1)
                         self.master_frames = torch.cat([self.master_frames, last_frame], dim=0)
-                self.master_frames[start_frame:end_frame] = patch_cpu
+                if patch_cpu.shape[-1] > self.master_frames.shape[-1]:
+                    self.master_frames[start_frame:end_frame] = patch_cpu[..., :self.master_frames.shape[-1]]
+                elif patch_cpu.shape[-1] < self.master_frames.shape[-1]:
+                    self.master_frames[start_frame:end_frame, ..., :patch_cpu.shape[-1]] = patch_cpu
+                else:
+                    self.master_frames[start_frame:end_frame] = patch_cpu
 
             # Audio handling for tensor mode
             fps = float(self.meta.get("fps", 24.0))
@@ -2163,6 +2188,10 @@ class TimelineSession:
             logger.debug("[Timeline] Failed to save chunk thumbnail: %s", e)
 
     def reset_chunk(self, chunk_index: int) -> bool:
+        with self._lock:
+            return self._reset_chunk_locked(chunk_index)
+
+    def _reset_chunk_locked(self, chunk_index: int) -> bool:
         chunks = self.meta.get("chunks", [])
         found = any(c.get("chunk_index") == chunk_index for c in chunks)
         if not found:
@@ -2244,6 +2273,10 @@ class TimelineSession:
         return True
 
     def reset_project(self):
+        with self._lock:
+            return self._reset_project_locked()
+
+    def _reset_project_locked(self):
         prev_meta = copy.deepcopy(self.meta)
         prev_master_frames = self.master_frames
         prev_master_audio = self.master_audio
@@ -2295,6 +2328,35 @@ class TimelineSession:
         If return_all is False (default for direct callers):
             Returns (smart_last_f, smart_ref_frames, is_edited)
         """
+        with self._lock:
+            return self._get_previous_reference_frames_locked(
+                start_frame=start_frame,
+                ref_frames_count=ref_frames_count,
+                first_chunk_mode=first_chunk_mode,
+                current_chunk_images=current_chunk_images,
+                optional_first_frame_ref=optional_first_frame_ref,
+                optional_prev_chunk_result=optional_prev_chunk_result,
+                target_width=target_width,
+                target_height=target_height,
+                force_fps=force_fps,
+                base_images=base_images,
+                return_all=return_all,
+            )
+
+    def _get_previous_reference_frames_locked(
+        self,
+        start_frame: int,
+        ref_frames_count: int = 16,
+        first_chunk_mode: str = "Current Chunk First Frame (当前片段首帧)",
+        current_chunk_images: Optional[torch.Tensor] = None,
+        optional_first_frame_ref: Optional[torch.Tensor] = None,
+        optional_prev_chunk_result: Optional[torch.Tensor] = None,
+        target_width: int = 0,
+        target_height: int = 0,
+        force_fps: float = 24.0,
+        base_images: Optional[torch.Tensor] = None,
+        return_all: bool = False,
+    ) -> Any:
         N = max(1, int(ref_frames_count))
 
         # Determine target spatial resolution
@@ -2439,6 +2501,7 @@ class TimelineSession:
             edited_last_f = edited_seq_f[-1:].clone()
         else:
             # Graceful fallback when chunk result is not yet available
+            is_edited = False
             if optional_first_frame_ref is not None:
                 ref_t = _standardize(optional_first_frame_ref, H, W)
                 edited_last_f = ref_t[-1:].clone()
@@ -2476,25 +2539,26 @@ class TimelineSession:
 
     def get_assembled_frames(self) -> torch.Tensor:
         """Assembles and returns long video frames [T, H, W, 3] on-demand without growing cache."""
-        if self.master_frames is not None:
-            return self.master_frames
+        with self._lock:
+            if self.master_frames is not None:
+                return self.master_frames
 
-        total_frames = int(self.meta.get("total_frames", 0))
-        W = int(self.meta.get("width") or 1920)
-        H = int(self.meta.get("height") or 1080)
-        if total_frames <= 0:
-            return torch.zeros((1, H, W, 3), dtype=torch.float32)
+            total_frames = int(self.meta.get("total_frames", 0))
+            W = int(self.meta.get("width") or 1920)
+            H = int(self.meta.get("height") or 1080)
+            if total_frames <= 0:
+                return torch.zeros((1, H, W, 3), dtype=torch.float32)
 
-        step = max(16, int(self.meta.get("chunk_length") or 124))
-        assembled = []
-        for sf in range(0, total_frames, step):
-            ef = min(total_frames, sf + step)
-            chunk_u8 = self._compose_range_frames_u8(sf, ef, H, W, cache=False)
-            assembled.append(chunk_u8.float() / 255.0)
+            step = max(16, int(self.meta.get("chunk_length") or 124))
+            assembled = []
+            for sf in range(0, total_frames, step):
+                ef = min(total_frames, sf + step)
+                chunk_u8 = self._compose_range_frames_u8(sf, ef, H, W, cache=False)
+                assembled.append(chunk_u8.float() / 255.0)
 
-        if assembled:
-            return torch.cat(assembled, dim=0)
-        return torch.zeros((total_frames, H, W, 3), dtype=torch.float32)
+            if assembled:
+                return torch.cat(assembled, dim=0)
+            return torch.zeros((total_frames, H, W, 3), dtype=torch.float32)
 
 
 @project_locked
@@ -2823,166 +2887,170 @@ def export_master_to_video_file(
     Zero-loss pipeline: streams frames and audio directly into FFmpeg without extra ComfyUI nodes.
     """
     session = get_or_create_timeline_session(project_name)
-    has_completed_chunk = bool(session._valid_edits(int(session.meta.get("total_frames", 0)))) or any(
-        c.get("status") == "completed" for c in session.meta.get("chunks", [])
-    )
-    has_master = session.master_frames is not None
-    if not has_completed_chunk and not has_master:
-        raise ValueError(f"Project '{project_name}' has no assembled frames to export. Please run at least one chunk first.")
+    with session._lock:
+        has_completed_chunk = bool(session._valid_edits(int(session.meta.get("total_frames", 0)))) or any(
+            c.get("status") == "completed" for c in session.meta.get("chunks", [])
+        )
+        has_master = session.master_frames is not None
+        if not has_completed_chunk and not has_master:
+            raise ValueError(f"Project '{project_name}' has no assembled frames to export. Please run at least one chunk first.")
 
-    if output_dir is None:
-        try:
-            import folder_paths
-            output_dir = folder_paths.get_output_directory()
-        except Exception:
-            output_dir = "output"
-
-    os.makedirs(output_dir, exist_ok=True)
-
-    fps = float(session.meta.get("fps", 24.0))
-    if session.master_frames is not None:
-        total_frames = int(session.master_frames.shape[0])
-        H = int(session.master_frames.shape[1])
-        W = int(session.master_frames.shape[2])
-    else:
-        total_frames = int(session.meta.get("total_frames", 0))
-        W = int(session.meta.get("width") or 1920)
-        H = int(session.meta.get("height") or 1080)
-
-    W = max(16, (W // 2) * 2)
-    H = max(16, (H // 2) * 2)
-
-    if not filename:
-        safe_p = "".join(c for c in project_name if c.isalnum() or c in ("-", "_")).strip() or "Video"
-        ts = time.strftime("%Y%m%d_%H%M%S")
-        filename = f"{safe_p}_assembled_{ts}.mp4"
-
-    out_path = os.path.join(output_dir, filename)
-
-    ffmpeg = get_ffmpeg_path()
-    if not ffmpeg:
-        raise RuntimeError("ffmpeg executable not found in PATH or environment")
-
-    # Audio handling: compose master/source audio with any edited chunk patch audio
-    export_audio = session.get_assembled_audio()
-    has_audio = export_audio is not None and "waveform" in export_audio
-    src_video = session.meta.get("source_video_path", "")
-
-    temp_wav = None
-
-    try:
-        cmd = [
-            ffmpeg, "-y",
-            "-v", "error",
-            "-f", "rawvideo",
-            "-vcodec", "rawvideo",
-            "-s", f"{W}x{H}",
-            "-pix_fmt", "rgb24",
-            "-r", f"{fps}",
-            "-i", "pipe:0",
-        ]
-
-        if has_audio and export_audio is not None:
+        if output_dir is None:
             try:
-                import wave
-                sr = int(export_audio.get("sample_rate", 44100))
-                wave_t = export_audio["waveform"].detach().cpu().float()
-                if wave_t.ndim == 1:
-                    wave_t = wave_t.unsqueeze(0)
-                elif wave_t.ndim == 3:
-                    wave_t = wave_t.squeeze(0)
-                n_channels = int(wave_t.shape[0])
-
-                temp_wav = os.path.join(output_dir, f"_temp_export_{int(time.time()*1000)}.wav")
-                audio_np = np.clip(wave_t.numpy(), -1.0, 1.0)
-                audio_int16 = (audio_np * 32767.0).astype(np.int16)
-                pcm_bytes = np.ascontiguousarray(audio_int16.T).tobytes()
-
-                with wave.open(temp_wav, "wb") as wf:
-                    wf.setnchannels(n_channels)
-                    wf.setsampwidth(2)
-                    wf.setframerate(sr)
-                    wf.writeframes(pcm_bytes)
-
-                cmd.extend(["-i", temp_wav, "-c:a", "aac", "-b:a", "192k"])
-            except Exception as e:
-                logger.warning("[Export Video] Audio processing failed, exporting video only: %s", e)
-                has_audio = False
-
-        cmd.extend([
-            "-c:v", "libx264",
-            "-pix_fmt", "yuv420p",
-            "-crf", str(crf),
-            "-preset", preset,
-            out_path
-        ])
-
-        with tempfile.TemporaryFile() as errors:
-            proc = subprocess.Popen(
-                cmd,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.DEVNULL,
-                stderr=errors,
-            )
-            try:
-                # Mode A: Master frames already present in RAM (tensor mode)
-                if session.master_frames is not None:
-                    frames = session.master_frames
-                    n_frames = int(frames.shape[0])
-                    for start in range(0, n_frames, 16):
-                        chunk = frames[start:start + 16]
-                        if chunk.dtype != torch.uint8:
-                            chunk = (torch.clamp(chunk, 0.0, 1.0) * 255.0).round().to(torch.uint8)
-                        else:
-                            chunk = chunk.detach()
-                        chunk = chunk.cpu().contiguous()
-                        proc.stdin.write(memoryview(chunk.numpy()).cast("B"))
-                # Mode B: Stream chunk-by-chunk from edits and source video (zero cache growth!)
-                else:
-                    step = max(16, int(session.meta.get("chunk_length") or 124))
-                    for sf in range(0, total_frames, step):
-                        ef = min(total_frames, sf + step)
-                        chunk_u8 = session._compose_range_frames_u8(sf, ef, H, W, cache=False)
-                        proc.stdin.write(memoryview(chunk_u8.contiguous().numpy()).cast("B"))
-
-                proc.stdin.close()
-                proc.wait()
-            except BaseException:
-                try:
-                    if proc.stdin:
-                        proc.stdin.close()
-                except (OSError, ValueError):
-                    pass
-                finally:
-                    proc.kill()
-                    proc.wait()
-                raise
-
-            if proc.returncode != 0:
-                errors.seek(0)
-                stderr_data = errors.read()
-                err = stderr_data.decode("utf-8", errors="replace")
-                raise RuntimeError(f"FFmpeg export failed: {err}")
-
-        dur = total_frames / max(fps, 1e-4)
-        file_size = os.path.getsize(out_path) if os.path.isfile(out_path) else 0
-
-        return {
-            "success": True,
-            "file_name": filename,
-            "file_path": out_path,
-            "duration": round(dur, 2),
-            "total_frames": total_frames,
-            "fps": fps,
-            "width": W,
-            "height": H,
-            "file_size_mb": round(file_size / (1024 * 1024), 2),
-            "has_audio": has_audio,
-        }
-    finally:
-        if temp_wav and os.path.isfile(temp_wav):
-            try:
-                os.remove(temp_wav)
+                import folder_paths
+                output_dir = folder_paths.get_output_directory()
             except Exception:
-                pass
+                output_dir = "output"
+
+        os.makedirs(output_dir, exist_ok=True)
+
+        fps = float(session.meta.get("fps", 24.0))
+        if session.master_frames is not None:
+            total_frames = int(session.master_frames.shape[0])
+            H = int(session.master_frames.shape[1])
+            W = int(session.master_frames.shape[2])
+        else:
+            total_frames = int(session.meta.get("total_frames", 0))
+            W = int(session.meta.get("width") or 1920)
+            H = int(session.meta.get("height") or 1080)
+
+        W = max(16, (W // 2) * 2)
+        H = max(16, (H // 2) * 2)
+
+        if not filename:
+            safe_p = "".join(c for c in project_name if c.isalnum() or c in ("-", "_")).strip() or "Video"
+            ts = time.strftime("%Y%m%d_%H%M%S")
+            filename = f"{safe_p}_assembled_{ts}.mp4"
+
+        out_path = os.path.join(output_dir, filename)
+        temp_out = os.path.join(output_dir, f"._tmp_export_{uuid.uuid4().hex}.mp4")
+
+        ffmpeg = get_ffmpeg_path()
+        if not ffmpeg:
+            raise RuntimeError("ffmpeg executable not found in PATH or environment")
+
+        # Audio handling: compose master/source audio with any edited chunk patch audio
+        export_audio = session.get_assembled_audio()
+        has_audio = export_audio is not None and "waveform" in export_audio
+
+        temp_wav = None
+
+        try:
+            cmd = [
+                ffmpeg, "-y",
+                "-v", "error",
+                "-f", "rawvideo",
+                "-vcodec", "rawvideo",
+                "-s", f"{W}x{H}",
+                "-pix_fmt", "rgb24",
+                "-r", f"{fps}",
+                "-i", "pipe:0",
+            ]
+
+            if has_audio and export_audio is not None:
+                try:
+                    import wave
+                    sr = int(export_audio.get("sample_rate", 44100))
+                    wave_t = export_audio["waveform"].detach().cpu().float()
+                    if wave_t.ndim == 1:
+                        wave_t = wave_t.unsqueeze(0)
+                    elif wave_t.ndim == 3:
+                        wave_t = wave_t.squeeze(0)
+                    n_channels = int(wave_t.shape[0])
+
+                    temp_wav = os.path.join(output_dir, f"_temp_export_{uuid.uuid4().hex}.wav")
+                    audio_np = np.clip(wave_t.numpy(), -1.0, 1.0)
+                    audio_int16 = (audio_np * 32767.0).astype(np.int16)
+                    pcm_bytes = np.ascontiguousarray(audio_int16.T).tobytes()
+
+                    with wave.open(temp_wav, "wb") as wf:
+                        wf.setnchannels(n_channels)
+                        wf.setsampwidth(2)
+                        wf.setframerate(sr)
+                        wf.writeframes(pcm_bytes)
+
+                    cmd.extend(["-i", temp_wav, "-c:a", "aac", "-b:a", "192k", "-shortest"])
+                except Exception as e:
+                    logger.warning("[Export Video] Audio processing failed, exporting video only: %s", e)
+                    has_audio = False
+
+            cmd.extend([
+                "-c:v", "libx264",
+                "-pix_fmt", "yuv420p",
+                "-crf", str(crf),
+                "-preset", preset,
+                temp_out
+            ])
+
+            with tempfile.TemporaryFile() as errors:
+                proc = subprocess.Popen(
+                    cmd,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.DEVNULL,
+                    stderr=errors,
+                )
+                try:
+                    # Mode A: Master frames already present in RAM (tensor mode)
+                    if session.master_frames is not None:
+                        frames = session.master_frames
+                        n_frames = int(frames.shape[0])
+                        for start in range(0, n_frames, 16):
+                            raw_chunk = frames[start:start + 16]
+                            chunk_u8 = session._fit_frames_u8(raw_chunk, int(raw_chunk.shape[0]), H, W)
+                            proc.stdin.write(memoryview(chunk_u8.numpy()).cast("B"))
+                    # Mode B: Stream chunk-by-chunk from edits and source video (zero cache growth!)
+                    else:
+                        step = max(16, int(session.meta.get("chunk_length") or 124))
+                        for sf in range(0, total_frames, step):
+                            ef = min(total_frames, sf + step)
+                            chunk_u8 = session._compose_range_frames_u8(sf, ef, H, W, cache=False)
+                            proc.stdin.write(memoryview(chunk_u8.contiguous().numpy()).cast("B"))
+
+                    proc.stdin.close()
+                    proc.wait()
+                except BaseException:
+                    try:
+                        if proc.stdin:
+                            proc.stdin.close()
+                    except (OSError, ValueError):
+                        pass
+                    finally:
+                        proc.kill()
+                        proc.wait()
+                    raise
+
+                if proc.returncode != 0:
+                    errors.seek(0)
+                    stderr_data = errors.read()
+                    err = stderr_data.decode("utf-8", errors="replace")
+                    raise RuntimeError(f"FFmpeg export failed: {err}")
+
+            os.replace(temp_out, out_path)
+            temp_out = None
+            dur = total_frames / max(fps, 1e-4)
+            file_size = os.path.getsize(out_path) if os.path.isfile(out_path) else 0
+
+            return {
+                "success": True,
+                "file_name": filename,
+                "file_path": out_path,
+                "duration": round(dur, 2),
+                "total_frames": total_frames,
+                "fps": fps,
+                "width": W,
+                "height": H,
+                "file_size_mb": round(file_size / (1024 * 1024), 2),
+                "has_audio": has_audio,
+            }
+        finally:
+            if temp_out and os.path.isfile(temp_out):
+                try:
+                    os.remove(temp_out)
+                except OSError:
+                    pass
+            if temp_wav and os.path.isfile(temp_wav):
+                try:
+                    os.remove(temp_wav)
+                except OSError:
+                    pass
 

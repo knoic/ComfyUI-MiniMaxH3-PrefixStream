@@ -1417,8 +1417,8 @@ class MiniMaxPrefixCacheApplierNode:
                         else None
                     )
                     l_aud = (
-                        out_a
-                        if (l_vid is not None and loop_audio_guide and out_a is not None)
+                        out_a[..., :lead_ticks]
+                        if (l_vid is not None and loop_audio_guide and out_a is not None and 0 < lead_ticks <= int(out_a.shape[-1]))
                         else None
                     )
                     out_cond = add_loop_keyframe(
@@ -1598,17 +1598,7 @@ class MiniMaxPrefixCacheApplierNode:
 
         if cfg.is_native_masked_av_mode():
             if ctx_target is None:
-                model = attach_audio_rope_phase_wrapper(model, 0.0)
-                model = attach_uni21d_spectral_anchor_wrapper(model, None, 0, 0.0)
-                model = attach_closed_loop_21d_anchor_wrapper(model, None, 0, enabled=False)
-                model = attach_inloop_cl21d_wrapper(model, None, 0, enabled=False)
-                model = attach_audio_latent_anchor_wrapper(model, None, 0, enabled=False)
-                model = attach_inloop_audio_anchor_wrapper(model, None, 0, enabled=False)
-                model = attach_midblock_attn_sink_wrapper(model, 0, enabled=False)
-                model = attach_onetake_invariant_guard_wrapper(model, None, 0, enabled=False)
-                model = attach_onetake_seam_identity_attn_wrapper(model, 0, enabled=False)
-                model = attach_root_photo_anchor_wrapper(model, None, 0, 0.0)
-                model = attach_pass2_exposure_preserve_wrapper(model, None, 0, strength=0.0)
+                model = _clear_all_continuation_wrappers(model)
                 try:
                     try:
                         from .pipeline.tail_overshoot_filter import (

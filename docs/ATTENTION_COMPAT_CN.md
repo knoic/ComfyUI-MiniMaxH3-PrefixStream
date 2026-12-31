@@ -60,7 +60,7 @@ PrefixStream 的全部注意力钩子统一通过 `optimized_attention_override`
 
 ## 5. 回归验证
 
-- `python -m unittest discover -s tests -p "test_*.py"`：`405` 项通过（`skipped=1`）。
-- 顶层 `def test_*` 函数：`44` 项通过、`0` 失败。
-- 前端 JS 测试（`node --test`）：`3/3` 通过。
-- 关键回归覆盖：`tests/test_attn_compat.py` 验证负 `Q·K` 方向单调性、query 作用域隔离与外部参考纯 AC 去直流、FastStream 闭包契约、弱引用容器提前释放（含 `loop_steered`）及 `av_decouple` 原生后端 `key_drop`。
+- `python -m unittest discover -s tests -p "test_*.py"`：`437` 项通过（`skipped=1`）。
+- 顶层 `def test_*` 函数：`45` 项通过、`0` 失败。
+- 前端 JS 测试（`test_clip_bin_frontend.cjs`、`test_continuation_ui.mjs` 与 `node --check web/*.js`）：全部通过。
+- 关键回归覆盖：`tests/test_attn_compat.py` 验证负 `Q·K` 方向单调性、query 作用域隔离与外部参考纯 AC 去直流、FastStream 闭包契约、弱引用容器提前释放（含 `loop_steered`）、叠放 override 统一清理、`TokenRefiner` 防偏移、`lse_disabled` 锁存与 `av_decouple` 原生后端 `key_drop`。

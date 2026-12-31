@@ -885,7 +885,10 @@ function setupCacheConfigWidget(node) {
             seg.btns.forEach(({ btn, opt }) => {
                 btn.textContent = tc(opt.labelKey);
                 const cur = getWidget(opt.widget)?.value ??
-                    (opt.widget === "mask_crop" ? "Auto" : opt.widget === "mask_invert" ? false : undefined);
+                    (opt.widget === "mask_crop" ? "Auto"
+                        : opt.widget === "mask_invert" ? false
+                        : opt.widget === "loop_mode" ? "Seamless Loop"
+                        : undefined);
                 btn.className = "minimax-cfg-seg-btn" + (cur === opt.value ? " active" : "");
             });
         });

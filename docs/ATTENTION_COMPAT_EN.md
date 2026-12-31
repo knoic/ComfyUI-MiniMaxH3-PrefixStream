@@ -60,7 +60,7 @@ Isolated A/B (distinct seeds, no preceding FastStream run): `SageAttention` `19.
 
 ## 5. Regression Verification
 
-- `python -m unittest discover -s tests -p "test_*.py"`: `405` passed (`skipped=1`).
-- Top-level `def test_*` functions: `44` passed, `0` failed.
-- Frontend JS tests (`node --test`): `3/3` passed.
-- `tests/test_attn_compat.py` covers negative `Q·K` monotonicity, query-scope isolation & external-ref pure-AC DC removal, FastStream closure contract, weakref container early release (including `loop_steered`), and native-backend `av_decouple` key-drop.
+- `python -m unittest discover -s tests -p "test_*.py"`: `437` passed (`skipped=1`).
+- Top-level `def test_*` functions: `45` passed, `0` failed.
+- Frontend JS tests (`test_clip_bin_frontend.cjs`, `test_continuation_ui.mjs`, and `node --check web/*.js`): all passed.
+- `tests/test_attn_compat.py` covers negative `Q·K` monotonicity, query-scope isolation & external-ref pure-AC DC removal, FastStream closure contract, weakref container early release (including `loop_steered`), unified stacked override unwrapping, `TokenRefiner` shift guards, `lse_disabled` latching, and native-backend `av_decouple` key-drop.

@@ -1615,6 +1615,83 @@ class TestTimelineSlicer(unittest.TestCase):
         self.assertTrue(torch.allclose(reloaded.master_frames[:24], torch.tensor(0.0), atol=0.02))
         self.assertTrue(torch.allclose(reloaded.master_audio["waveform"][..., :sr], torch.tensor(0.1), atol=1e-4))
 
+    def test_v211_stability_fixes(self):
+        import threading
+        from unittest.mock import patch
+        import engine.timeline_session_manager as tsm
+
+        p_name = "Test_v211_Stability"
+        session = get_or_create_timeline_session(p_name)
+        rgba_odd = torch.zeros((48, 33, 35, 4), dtype=torch.float32)
+        rgba_odd[..., 0] = 0.2
+        rgba_odd[..., 3] = 1.0
+        session.initialize_base(images=rgba_odd, audio=None, fps=24.0, chunk_length=24)
+
+        # 1. _fit_frames_u8 handles 0-frame tensors and strips alpha channel
+        empty_fit = session._fit_frames_u8(torch.zeros((0, 16, 16, 3)), 4, 16, 16)
+        self.assertEqual(tuple(empty_fit.shape), (4, 16, 16, 3))
+        rgba_fit = session._fit_frames_u8(rgba_odd[:4], 4, 32, 34)
+        self.assertEqual(tuple(rgba_fit.shape), (4, 32, 34, 3))
+
+        # 2. Empty patch rejected explicitly
+        with self.assertRaises(ValueError):
+            session.patch_chunk(0, 0, 24, torch.zeros((0, 33, 35, 4)), seam_blend_frames=0)
+
+        # 3. Open-interval cosine blend for default seam_blend_frames=2 actually blends (not [0, 1] jump)
+        session.patch_chunk(0, 0, 24, torch.zeros((24, 33, 35, 4)), seam_blend_frames=0)
+        session.patch_chunk(1, 24, 48, torch.ones((24, 33, 35, 4)), seam_blend_frames=2)
+        self.assertGreater(float(session.master_frames[24].mean().item()), 0.1)
+        self.assertLess(float(session.master_frames[24].mean().item()), 0.5)
+        self.assertGreater(float(session.master_frames[25].mean().item()), 0.5)
+        self.assertLess(float(session.master_frames[25].mean().item()), 0.9)
+
+        # 4. Concurrent get_meta_snapshot & patch_chunk under session RLock
+        errs = []
+
+        def _reader():
+            try:
+                for _ in range(10):
+                    snap = session.get_meta_snapshot()
+                    self.assertIn("chunks", snap)
+            except Exception as exc:
+                errs.append(exc)
+
+        t = threading.Thread(target=_reader)
+        t.start()
+        session.patch_chunk(0, 0, 24, torch.full((24, 33, 35, 4), 0.5), seam_blend_frames=0)
+        t.join()
+        self.assertEqual(errs, [])
+
+        # 5. Short ffmpeg decode in _compose_range_frames_u8 fits to seg_len without mask mismatch
+        session.meta["source_video_path"] = __file__
+        session.meta["total_frames"] = 48
+        session.meta["width"] = 34
+        session.meta["height"] = 32
+        session.master_frames = None
+        short_frames = torch.full((18, 32, 34, 3), 64, dtype=torch.uint8)
+        with patch.object(tsm, "extract_video_chunk_ffmpeg", return_value=short_frames):
+            out = session._compose_range_frames_u8(0, 24, 32, 34, cache=False)
+            self.assertEqual(tuple(out.shape), (24, 32, 34, 3))
+
+        # 6. Missing edit fallback in get_previous_reference_frames returns is_edited=False
+        session.meta["edits"] = [{
+            "edit_id": "missing_edit",
+            "file": "does_not_exist.safetensors",
+            "start_frame": 0,
+            "end_frame": 24,
+        }]
+        with patch.object(tsm, "extract_video_chunk_ffmpeg", return_value=torch.zeros((8, 32, 34, 3), dtype=torch.float32)):
+            _, _, is_ed = session.get_previous_reference_frames(24, ref_frames_count=4)
+            self.assertFalse(is_ed)
+
+        # 7. Failed probe_video_info is not cached
+        tsm._VIDEO_PROBE_CACHE.clear()
+        with patch.object(tsm, "get_ffprobe_path", return_value="ffprobe"), \
+             patch.object(tsm.subprocess, "run", side_effect=RuntimeError("transient")):
+            bad = tsm.probe_video_info(__file__)
+            self.assertEqual(bad["width"], 0)
+            self.assertEqual(len(tsm._VIDEO_PROBE_CACHE), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

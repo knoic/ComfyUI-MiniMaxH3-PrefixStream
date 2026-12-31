@@ -43,6 +43,8 @@ try:
         clear_loop_convergence_patches,
         resolve_seamless_loop_params,
     )
+    from .attn_compat import unwrap_all_prefixstream_overrides
+    from .av_decouple_attn import attach_v2a_decouple_wrapper
     from .native_masked_av import AUDIO_HZ, FPS
     from .audio_latent_anchor import (
         attach_audio_latent_anchor_wrapper,
@@ -132,6 +134,8 @@ except (ImportError, ValueError):
         clear_loop_convergence_patches,
         resolve_seamless_loop_params,
     )
+    from pipeline.attn_compat import unwrap_all_prefixstream_overrides
+    from pipeline.av_decouple_attn import attach_v2a_decouple_wrapper
     from pipeline.native_masked_av import AUDIO_HZ, FPS
     from pipeline.audio_latent_anchor import (
         attach_audio_latent_anchor_wrapper,
@@ -268,7 +272,6 @@ def clear_all_continuation_wrappers(model_patcher: Any) -> Any:
     m = clear_pass_tracker_wrapper(model_patcher)
     m = clear_model_two_pass_ctx(m)
     m = clear_loop_convergence_patches(m)
-    m = clear_anchor_sink_patches(m)
     try:
         from comfy.patcher_extension import WrappersMP
 
@@ -289,8 +292,18 @@ def clear_all_continuation_wrappers(model_patcher: Any) -> Any:
     m = attach_midblock_attn_sink_wrapper(m, 0, enabled=False)
     m = attach_onetake_invariant_guard_wrapper(m, None, 0, enabled=False)
     m = attach_onetake_seam_identity_attn_wrapper(m, 0, enabled=False)
+    m = attach_v2a_decouple_wrapper(m, 0, enabled=False)
+    m = clear_anchor_sink_patches(m)
     m = attach_root_photo_anchor_wrapper(m, None, 0, 0.0)
     m = attach_pass2_exposure_preserve_wrapper(m, None, 0, strength=0.0)
+    if hasattr(m, "model_options") and isinstance(m.model_options, dict):
+        try:
+            m.model_options = dict(m.model_options)
+        except AttributeError:
+            pass
+        topts = dict(m.model_options.get("transformer_options") or {})
+        if unwrap_all_prefixstream_overrides(topts):
+            m.model_options["transformer_options"] = topts
     if hasattr(m, "remove_wrappers_with_key"):
         for wk in (dm_key, outer_key):
             m.remove_wrappers_with_key(wk, TAIL_OVERSHOOT_WRAPPER_KEY)
@@ -551,6 +564,7 @@ def attach_native_av_continuation_wrappers(
     has_ext_ref_video = has_external_video_reference(out_cond)
     lp = f"{log_prefix} " if log_prefix else ""
 
+    model = clear_loop_convergence_patches(model)
     model = fn_audio_rope(model, audio_rope_shift)
     model = attach_pass2_exposure_preserve_wrapper(model, None, 0, strength=0.0)
 
@@ -884,7 +898,12 @@ def attach_native_av_continuation_wrappers(
     # Zero-NFE parent tail x0 overshoot copy-only filter (restores exact unedited prefix on output)
     p_steps_int = int(prefix_steps)
     ov_applied = False
-    if parent_tail_overshoot is not None and p_steps_int >= 4 and int(out_v.shape[2]) >= p_steps_int:
+    if (
+        parent_tail_overshoot is not None
+        and float(getattr(cfg, "video_context_denoise", 0.0) or 0.0) <= 1e-6
+        and p_steps_int >= 4
+        and int(out_v.shape[2]) >= p_steps_int
+    ):
         ov_payload = resolve_child_tail_overshoot_payload(
             parent_tail_overshoot,
             prefix_steps=p_steps_int,

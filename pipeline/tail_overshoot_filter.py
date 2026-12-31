@@ -27,10 +27,12 @@ try:
     from ..engine.continuation_state import TAIL_OVERSHOOT_KEY
     from .anchor_sink import _split_latent_smooth_fine, _split_smooth_fine_and_flat_mask
     from .subspace_ops import apply_outer_sample_stream, extract_video_tensor
+    from .two_pass import is_final_sigma_grid
 except (ImportError, ValueError):
     from engine.continuation_state import TAIL_OVERSHOOT_KEY
     from pipeline.anchor_sink import _split_latent_smooth_fine, _split_smooth_fine_and_flat_mask
     from pipeline.subspace_ops import apply_outer_sample_stream, extract_video_tensor
+    from pipeline.two_pass import is_final_sigma_grid
 
 logger = logging.getLogger("minimax_prefix_stream")
 
@@ -443,7 +445,10 @@ def attach_tail_forecast_recorder_wrapper(
         buffer.reset()
         solver = getattr(getattr(sampler, "sampler_function", None), "__name__", "unknown")
         grid = sigmas.detach().double().cpu().tolist() if (torch.is_tensor(sigmas) and sigmas.ndim == 1) else []
-        state = {"grid": grid, "active": (solver == "sample_euler" and len(grid) >= 4)}
+        state = {
+            "grid": grid,
+            "active": (solver == "sample_euler" and len(grid) >= 4 and is_final_sigma_grid(sigmas)),
+        }
         tok = run_state.set(state)
         try:
             result = executor(noise, latent_image, sampler, sigmas, *args, **kwargs)

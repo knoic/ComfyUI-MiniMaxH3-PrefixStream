@@ -128,6 +128,7 @@ class ClipMeta:
     bridge_rejoin_overlap_frames: Optional[int] = None
     minimax_identity_refs_json: str = "[]"
     minimax_sink_anchors_json: str = "[]"
+    minimax_tail_overshoot_json: Optional[str] = None
     import_info: Optional[Dict[str, Any]] = None
     has_pass2: bool = False
     pass1_resolution: Optional[List[int]] = None
@@ -875,6 +876,7 @@ def save_clip_asset(
         bridge_rejoin_overlap_frames=bridge_links["bridge_rejoin_overlap_frames"] if bridge_links else None,
         minimax_identity_refs_json=state_metadata["minimax_identity_refs_json"],
         minimax_sink_anchors_json=state_metadata.get("minimax_sink_anchors_json", "[]"),
+        minimax_tail_overshoot_json=state_metadata.get("minimax_tail_overshoot_json"),
         has_pass2=has_pass2,
         pass1_resolution=p1_res,
         pass2_resolution=p2_res,

@@ -47,7 +47,7 @@ def _preview_only(node):
 
 def _is_pass2_boundary(node):
     ctype = str((node or {}).get("class_type") or "")
-    if ctype in SAVERS or ctype == "MiniMaxContextAVVAEDecode":
+    if ctype in SAVERS or ctype in ("MiniMaxContextAVVAEDecode", "MiniMaxLoopTakeSelector"):
         return True
     low = ctype.lower()
     return (

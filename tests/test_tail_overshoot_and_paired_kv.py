@@ -432,4 +432,42 @@ def test_shared_frozen_tail_two_takes_never_cross_attach():
     assert hit_a[TAIL_OVERSHOOT_KEY]["source_total_steps"] == 24
 
 
+def test_decode_state_accepts_predecoded_tail_overshoot_and_skips_split_pass1():
+    from pipeline.tail_overshoot_filter import TailForecastBuffer, attach_tail_forecast_recorder_wrapper
+
+    payload = {
+        "tail_steps": 6,
+        "source_total_steps": 16,
+        "sigma0": 0.5,
+        "sigma1": 0.25,
+        "x0_prev": torch.randn(1, 24, 6, 8, 8),
+        "x0_last": torch.randn(1, 24, 6, 8, 8),
+    }
+    # Pre-decoded dict (as returned by load_clip_pass_pair -> meta_dict) survives decode_state()
+    decoded = decode_state({TAIL_OVERSHOOT_KEY: payload}, {})
+    assert TAIL_OVERSHOOT_KEY in decoded
+    assert decoded[TAIL_OVERSHOOT_KEY]["source_total_steps"] == 16
+    assert torch.equal(decoded[TAIL_OVERSHOOT_KEY]["x0_last"], payload["x0_last"])
+
+    # Intermediate SplitSigmas Pass 1 (sigma_end > 0) must NOT record or retain forecasts
+    clear_tail_forecast_registry()
+    mp = _DummyPatcher()
+    buf = TailForecastBuffer(tail_steps=4)
+    mp = attach_tail_forecast_recorder_wrapper(mp, buf, enabled=True)
+    outer = mp.wrappers["outer_sample"]["minimax_h3_tail_overshoot_recorder"]
+    diff = mp.wrappers["diffusion_model"]["minimax_h3_tail_overshoot_recorder"]
+    sampler = SimpleNamespace(sampler_function=SimpleNamespace(__name__="sample_euler"))
+    x_vid = torch.randn(1, 24, 8, 4, 4)
+    split_sigmas = torch.tensor([1.0, 0.8, 0.6, 0.45])
+
+    def _exec(noise, lat, samp, sigs, *a, **kw):
+        diff(lambda xx, tt, cc: (torch.zeros_like(xx[0]),), (x_vid,), torch.tensor([800.0]), None)
+        diff(lambda xx, tt, cc: (torch.zeros_like(xx[0]),), (x_vid,), torch.tensor([600.0]), None)
+        return x_vid
+
+    outer(_exec, None, x_vid, sampler, split_sigmas)
+    assert buf.frames == []
+    assert TAIL_OVERSHOOT_KEY not in attach_latest_tail_overshoot_if_matching({}, x_vid)
+
+
 
