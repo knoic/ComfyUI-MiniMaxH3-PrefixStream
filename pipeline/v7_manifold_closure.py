@@ -21,6 +21,7 @@ from __future__ import annotations
 from typing import Any, Dict, Optional, Tuple
 
 import torch
+import torch.nn.functional as F
 
 try:
     from .subspace_ops import (
@@ -30,6 +31,8 @@ try:
         get_ycc_matrices,
         phase_means_21,
     )
+    from .cbcr_cross_cov import DEFAULT_CBCR_CROSS_STRENGTH, apply_cbcr_cross_cov_alignment
+    from .spectral_slope_21d import apply_spectral_slope_guard
     from .v6_sthf_lab import apply_rgb3d_sthf_damp
 except (ImportError, ValueError):
     from pipeline.subspace_ops import (
@@ -39,6 +42,8 @@ except (ImportError, ValueError):
         get_ycc_matrices,
         phase_means_21,
     )
+    from pipeline.cbcr_cross_cov import DEFAULT_CBCR_CROSS_STRENGTH, apply_cbcr_cross_cov_alignment
+    from pipeline.spectral_slope_21d import apply_spectral_slope_guard
     from pipeline.v6_sthf_lab import apply_rgb3d_sthf_damp
 
 DEFAULT_V7_EIGEN_STRENGTH = 0.70
@@ -48,6 +53,12 @@ DEFAULT_V7_RGB_BOIL_STRENGTH = 0.65
 DEFAULT_V7_CHROMA_STRENGTH = 0.55
 DEFAULT_V7_FINAL_STEP_GAIN = 0.42
 DEFAULT_V7_OUTER_CHROMA_STRENGTH = 0.55
+DEFAULT_V7_SLOPE_GUARD_STRENGTH = 1.0
+DEFAULT_V7_CHROMA_FIELD_STRENGTH = 0.55
+DEFAULT_V7_Y_STD_CAP_STRENGTH = 0.55
+DEFAULT_V7_Y_MAX_RATIO = 1.015
+DEFAULT_V7_CELL_CHROMA_MAX_RATIO = 1.04
+DEFAULT_V7_CBCR_CROSS_STRENGTH = DEFAULT_CBCR_CROSS_STRENGTH
 
 
 def _get_subspace_ops(device: torch.device) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -66,6 +77,10 @@ def apply_v7_manifold_closure(
     p0_p4_strength: float = DEFAULT_V7_P0P4_STRENGTH,
     rgb_boil_strength: float = DEFAULT_V7_RGB_BOIL_STRENGTH,
     chroma_strength: float = DEFAULT_V7_CHROMA_STRENGTH,
+    slope_guard_strength: float = DEFAULT_V7_SLOPE_GUARD_STRENGTH,
+    chroma_field_strength: float = DEFAULT_V7_CHROMA_FIELD_STRENGTH,
+    y_std_cap_strength: float = DEFAULT_V7_Y_STD_CAP_STRENGTH,
+    cbcr_cross_strength: float = DEFAULT_V7_CBCR_CROSS_STRENGTH,
     ramp_steps: int = 4,
     same_scene_verified: bool = False,
     root_cache: Optional[Root21DCache] = None,
@@ -88,7 +103,17 @@ def apply_v7_manifold_closure(
     r_t = int(root_video.shape[2])
     if body_t < 5 or r_t < 5:
         return video_latent, skip
-    if max(eigen_strength, cross_strength, p0_p4_strength, rgb_boil_strength, chroma_strength) <= 0.0:
+    if max(
+        eigen_strength,
+        cross_strength,
+        p0_p4_strength,
+        rgb_boil_strength,
+        chroma_strength,
+        slope_guard_strength,
+        chroma_field_strength,
+        y_std_cap_strength,
+        cbcr_cross_strength,
+    ) <= 0.0:
         return video_latent, skip
 
     dev = video_latent.device
@@ -252,6 +277,66 @@ def apply_v7_manifold_closure(
             d_ycc[:, ch] = (float(chroma_strength) * g_eff) * ((sc - 1.0) * (v_ycc[:, ch] - vm) + dm)
         d_rgb = torch.einsum("bkthw,ck->bcthw", d_ycc, m_rgb)
         delta_24 = delta_24 + torch.einsum("bcthw,cd->bdthw", d_rgb, p_mat)
+
+    # 5b. v2.11.0 Coarse 3x3 Cb/Cr spatial chroma field & one-sided Y-std cap
+    #     Fixes center skin washout vs border oversaturation and S-curve contrast creep.
+    if (float(chroma_field_strength) > 0.0 or float(y_std_cap_strength) > 0.0) and h >= 6 and w >= 6:
+        m_ycc, m_rgb = get_ycc_matrices(dev)
+        cur_rgb = torch.einsum("bdthw,dc->bcthw", body + delta_24, f_mat)
+        v_ycc = torch.einsum("bcthw,kc->bkthw", cur_rgb, m_ycc)
+        r_ycc = torch.einsum("bcthw,kc->bkthw", r_rgb, m_ycc)
+        d_ycc = torch.zeros_like(v_ycc)
+        cf_s = float(chroma_field_strength) * g_eff
+        ys_s = float(y_std_cap_strength) * g_eff
+        if ys_s > 0.0:
+            r_ystd = float(r_ycc[:, 0].std().clamp_min(1e-4).item())
+            v_ystd = float(v_ycc[:, 0].std().clamp_min(1e-4).item())
+            y_rat = v_ystd / r_ystd
+            if y_rat > DEFAULT_V7_Y_MAX_RATIO:
+                v_ymu = v_ycc[:, 0].mean()
+                y_sc = 1.0 + ys_s * ((DEFAULT_V7_Y_MAX_RATIO / y_rat) - 1.0)
+                d_ycc[:, 0] = (y_sc - 1.0) * (v_ycc[:, 0] - v_ymu)
+                stats["v7_y_cap_sc"] = round(y_sc, 4)
+        if cf_s > 0.0:
+            for ch in (1, 2):
+                r_mu = r_ycc[:, ch].mean()
+                v_mu = v_ycc[:, ch].mean()
+                r_sd = F.adaptive_avg_pool2d((r_ycc[:, ch] - r_mu).square().mean(1, keepdim=True), (3, 3)).clamp_min(1e-6).sqrt()
+                v_sd = F.adaptive_avg_pool2d((v_ycc[:, ch] - v_mu).square().mean(1, keepdim=True), (3, 3)).clamp_min(1e-6).sqrt()
+                rat_c = v_sd / r_sd
+                tgt_c = rat_c.clamp(0.96, DEFAULT_V7_CELL_CHROMA_MAX_RATIO)
+                g_3x3 = (tgt_c / rat_c).clamp(0.80, 1.14)
+                g_map = F.interpolate(g_3x3, size=(h, w), mode="bilinear", align_corners=False)
+                eff_g = 1.0 + cf_s * (g_map - 1.0)
+                d_ycc[:, ch] = (eff_g.squeeze(1) - 1.0) * (v_ycc[:, ch] - v_mu)
+        d_rgb = torch.einsum("bkthw,ck->bcthw", d_ycc, m_rgb)
+        delta_24 = delta_24 + torch.einsum("bcthw,cd->bdthw", d_rgb, p_mat)
+
+    # 5c. v2.11.0 Guarded Cb/Cr-only YCbCr 3x3 cross-covariance alignment
+    #     Fixes chroma gamut shear (Cb,Cr) and shadow/highlight tint split (Y->Cb/Cr)
+    #     with exact zero Y luma shift, zero mean shift, and zero 21D leak.
+    if float(cbcr_cross_strength) > 0.0 and h >= 4 and w >= 4:
+        d_cc, st_cc = apply_cbcr_cross_cov_alignment(
+            body + delta_24,
+            r_rgb,
+            strength=float(cbcr_cross_strength) * g_eff,
+        )
+        delta_24 = delta_24 + d_cc
+        stats.update(st_cc)
+
+    # 6. v2.11.0 Strictly 21D separable (pi, pi) checkerboard damper & mid-band slope floor
+    if float(slope_guard_strength) > 0.0 and h >= 8 and w >= 8:
+        sg_scale = float(slope_guard_strength) * g_eff
+        d_sg, st_sg = apply_spectral_slope_guard(
+            body + delta_24,
+            r_clean,
+            hh_strength=0.65 * sg_scale,
+            mid21_strength=0.50 * sg_scale,
+            rgb_mid_strength=0.0,
+            root_cache=root_cache if use_cache else None,
+        )
+        delta_24 = delta_24 + d_sg
+        stats.update(st_sg)
 
     if not bool(torch.isfinite(delta_24).all()):
         return video_latent, {"v7_applied": False, "reason": "nonfinite"}

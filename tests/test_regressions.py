@@ -183,6 +183,99 @@ class StorageRegressions(unittest.TestCase):
             append_disk_clip("Project", "stream", torch.zeros(12, 32, 16, 3), audio)
         self.assertEqual(json.loads(Path(manifest).read_text())["total_frames"], 18)
 
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg required")
+    def test_disk_stream_failed_export_does_not_duplicate_clip_on_retry(self):
+        images = torch.zeros(8, 16, 16, 3)
+        audio = {"waveform": torch.zeros(1, 2, 10667), "sample_rate": 32000}
+        with patch("pipeline.disk_stream.subprocess.run", side_effect=subprocess.CalledProcessError(1, ["ffmpeg"])):
+            with self.assertRaises(subprocess.CalledProcessError):
+                append_disk_clip("Project", "retry_stream", images, audio, export=True)
+
+        stream_dir = Path(bins.get_project_dir("Project")) / ".streams" / "retry_stream"
+        self.assertFalse((stream_dir / "manifest.json").exists())
+        self.assertEqual(list(stream_dir.glob("segment_*.mkv")), [])
+
+        manifest, output, total = append_disk_clip("Project", "retry_stream", images, audio, export=True)
+        self.assertEqual(total, 8)
+        state = json.loads(Path(manifest).read_text())
+        self.assertEqual(state["total_frames"], 8)
+        self.assertEqual(len(state["clips"]), 1)
+        probe = subprocess.run(
+            [shutil.which("ffprobe"), "-v", "error", "-count_frames", "-show_streams", "-of", "json", output],
+            capture_output=True, text=True, check=True,
+        )
+        video = next(s for s in json.loads(probe.stdout)["streams"] if s["codec_type"] == "video")
+        self.assertEqual(int(video["nb_read_frames"]), 8)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg required")
+    def test_disk_stream_export_handles_hash_in_clip_bin_path(self):
+        images = torch.zeros(8, 16, 16, 3)
+        audio = {"waveform": torch.zeros(1, 2, 10667), "sample_rate": 32000}
+        with tempfile.TemporaryDirectory(prefix="minimax#hash_") as hash_dir, patch.dict(
+            os.environ, {"MINIMAX_CLIP_BIN_DIR": hash_dir}
+        ):
+            manifest, output, total = append_disk_clip("Project", "hash_stream", images, audio, export=True)
+            self.assertEqual(total, 8)
+            self.assertTrue(os.path.isfile(output))
+            self.assertEqual(json.loads(Path(manifest).read_text())["total_frames"], 8)
+            probe = subprocess.run(
+                [shutil.which("ffprobe"), "-v", "error", "-count_frames", "-show_streams", "-of", "json", output],
+                capture_output=True, text=True, check=True,
+            )
+            video = next(s for s in json.loads(probe.stdout)["streams"] if s["codec_type"] == "video")
+            self.assertEqual(int(video["nb_read_frames"]), 8)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg required")
+    def test_disk_stream_manifest_write_failure_preserves_existing_video_and_manifest(self):
+        images = torch.zeros(24, 16, 16, 3)
+        audio = {"waveform": torch.zeros(1, 2, 32000), "sample_rate": 32000}
+        manifest, output, total = append_disk_clip("Project", "atomic_stream", images, audio, export=True)
+        self.assertEqual(total, 24)
+        stream_dir = Path(manifest).parent
+
+        def _count_frames(path):
+            probe = subprocess.run(
+                [shutil.which("ffprobe"), "-v", "error", "-count_frames", "-show_streams", "-of", "json", str(path)],
+                capture_output=True, text=True, check=True,
+            )
+            video = next(s for s in json.loads(probe.stdout)["streams"] if s["codec_type"] == "video")
+            return int(video["nb_read_frames"])
+
+        self.assertEqual(_count_frames(output), 24)
+
+        # Case 1: manifest write fails -> video.mp4 and manifest.json both stay at 24 frames.
+        with patch("pipeline.disk_stream.atomic_write_json", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                append_disk_clip("Project", "atomic_stream", images, audio, export=True)
+        self.assertEqual(_count_frames(output), 24)
+        self.assertEqual(json.loads(Path(manifest).read_text())["total_frames"], 24)
+        self.assertEqual(len(list(stream_dir.glob("segment_*.mkv"))), 1)
+
+        # Case 2: video.mp4 replace fails -> manifest.json rolls back to 24 frames.
+        with patch("pipeline.disk_stream.os.replace", side_effect=OSError("replace locked")):
+            with self.assertRaises(OSError):
+                append_disk_clip("Project", "atomic_stream", images, audio, export=True)
+        self.assertEqual(_count_frames(output), 24)
+        self.assertEqual(json.loads(Path(manifest).read_text())["total_frames"], 24)
+        self.assertEqual(len(list(stream_dir.glob("segment_*.mkv"))), 1)
+
+    def test_disk_stream_rejects_invalid_fps_and_uses_get_ffmpeg_path_fallback(self):
+        from pipeline.disk_stream import append_disk_clip
+
+        images = torch.zeros(24, 16, 16, 3)
+        with self.assertRaises(ValueError):
+            append_disk_clip("Project", "bad_fps", images, fps=0.0)
+        with self.assertRaises(ValueError):
+            append_disk_clip("Project", "bad_fps", images, fps=float("nan"))
+        real_ffmpeg = shutil.which("ffmpeg")
+        if real_ffmpeg:
+            with patch("pipeline.disk_stream.shutil.which", return_value=None), \
+                 patch("pipeline.disk_stream.get_ffmpeg_path", return_value=real_ffmpeg), \
+                 patch("engine.timeline_session_manager.get_ffmpeg_path", return_value=real_ffmpeg):
+                _, out, total = append_disk_clip("Project", "fallback_ff", images, export=True)
+                self.assertEqual(total, 24)
+                self.assertTrue(os.path.isfile(out))
+
 
 if __name__ == "__main__":
     unittest.main()

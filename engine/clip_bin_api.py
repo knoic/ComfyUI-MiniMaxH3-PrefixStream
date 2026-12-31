@@ -610,13 +610,19 @@ def register_clip_bin_routes() -> None:
 
     @routes.get("/minimax/timeline/state")
     async def handle_get_timeline_state(request):
-        project = request.rel_url.query.get("project", "Video_Edit_Project")
-        session = await asyncio.to_thread(get_or_create_timeline_session, project)
-        return web.json_response({
-            "success": True,
-            "project_name": session.project_name,
-            "meta": session.meta,
-        })
+        try:
+            project = request.rel_url.query.get("project", "Video_Edit_Project")
+            session = await asyncio.to_thread(get_or_create_timeline_session, project)
+            meta = await asyncio.to_thread(session.get_meta_snapshot)
+            return web.json_response({
+                "success": True,
+                "project_name": session.project_name,
+                "meta": meta,
+            })
+        except (ValueError, TypeError) as e:
+            return web.json_response({"success": False, "error": str(e)}, status=400)
+        except Exception as e:
+            return web.json_response({"success": False, "error": str(e)}, status=500)
 
     @routes.post("/minimax/timeline/reset_chunk")
     async def handle_reset_timeline_chunk(request):
@@ -626,7 +632,8 @@ def register_clip_bin_routes() -> None:
             chunk_index = int(body.get("chunk_index", 0))
             session = await asyncio.to_thread(get_or_create_timeline_session, project)
             success = await asyncio.to_thread(session.reset_chunk, chunk_index)
-            return web.json_response({"success": success, "meta": session.meta})
+            meta = await asyncio.to_thread(session.get_meta_snapshot)
+            return web.json_response({"success": success, "meta": meta})
         except Exception as e:
             return web.json_response({"success": False, "error": str(e)}, status=400)
 
@@ -637,7 +644,8 @@ def register_clip_bin_routes() -> None:
             project = body.get("project", "Video_Edit_Project")
             session = await asyncio.to_thread(get_or_create_timeline_session, project)
             await asyncio.to_thread(session.reset_project)
-            return web.json_response({"success": True, "meta": session.meta})
+            meta = await asyncio.to_thread(session.get_meta_snapshot)
+            return web.json_response({"success": True, "meta": meta})
         except Exception as e:
             return web.json_response({"success": False, "error": str(e)}, status=400)
 
@@ -655,12 +663,19 @@ def register_clip_bin_routes() -> None:
 
     @routes.get("/minimax/timeline/probe_video")
     async def handle_probe_video(request):
-        video_name = request.rel_url.query.get("video", "").strip()
-        project = request.rel_url.query.get("project", "Video_Edit_Project").strip()
-        force_fps = float(request.rel_url.query.get("force_fps", 24.0))
-        chunk_len = int(request.rel_url.query.get("chunk_length", 124))
-        target_w = int(request.rel_url.query.get("target_width", 0))
-        target_h = int(request.rel_url.query.get("target_height", 0))
+        import math
+
+        try:
+            video_name = request.rel_url.query.get("video", "").strip()
+            project = request.rel_url.query.get("project", "Video_Edit_Project").strip()
+            force_fps = float(request.rel_url.query.get("force_fps", 24.0))
+            chunk_len = int(request.rel_url.query.get("chunk_length", 124))
+            target_w = int(request.rel_url.query.get("target_width", 0))
+            target_h = int(request.rel_url.query.get("target_height", 0))
+            if not math.isfinite(force_fps) or force_fps <= 0.0:
+                raise ValueError("force_fps must be a positive finite number")
+        except (ValueError, TypeError) as e:
+            return web.json_response({"success": False, "error": str(e)}, status=400)
 
         resolved_path = await asyncio.to_thread(resolve_video_path, video_name)
         if not resolved_path or not os.path.isfile(resolved_path):
@@ -675,6 +690,7 @@ def register_clip_bin_routes() -> None:
             target_w,
             target_h,
         )
+        meta = await asyncio.to_thread(session.get_meta_snapshot)
 
         from urllib.parse import quote
         video_url = f"/minimax/timeline/video_stream?file={quote(resolved_path)}"
@@ -683,7 +699,7 @@ def register_clip_bin_routes() -> None:
             "success": True,
             "video_path": resolved_path,
             "video_url": video_url,
-            "meta": session.meta,
+            "meta": meta,
         })
 
     @routes.get("/minimax/timeline/video_stream")

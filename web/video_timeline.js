@@ -218,6 +218,108 @@ function formatTime(seconds) {
     return `${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}.${ms}`;
 }
 
+function selectNextUneditedTarget(meta, activeWindow, chunkLength) {
+    if (!meta) return null;
+    const chunks = Array.isArray(meta.chunks) ? meta.chunks : [];
+    const chunkLen = Math.max(16, parseInt(chunkLength || meta.chunk_length || 124, 10) || 124);
+
+    if (Array.isArray(meta.gaps)) {
+        const gaps = meta.gaps
+            .filter(g => g && Number(g.end_frame) > Number(g.start_frame))
+            .map(g => ({
+                start_frame: Number(g.start_frame),
+                end_frame: Number(g.end_frame),
+                chunk_index: g.chunk_index,
+            }))
+            .sort((a, b) => a.start_frame - b.start_frame);
+        if (gaps.length === 0) return null;
+
+        const curStart = Number(activeWindow?.startFrame ?? 0);
+        const curEnd = Number(activeWindow?.endFrame ?? 0);
+        let chosenGap = gaps.find(g => g.start_frame >= curEnd);
+        let sf;
+        if (chosenGap) {
+            sf = chosenGap.start_frame;
+        } else {
+            chosenGap = gaps.find(g => g.start_frame <= curStart && g.end_frame > curEnd);
+            if (chosenGap) {
+                sf = curEnd;
+            } else {
+                chosenGap = gaps[0];
+                sf = chosenGap.start_frame;
+            }
+        }
+        const ef = Math.min(chosenGap.end_frame, sf + chunkLen);
+        const matchedChunk = chunks.find(c => Number(c.start_frame) === sf && Number(c.end_frame) === ef);
+        if (matchedChunk) {
+            return { mode: "grid", chunkIndex: matchedChunk.chunk_index, startFrame: sf, endFrame: ef };
+        }
+        const containingChunk = chunks.find(c => Number(c.start_frame) <= sf && sf < Number(c.end_frame));
+        return {
+            mode: "custom",
+            chunkIndex: containingChunk ? containingChunk.chunk_index : (chosenGap.chunk_index ?? 0),
+            startFrame: sf,
+            endFrame: ef,
+        };
+    }
+
+    const activeIdx = parseInt(activeWindow?.chunkIndex ?? 0, 10) || 0;
+    let target = chunks.find(c => c.chunk_index > activeIdx && c.status !== "completed");
+    if (!target) {
+        target = chunks.find(c => c.status !== "completed");
+    }
+    if (!target) return null;
+    return {
+        mode: "grid",
+        chunkIndex: target.chunk_index,
+        startFrame: Number(target.start_frame),
+        endFrame: Number(target.end_frame),
+    };
+}
+
+function findLinkedTimelineNodes(sourceNode, targetType, projectName, graph) {
+    const g = graph || sourceNode?.graph || app?.graph;
+    if (!g || !Array.isArray(g._nodes)) return [];
+    const results = new Set();
+    const links = g.links || {};
+    const getLink = (id) => (typeof links.get === "function" ? links.get(id) : links[id]);
+    const getProject = (n) => {
+        const w = n?.widgets?.find(item => item.name === "project_name");
+        return w ? String(w.value || "").trim() : "";
+    };
+
+    if (sourceNode) {
+        for (const inp of sourceNode.inputs || []) {
+            if (inp?.link == null) continue;
+            const link = getLink(inp.link);
+            if (!link) continue;
+            const origin = g._nodes.find(n => n.id === link.origin_id);
+            if (origin && origin.type === targetType) results.add(origin);
+        }
+        for (const out of sourceNode.outputs || []) {
+            for (const linkId of out?.links || []) {
+                const link = getLink(linkId);
+                if (!link) continue;
+                const dest = g._nodes.find(n => n.id === link.target_id);
+                if (dest && dest.type === targetType) results.add(dest);
+            }
+        }
+    }
+
+    const wantedProj = String(projectName || "").trim();
+    if (wantedProj && results.size === 0) {
+        for (const candidate of g._nodes) {
+            if (candidate && candidate !== sourceNode && candidate.type === targetType) {
+                const candProj = getProject(candidate);
+                if (!candProj || candProj === wantedProj) {
+                    results.add(candidate);
+                }
+            }
+        }
+    }
+    return Array.from(results);
+}
+
 app.registerExtension({
     name: "MiniMaxH3.VideoTimeline",
 
@@ -262,7 +364,8 @@ app.registerExtension({
                 if (this._onExecutedHook) {
                     this._onExecutedHook(message);
                 }
-                if (this._refreshTimeline) {
+                const hasFreshMeta = Boolean(message?.timeline_state?.[0]?.meta);
+                if (!hasFreshMeta && this._refreshTimeline) {
                     this._refreshTimeline();
                 }
                 return r;
@@ -449,7 +552,7 @@ function setupTimelineWidget(node, nodeTypeName) {
         playBtn.onclick = (e) => {
             e.stopPropagation();
             if (videoEl.paused) {
-                videoEl.play();
+                videoEl.play()?.catch?.(() => {});
                 playBtn.innerHTML = tl("pauseBtn");
             } else {
                 videoEl.pause();
@@ -653,6 +756,40 @@ function setupTimelineWidget(node, nodeTypeName) {
     let cachedMeta = null;
     let isProbing = false;
 
+    function escapeTimelineHtml(text) {
+        return String(text ?? "").replace(/[&<>"']/g, ch => (
+            ch === "&" ? "&amp;"
+                : ch === "<" ? "&lt;"
+                : ch === ">" ? "&gt;"
+                : ch === '"' ? "&quot;"
+                : "&#39;"
+        ));
+    }
+
+    function seekVideo(sec, autoPlay = false) {
+        if (!videoEl || videoEl.readyState < 1) return;
+        const dur = Number.isFinite(videoEl.duration) && videoEl.duration > 0 ? videoEl.duration : Infinity;
+        const target = Math.max(0, Math.min(dur, Number(sec) || 0));
+        if (Math.abs(videoEl.currentTime - target) > 1e-4) {
+            isSeeking = true;
+            videoEl.currentTime = target;
+        }
+        if (autoPlay) {
+            videoEl.play()?.catch?.(() => {});
+        }
+    }
+
+    function getCompletedRegionsForSnap() {
+        const edits = (cachedMeta?.edits || []).filter(e => Number(e.end_frame) > Number(e.start_frame));
+        if (edits.length > 0) {
+            return edits.map(e => ({
+                start_frame: Number(e.start_frame),
+                end_frame: Number(e.end_frame),
+            }));
+        }
+        return (cachedMeta?.chunks || []).filter(c => c.status === "completed");
+    }
+
     // ================= Optimized Video Player & Seeking =================
     if (videoEl) {
         videoEl.addEventListener("seeking", () => { isSeeking = true; });
@@ -685,8 +822,7 @@ function setupTimelineWidget(node, nodeTypeName) {
                 const startSec = startFrame / fps;
                 const endSec = endFrame / fps;
                 if (curSec >= endSec - 0.04 || curSec < startSec - 0.5) {
-                    isSeeking = true;
-                    videoEl.currentTime = startSec;
+                    seekVideo(startSec, false);
                 }
             }
         };
@@ -695,13 +831,26 @@ function setupTimelineWidget(node, nodeTypeName) {
             const pBtn = container.querySelector(".player-left-group .player-btn");
             if (pBtn) pBtn.innerHTML = tl("playBtn");
         };
+
+        const origOnRemoved = node.onRemoved;
+        node.onRemoved = function () {
+            try {
+                videoEl.pause();
+                videoEl.removeAttribute("src");
+                videoEl.load();
+            } catch (_) {
+                // ignore teardown errors on detached media elements
+            }
+            if (typeof origOnRemoved === "function") {
+                return origOnRemoved.apply(this, arguments);
+            }
+        };
     }
 
     function stepFrame(delta) {
-        if (!videoEl || isSeeking) return;
+        if (!videoEl || isSeeking || videoEl.readyState < 1) return;
         const fps = cachedMeta?.fps || 24.0;
-        isSeeking = true;
-        videoEl.currentTime = Math.max(0, videoEl.currentTime + (delta / fps));
+        seekVideo(videoEl.currentTime + (delta / fps), false);
     }
 
     function showSnapToast(msg) {
@@ -722,8 +871,8 @@ function setupTimelineWidget(node, nodeTypeName) {
         const totalFrames = cachedMeta?.total_frames || 99999;
         const defSpan = parseInt(chunkLenWidget?.value || 120, 10);
 
-        // Find highest completed frame from cachedMeta.chunks
-        const completedChunks = (cachedMeta?.chunks || []).filter(c => c.status === "completed");
+        // Find highest completed frame from edits (falling back to completed chunks)
+        const completedChunks = getCompletedRegionsForSnap();
         let snapFrame = 0;
         if (completedChunks.length > 0) {
             snapFrame = Math.max(...completedChunks.map(c => c.end_frame));
@@ -763,8 +912,8 @@ function setupTimelineWidget(node, nodeTypeName) {
         let curFrame = Math.round(videoEl.currentTime * fps);
         const totalFrames = cachedMeta?.total_frames || 99999;
 
-        // Smart snap: if within 3 frames of any completed chunk's end frame, snap exactly to it!
-        const completedChunks = (cachedMeta?.chunks || []).filter(c => c.status === "completed");
+        // Smart snap: if within 3 frames of any completed region's end frame, snap exactly to it!
+        const completedChunks = getCompletedRegionsForSnap();
         let didSnap = false;
         for (const c of completedChunks) {
             if (Math.abs(curFrame - c.end_frame) <= 3) {
@@ -878,21 +1027,22 @@ function setupTimelineWidget(node, nodeTypeName) {
 
     function getResolvedProjectName() {
         const projectWidget = node.widgets?.find(w => w.name === "project_name");
-        if (projectWidget?.value) return projectWidget.value;
+        if (projectWidget?.value) return String(projectWidget.value).trim() || "Video_Edit_Project";
         if (!isSlicer) {
+            const g = node.graph || app.graph;
             const ctxInput = node.inputs?.find(inp => inp.name === "slice_context");
-            if (ctxInput && ctxInput.link != null && app.graph?.links) {
-                const link = app.graph.links[ctxInput.link];
+            if (ctxInput && ctxInput.link != null && g?.links) {
+                const link = typeof g.links.get === "function" ? g.links.get(ctxInput.link) : g.links[ctxInput.link];
                 if (link) {
-                    const originNode = app.graph.getNodeById(link.origin_id);
+                    const originNode = g.getNodeById?.(link.origin_id);
                     const p = originNode?.widgets?.find(w => w.name === "project_name")?.value;
-                    if (p) return p;
+                    if (p) return String(p).trim() || "Video_Edit_Project";
                 }
             }
-            if (app.graph?._nodes) {
-                const slicerNode = app.graph._nodes.find(n => n.type === "MiniMaxVideoChunkSlicer");
+            if (g?._nodes) {
+                const slicerNode = g._nodes.find(n => n.type === "MiniMaxVideoChunkSlicer");
                 const p = slicerNode?.widgets?.find(w => w.name === "project_name")?.value;
-                if (p) return p;
+                if (p) return String(p).trim() || "Video_Edit_Project";
             }
         }
         return "Video_Edit_Project";
@@ -923,12 +1073,12 @@ function setupTimelineWidget(node, nodeTypeName) {
                     if (probeSeq !== currentProbeSeq) return;
                     if (data.success && data.meta && data.meta.total_frames > 0) {
                         cachedMeta = data.meta;
-                        renderTimeline();
+                        renderTimeline(true);
                     } else {
                         if (projectBadge) projectBadge.innerText = projectName;
                         if (details) {
                             details.innerHTML = isConnected
-                                ? tl("reasmConnected", { project: projectName })
+                                ? tl("reasmConnected", { project: escapeTimelineHtml(projectName) })
                                 : tl("reasmDisconnected");
                         }
                     }
@@ -988,7 +1138,7 @@ function setupTimelineWidget(node, nodeTypeName) {
                             videoEl.load();
                         }
                     }
-                    renderTimeline();
+                    renderTimeline(true);
                 }
             }
         } catch (err) {
@@ -1000,16 +1150,16 @@ function setupTimelineWidget(node, nodeTypeName) {
         }
     }
 
-    function renderTimeline() {
+    function renderTimeline(fromProbe = false) {
         applyTimelineLocaleTexts();
         if (!cachedMeta) return;
 
         // Auto-heal / resync if cachedMeta is stale compared to current node widget values
-        if (isSlicer) {
+        if (isSlicer && !fromProbe) {
             const chunkLenWidget = node.widgets?.find(w => w.name === "chunk_length");
             const projectWidget = node.widgets?.find(w => w.name === "project_name");
-            const curChunkLen = chunkLenWidget ? parseInt(chunkLenWidget.value || 124, 10) : 124;
-            const curProject = projectWidget ? (projectWidget.value || "Video_Edit_Project") : "Video_Edit_Project";
+            const curChunkLen = chunkLenWidget ? Math.max(16, parseInt(chunkLenWidget.value || 124, 10) || 124) : 124;
+            const curProject = projectWidget ? (String(projectWidget.value || "Video_Edit_Project").trim() || "Video_Edit_Project") : "Video_Edit_Project";
 
             if (cachedMeta.chunk_length !== curChunkLen || (cachedMeta.project_name && cachedMeta.project_name !== curProject)) {
                 probeVideo(true);
@@ -1039,7 +1189,7 @@ function setupTimelineWidget(node, nodeTypeName) {
         const progressFill = container.querySelector("#progress-fill");
         if (progressFill) {
             progressFill.style.width = `${covPct}%`;
-            progressFill.className = `minimax-progress-fill ${covPct >= 100 ? 'done' : (gaps.length > 0 && covPct > 0 ? 'gap' : '')}`;
+            progressFill.className = `minimax-progress-fill ${cachedMeta.is_fully_assembled ? 'done' : (gaps.length > 0 && covPct > 0 ? 'gap' : '')}`;
         }
         if (rulerEnd) {
             rulerEnd.innerText = tl("rulerPoint", { time: formatTime(totalSec), frame: totalFrames });
@@ -1070,9 +1220,25 @@ function setupTimelineWidget(node, nodeTypeName) {
             bgTrack.className = "minimax-custom-track-bg";
             blocksBar.appendChild(bgTrack);
 
-            // 2. Render all completed chunks proportionally
+            // 2. Render all completed edits (or grid chunks for legacy meta) proportionally
             const completedChunks = chunks.filter(c => c.status === "completed");
-            completedChunks.forEach(c => {
+            const editEntries = Array.isArray(cachedMeta.edits) && cachedMeta.edits.length > 0
+                ? cachedMeta.edits
+                : null;
+            const completedRegions = editEntries
+                ? editEntries.map((e, i) => ({
+                    start_frame: e.start_frame,
+                    end_frame: e.end_frame,
+                    label: `${e.start_frame}~${e.end_frame}`,
+                    chunk_index: chunks.find(c => c.start_frame === e.start_frame && c.end_frame === e.end_frame)?.chunk_index ?? i,
+                }))
+                : completedChunks.map(c => ({
+                    start_frame: c.start_frame,
+                    end_frame: c.end_frame,
+                    label: `#${c.chunk_index}`,
+                    chunk_index: c.chunk_index,
+                }));
+            completedRegions.forEach(c => {
                 const sf = Math.max(0, Math.min(c.start_frame, totalFrames));
                 const ef = Math.max(sf, Math.min(c.end_frame, totalFrames));
                 const leftPct = (sf / totalFrames) * 100;
@@ -1082,7 +1248,7 @@ function setupTimelineWidget(node, nodeTypeName) {
                 cBlock.className = "minimax-custom-completed-block";
                 cBlock.style.left = `${leftPct}%`;
                 cBlock.style.width = `${widthPct}%`;
-                cBlock.innerText = `#${c.chunk_index}`;
+                cBlock.innerText = c.label;
                 cBlock.title = tl("customCompletedTitle", {
                     idx: c.chunk_index,
                     sf,
@@ -1092,11 +1258,7 @@ function setupTimelineWidget(node, nodeTypeName) {
                 });
                 cBlock.onclick = (e) => {
                     e.stopPropagation();
-                    if (videoEl) {
-                        isSeeking = true;
-                        videoEl.currentTime = sf / fps;
-                        videoEl.play();
-                    }
+                    seekVideo(sf / fps, true);
                 };
                 blocksBar.appendChild(cBlock);
             });
@@ -1136,7 +1298,7 @@ function setupTimelineWidget(node, nodeTypeName) {
             blocksBar.appendChild(selBand);
 
             // Check if curSf is magnetically snapped to previous end
-            const isSnapped = completedChunks.some(c => c.end_frame === curSf) || curSf === 0;
+            const isSnapped = completedRegions.some(c => c.end_frame === curSf) || curSf === 0;
 
             if (details) {
                 const snapBadge = isSnapped ? tl("snapBadge") : "";
@@ -1201,11 +1363,7 @@ function setupTimelineWidget(node, nodeTypeName) {
                     if (mWidget) {
                         mWidget.value = "Auto Chunk Grid (网格切分)";
                     }
-                    if (videoEl) {
-                        isSeeking = true;
-                        videoEl.currentTime = c.start_frame / fps;
-                        videoEl.play();
-                    }
+                    seekVideo(c.start_frame / fps, true);
                     renderTimeline();
                 };
 
@@ -1232,7 +1390,7 @@ function setupTimelineWidget(node, nodeTypeName) {
                 } else {
                     const doneCount = completedIndices.size;
                     const totalCount = chunks.length;
-                    if (covPct >= 100) {
+                    if (Boolean(cachedMeta.is_fully_assembled)) {
                         details.innerHTML = tl("detailsAllDone");
                     } else {
                         const activeChunk = chunks.find(c => c.chunk_index === activeIdx);
@@ -1256,7 +1414,6 @@ function setupTimelineWidget(node, nodeTypeName) {
 
     async function exportMasterVideo(targetBtn) {
         const projectName = getResolvedProjectName();
-        const origHtml = targetBtn.innerHTML;
         targetBtn.innerHTML = tl("btnExporting");
         targetBtn.disabled = true;
 
@@ -1319,9 +1476,7 @@ function setupTimelineWidget(node, nodeTypeName) {
             }
 
             if (videoEl && cachedMeta) {
-                isSeeking = true;
-                videoEl.currentTime = nextSf / (cachedMeta.fps || 24.0);
-                videoEl.play();
+                seekVideo(nextSf / (cachedMeta.fps || 24.0), true);
             }
             showSnapToast(tl("toastCustomNext", { sf: nextSf, ef: nextEf }));
             renderTimeline();
@@ -1340,36 +1495,55 @@ function setupTimelineWidget(node, nodeTypeName) {
 
         const { startFrame } = getActiveWindow();
         if (videoEl && cachedMeta) {
-            isSeeking = true;
-            videoEl.currentTime = startFrame / (cachedMeta.fps || 24.0);
-            videoEl.play();
+            seekVideo(startFrame / (cachedMeta.fps || 24.0), true);
         }
         renderTimeline();
     }
 
-    function jumpToNextUnedited() {
+    function jumpToNextUnedited(opts = {}) {
         const chunkIndexWidget = node.widgets?.find(w => w.name === "chunk_index");
         if (!chunkIndexWidget || !cachedMeta) return;
 
-        const chunks = cachedMeta.chunks || [];
-        const activeIdx = parseInt(chunkIndexWidget.value || 0, 10);
-
-        let target = chunks.find(c => c.chunk_index > activeIdx && c.status !== "completed");
-        if (!target) {
-            target = chunks.find(c => c.status !== "completed");
-        }
+        const modeWidget = node.widgets?.find(w => w.name === "slice_mode");
+        const startWidget = node.widgets?.find(w => w.name === "custom_start_frame");
+        const endWidget = node.widgets?.find(w => w.name === "custom_end_frame");
+        const chunkLenWidget = node.widgets?.find(w => w.name === "chunk_length");
+        const activeWindow = {
+            ...getActiveWindow(),
+            chunkIndex: parseInt(chunkIndexWidget.value || 0, 10),
+        };
+        const target = selectNextUneditedTarget(cachedMeta, activeWindow, chunkLenWidget?.value);
 
         if (target) {
-            chunkIndexWidget.value = target.chunk_index;
-            if (chunkIndexWidget.callback) chunkIndexWidget.callback(target.chunk_index);
-            const modeWidget = node.widgets?.find(w => w.name === "slice_mode");
-            if (modeWidget) modeWidget.value = "Auto Chunk Grid (网格切分)";
+            if (target.mode === "grid") {
+                chunkIndexWidget.value = target.chunkIndex;
+                if (chunkIndexWidget.callback) chunkIndexWidget.callback(target.chunkIndex);
+                if (modeWidget) {
+                    modeWidget.value = "Auto Chunk Grid (网格切分)";
+                    if (modeWidget.callback) modeWidget.callback(modeWidget.value);
+                }
+            } else {
+                if (modeWidget) {
+                    modeWidget.value = "Custom Range (自由区间)";
+                    if (modeWidget.callback) modeWidget.callback(modeWidget.value);
+                }
+                if (startWidget) {
+                    startWidget.value = target.startFrame;
+                    if (startWidget.callback) startWidget.callback(target.startFrame);
+                }
+                if (endWidget) {
+                    endWidget.value = target.endFrame;
+                    if (endWidget.callback) endWidget.callback(target.endFrame);
+                }
+                chunkIndexWidget.value = target.chunkIndex;
+                if (chunkIndexWidget.callback) chunkIndexWidget.callback(target.chunkIndex);
+            }
             if (videoEl) {
-                isSeeking = true;
-                videoEl.currentTime = target.start_frame / (cachedMeta.fps || 24.0);
-                videoEl.play();
+                seekVideo(target.startFrame / (cachedMeta.fps || 24.0), true);
             }
             renderTimeline();
+        } else if (opts && opts.silent) {
+            showSnapToast(tl("allChunksDoneAlert"));
         } else {
             alert(tl("allChunksDoneAlert"));
         }
@@ -1396,15 +1570,50 @@ function setupTimelineWidget(node, nodeTypeName) {
         }
     }
 
+    node._applyTimelineMeta = (meta) => {
+        if (meta && typeof meta === "object") {
+            cachedMeta = meta;
+            renderTimeline();
+        }
+    };
+
+    node._runAutoAdvance = () => {
+        if (!isSlicer) return;
+        const autoAdv = node.widgets?.find(w => w.name === "auto_advance")?.value || "";
+        if (autoAdv.includes("Next Chunk") || autoAdv.includes("顺序下一段")) {
+            console.log("[MiniMax Timeline] Auto-advancing chunk index (+1)...");
+            advanceChunk(1);
+        } else if (autoAdv.includes("Next Unedited") || autoAdv.includes("下一未编辑")) {
+            console.log("[MiniMax Timeline] Auto-jumping to next unedited chunk...");
+            jumpToNextUnedited({ silent: true });
+        }
+    };
+
+    node._onReassemblerSaved = (payload) => {
+        if (!isSlicer) return;
+        if (payload?.meta) {
+            node._applyTimelineMeta(payload.meta);
+        }
+        node._runAutoAdvance();
+    };
+
     node._onExecutedHook = (message) => {
+        const payload = message?.timeline_state?.[0];
+        if (payload?.meta) {
+            node._applyTimelineMeta(payload.meta);
+        }
+        const projectName = payload?.project_name || getResolvedProjectName();
         if (isSlicer) {
-            const autoAdv = node.widgets?.find(w => w.name === "auto_advance")?.value || "";
-            if (autoAdv.includes("Next Chunk") || autoAdv.includes("顺序下一段")) {
-                console.log("[MiniMax Timeline] Auto-advancing chunk index (+1)...");
-                advanceChunk(1);
-            } else if (autoAdv.includes("Next Unedited") || autoAdv.includes("下一未编辑")) {
-                console.log("[MiniMax Timeline] Auto-jumping to next unedited chunk...");
-                jumpToNextUnedited();
+            const paired = findLinkedTimelineNodes(node, "MiniMaxVideoPatchReassembler", projectName, node.graph);
+            if (paired.length === 0) {
+                node._runAutoAdvance();
+            }
+        } else if (payload?.saved !== false) {
+            const slicers = findLinkedTimelineNodes(node, "MiniMaxVideoChunkSlicer", projectName, node.graph);
+            for (const slicerNode of slicers) {
+                if (typeof slicerNode._onReassemblerSaved === "function") {
+                    slicerNode._onReassemblerSaved(payload || { project_name: projectName });
+                }
             }
         }
     };

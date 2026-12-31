@@ -117,6 +117,13 @@ Pick the last clip first. You can stay in the full workflow or open the [export 
 
 Check the clip count at the bottom left and click **Export Only**. Video Combine saves a 24 fps MP4 in the example without running the sampler again. New continuations automatically align audio on a global integer tick grid with sub-tick RoPE phase compensation; older archives with cumulative tick drift automatically use piecewise waveform alignment during continuous export.
 
+## Seamless Loops & v2.11.0 Compatibility Notes
+
+- **`loop_mode` (appended optional input on `MiniMaxPrefixCacheConfig`)**: same-scene closed loops default to `Seamless Loop` (single-pass native K-steering without altering saved workflow widget indices); `Original` keeps the legacy path, while `Mask` / `Mask + Keyframe` freeze the opening frames.
+- **`repair_loop_seam` (appended optional input on `MiniMaxClipBinLineageDecode`)**: enabled by default for complete same-scene loops (flow/photometric smoothing plus local-slice WSOLA audio blending; skipped automatically on non-loops).
+- **New loop nodes**: `MiniMaxLoopTakeSelector` (ranks 2–4 loop endings before trimming using combined video seam metrics and latent audio seam error) and `MiniMaxClipBinLoopRefineDecode` (non-destructive dual-end ring seam refinement, safely handling audio-less loops).
+- **Attention & timeline hardening**: all attention hooks chain through `optimized_attention_override` (see [ATTENTION_COMPAT_EN.md](ATTENTION_COMPAT_EN.md)); `v2.11.0` keeps anti-degradation algorithms and default parameters frozen at `v2.10.0` while hardening `TimelineSession` locking, atomic MP4 export, `Map`-backed `graph.links`, and Windows `disk_stream` `ffmpeg` fallback.
+
 <details>
 <summary>Change the media library folder</summary>
 

@@ -498,12 +498,13 @@ class TestTwoPass(unittest.TestCase):
             "project": "BridgeTwoPass",
             "left_clip_id": "left",
             "rejoin_clip_id": "right",
+            "is_loop": True,
             "right_video": v_right_hi[:, :, :5].clone(),
             "right_audio": a_right[..., :28].clone(),
             "right_phase": 0,
             "bridge_rejoin_overlap_frames": 22,
         }
-        cfg, = nodes.MiniMaxPrefixCacheConfigNode().create_config(continuation_frames="22")
+        cfg, = nodes.MiniMaxPrefixCacheConfigNode().create_config(continuation_frames="22", loop_mode="Mask + Keyframe")
         applier = nodes.MiniMaxPrefixCacheApplierNode()
         prep = nodes.MiniMaxSecondPassPrepareNode()
         v_tgt, a_tgt = torch.zeros(1, 24, 22, 12, 20), torch.zeros(1, 32, 2, 122)
@@ -518,6 +519,22 @@ class TestTwoPass(unittest.TestCase):
         lead_steps = 7
         self.assertEqual(float((v2[:, :, :lead_steps] - v_left_hi[:, :, -lead_steps:]).abs().max().item()), 0.0)
         self.assertEqual(float((v2[:, :, keep_steps:] - v_right_hi[:, :, :5]).abs().max().item()), 0.0)
+        for cond, latent in [(c1, l1), (c2, l2)]:
+            video, _ = nodes._unpack_latent(latent)
+            guide, = cond[0][1]["minimax_keyframes"]
+            self.assertEqual(guide["resolved_frame_index"], latent["minimax_bridge"]["keep_frames"])
+            self.assertTrue(torch.equal(guide["latent"], video[:, :, keep_steps:keep_steps + 1]))
+
+    def test_loop_guide_respects_user_keyframe(self):
+        from pipeline.continuation_orchestrator import add_loop_keyframe
+
+        right = torch.randn(1, 24, 7, 4, 6)
+        user = {"resolved_frame_index": 84, "latent": torch.zeros_like(right[:, :, :1])}
+        cond = [[torch.ones(1, 4, 8), {"minimax_keyframes": [user]}]]
+        result = add_loop_keyframe(cond, right, 25)
+        self.assertEqual(result[0][1]["minimax_keyframes"], [user])
+        self.assertIs(result[0][0], cond[0][0])
+        self.assertIs(add_loop_keyframe(cond, right, 27), cond)
 
     def test_two_pass_mask_edit_passthrough(self):
         v_hi, a = _make_av_video_audio(t=22, h=18, w=30, audio_t=122, seed=40)
@@ -843,6 +860,29 @@ class TestTwoPass(unittest.TestCase):
         self.assertEqual(r1["9"]["inputs"]["clip_context"], ["1", 6])
         self.assertEqual(r1["12"]["inputs"]["latent"], ["4", 0])
         self.assertEqual(r1["12"]["inputs"]["clip_context"], ["1", 6])
+
+        # bridge_selection (tail_connect / two-sided regenerate) must still honor pass1_only,
+        # while keeping pass2_only guarded (upgrade applies to a single clip, not a new bridge).
+        bridge_json = json.dumps({"mode": "tail_connect", "project": "P", "left_clip_id": "a", "rejoin_clip_id": "a"})
+        gb1 = {k: dict(v, inputs=dict(v["inputs"])) for k, v in base_graph.items()}
+        gb1["1"]["inputs"]["bridge_selection"] = bridge_json
+        gb1["1"]["inputs"]["sampling_stage"] = "pass1_only"
+        rb1 = route_storyboard_prompt({"prompt": gb1})["prompt"]
+        self.assertNotIn("6", rb1)
+        self.assertNotIn("8", rb1)
+        self.assertNotIn("5", rb1)
+        self.assertEqual(rb1["9"]["inputs"]["curr_latent"], ["4", 0])
+        self.assertEqual(rb1["9"]["inputs"]["clip_context"], ["1", 6])
+        self.assertEqual(rb1["12"]["inputs"]["latent"], ["4", 0])
+        self.assertEqual(rb1["12"]["inputs"]["clip_context"], ["1", 6])
+
+        gb2 = {k: dict(v, inputs=dict(v["inputs"])) for k, v in base_graph.items()}
+        gb2["1"]["inputs"]["bridge_selection"] = bridge_json
+        gb2["1"]["inputs"]["sampling_stage"] = "pass2_only"
+        rb2 = route_storyboard_prompt({"prompt": gb2})["prompt"]
+        self.assertIn("4", rb2)
+        self.assertIn("6", rb2)
+        self.assertIn("8", rb2)
 
         g2 = {k: dict(v, inputs=dict(v["inputs"])) for k, v in base_graph.items()}
         g2["1"]["inputs"]["sampling_stage"] = "pass2_only"

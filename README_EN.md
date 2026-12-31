@@ -2,36 +2,77 @@
 
 # ComfyUI-MiniMaxH3-PrefixStream
 
-**Long-video A/V continuation and storyboard studio for MiniMax H3**
+**Turn short MiniMax H3 clips into an editable long video with sound in ComfyUI.**
 
-Extend synchronized video and audio clip by clip with Native Masked AV. Continuous AV latent decoding and multi-layer anchoring reduce progressive darkening, texture drift, and long-chain voice noise, paired with a 2D Canvas storyboard for branching, retakes, loops, and mask editing.
+Extend picture and sound together. Use the storyboard to branch, retake, and loop clips, with presets that help keep texture, brightness, and voices consistent across long sequences.
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.10.0-blue.svg)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/tag/v2.10.0)
-[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-green.svg)]()
-[![Model](https://img.shields.io/badge/model-MiniMax--H3-orange.svg)]()
+[![Version](https://img.shields.io/badge/version-2.11.0-blue.svg)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/tag/v2.11.0)
 
-[简体中文](README.md) · [Node Guide](docs/USER_GUIDE_EN.md) · [Prompt Guide](docs/PROMPT_GUIDE_EN.md) · [Anti-Degradation & Benchmarks](docs/ANTI_DEGRADATION_V210_EN.md) · [Changelog](CHANGELOG.md)
+[What's new in v2.11.0](#whats-new) · [Anti-degradation](#anti-degradation) · [Sample exports](#demo) · [Quick start](#installation) · [简体中文](README.md)
 
-[Demo](#demo) · [Quick Start](#installation) · [Presets](#presets) · [Two-Pass HD](#two-pass) · [Storyboard & Editing](#storyboard) · [Docs & Updates](#docs) · [Acknowledgements](#acknowledgements)
+![Generate an opening clip, continue, branch, and export a selected route on the PrefixStream storyboard](assets/readme/overview-en.gif)
 
-![PrefixStream workflow overview: generate clips, branch mid-shot and export a selected route](assets/readme/overview-en.gif)
-
-*The GIF shows the real plugin UI; the sailboat clips and generation/export progress are simulated. [Watch a real export](#demo)*
+*Storyboard walkthrough with simulated sailboat clips and progress indicators.*
 
 </div>
 
 ---
 
-<a id="demo"></a><a id="anti-degradation"></a>
+<a id="whats-new"></a>
 
-## Demo
+## What's new in v2.11.0
 
-### 50-Second 10-Shot Talking Head (v2.9.0)
+- **Seamless loop upgrades.** Same-scene loops use single-pass sampling guidance. Use `MiniMaxLoopTakeSelector` to rank loop takes and `MiniMaxClipBinLoopRefineDecode` to refine both sides of the seam. Export also smooths the audio at the loop point. [Loop and bridge controls](#tail-context)
+- **Attention backend compatibility and performance.** Supports Comfy Kitchen INT8, SageAttention / SageAttention3, Sol-Attn, and H3-FastStream, among others. Two FlashAttention2 LSE kernel benchmarks ran **1.69×–1.73×** faster on an RTX 4080. [Backend matrix and benchmark setup](docs/ATTENTION_COMPAT_EN.md)
+- **Timeline preview and export.** Fixes a playback freeze when seeking, writes MP4 exports atomically, and adds an FFmpeg fallback for disk-streamed exports on Windows. [Full changelog](CHANGELOG.md) · [Releases](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases)
+
+![Set tail context on the storyboard to close a loop or bridge across branches](assets/readme/tail-context-en.gif)
+
+*Connect to the start of a target clip to set tail context for a loop or bridge.*
+
+---
+
+<a id="anti-degradation"></a>
+
+## Anti-degradation for long continuations
+
+Native Masked AV uses audio and video latents from the previous clip to generate the next one. Over repeated continuations, **Talking Head** anchors voice and appearance to references from the opening shot. **One-Take** adapts anchoring to camera moves and scene changes to reduce pullback toward earlier framing. Export joins the chosen route's audio and video latents before decoding them continuously with the VAEs, reducing seams from per-clip decoding. [Continuation presets](#presets)
+
+**Benchmarks with matched prompts and seeds, v2.9.0 → v2.10.0**
+
+| Run | Picture | Sound |
+| :--- | :--- | :--- |
+| **50-second talking head · 10 clips** | Mean luma `Y` measured **139.94** (opening clip **140.72**) | Quiet-pause whine metric `qTonHi` fell from **179.3 to 8.9 (−95.0%)** |
+| **61.1-second One-Take · 12 clips** | Mean sharpness metric `LapPx` for clips 2–12 rose from **157.9 to 179.6 (+13.7%)** | Full-export whine metric `qTonHi` fell from **449.6 to 21.8 (−95.2%)** |
+
+v2.11.0 uses this anti-degradation pipeline and completed a **51.21-second, 10-clip** talking-head regression run with H3-FastStream and a maximum prefix error of **0.0**. [Anti-degradation architecture and benchmarks](docs/ANTI_DEGRADATION_V210_EN.md) · [v2.11.0 regression results](CHANGELOG.md)
+
+<a id="demo"></a>
+
+### Sample exports
+
+#### 50-second talking head across 10 clips (v2.9.0)
 
 https://github.com/user-attachments/assets/c8e98a86-edb9-492b-bb87-0dc872cac9cd
 
-**10 consecutive shots (50 seconds / 1,200 frames)** from the same opening clip — head shake at 31s, hand raise at 36s, palm on cheek across the 41s join, turn back at 46s — with `prefix_max_err = 0.0`. Controlled comparison using the same Shot 1, prompts, and seeds (Shots 2–10 averages):
+One opening clip extended to **10 clips and 1,200 frames**. At **41 seconds**, watch the speaker bring her hand to her cheek across a clip boundary and listen to how the dialogue carries through. [v2.9.0 benchmark report](docs/ANTI_DEGRADATION_V29_EN.md)
+
+<details>
+<summary>Keyframe timeline for the 3-minute, 36-clip talking head (v2.8.0)</summary>
+
+![Timeline of keyframes from all 36 clips in the three-minute talking-head export](assets/ref2v/talk3min-v28-timeline.jpg)
+
+The full **4,320-frame** export starts with one clip followed by 35 continuations. The report includes every prompt and a two-sided retake experiment for a motion jump in Shot 18. [Download the original export (MP4, 90.5 MiB)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/download/v2.8.0/HuangRong_3min.mp4) · [Case study](docs/TALK3MIN_V28_EN.md)
+
+</details>
+
+<details>
+<summary>Historical benchmark data (v2.7.0 → v2.10.0)</summary>
+
+#### 50-Second Talking Head Historical Progression (Shots 2–10 averages, same Shot 1, prompts & seeds)
+
+The v2.9.0 sample recorded `prefix_max_err = 0.0` across the full chain.
 
 | Version | `21D Exc` ↓ | Luma `Y` (Shot 1: 140.72) | Channel Drift `ch16` →0 | Vocal `HNR` ↑ | Pause Floor `nf10` ↓ | Clip `c99` |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -39,18 +80,7 @@ https://github.com/user-attachments/assets/c8e98a86-edb9-492b-bb87-0dc872cac9cd
 | `v2.8.0` | 17.21% | 140.22 | +0.0061 | 6.36 dB | 0.00183 | 0 |
 | **`v2.9.0`** | **15.91%** | **139.91** | **+0.0003** | **7.04 dB** | **0.00096** | **0** |
 
-In **v2.10.0**, controlled 50s Talking Head runs (`Prod_v210r2_TH50`) further lower `corrD` from `0.0731` to `0.0701`, `mean_L2` from `0.0473` to `0.0465`, bring `seam_lat` from `1.0143` to `1.0107`, raise `HNR` to `7.28 dB`, lower `nf10` to `0.00074` (`-22.9%`), and cut quiet-pause tonal whine `qTonHi` by `95.0%` (`179.3 → 8.9`). On the full 1467-frame 61.1s 12-shot Steadicam One-Take run (`Prod_v210r2_OneTake_60s`), `S2–S12` mean `LapPx` rises from `157.9` to `179.6` (`+13.7%`; `S08 +48.0%`, `S10 +53.8%`), full-export `qTonHi` drops `95.2%` (`449.6 → 21.8`), and speaking-shot mean `qTonHi` drops `91.3%` (`2219.9 → 192.3`). See [v2.10.0 Anti-Degradation & Benchmarks](docs/ANTI_DEGRADATION_V210_EN.md) and the [v2.9.0 report](docs/ANTI_DEGRADATION_V29_EN.md) for full details.
-
-<details>
-<summary>More demos: 3-minute 36-shot timeline and storyboard tree</summary>
-
-#### 3-Minute 36-Shot Talking Head (v2.8.0 Original)
-
-![Huang Rong 3-minute 36-shot keyframe timeline (Shots 01–36)](assets/ref2v/talk3min-v28-timeline.jpg)
-
-**36 consecutive shots (3 minutes / 4,320 frames)** from the same opening clip. [Download 3-min MP4 (90.5 MiB)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/download/v2.8.0/HuangRong_3min.mp4) · [Full 36-shot report & prompts](docs/TALK3MIN_V28_EN.md)
-
-![MiniMax H3 2D Canvas Storyboard Tree](assets/readme/storyboard-tree-en.jpg)
+In **v2.10.0**, controlled 50s Talking Head runs (`Prod_v210r2_TH50`) further lower `corrD` from `0.0731` to `0.0701`, `mean_L2` from `0.0473` to `0.0465`, bring `seam_lat` from `1.0143` to `1.0107`, raise `HNR` to `7.28 dB`, lower `nf10` to `0.00074` (`-22.9%`), and cut quiet-pause tonal whine `qTonHi` by `95.0%` (`179.3 → 8.9`). On the full 1467-frame 61.1s 12-shot Steadicam One-Take run (`Prod_v210r2_OneTake_60s`), `S2–S12` mean `LapPx` rises from `157.9` to `179.6` (`+13.7%`; `S08 +48.0%`, `S10 +53.8%`), full-export `qTonHi` drops `95.2%` (`449.6 → 21.8`), and speaking-shot mean `qTonHi` drops `91.3%` (`2219.9 → 192.3`).
 
 </details>
 
@@ -60,6 +90,8 @@ In **v2.10.0**, controlled 50s Talking Head runs (`Prod_v210r2_TH50`) further lo
 
 ## Quick Start
 
+PrefixStream supports Windows and Linux. Install dependencies in the Python environment that runs ComfyUI.
+
 ```bash
 cd ComfyUI/custom_nodes
 git clone https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream.git
@@ -67,22 +99,29 @@ cd ComfyUI-MiniMaxH3-PrefixStream
 pip install -r requirements.txt
 ```
 
-Restart ComfyUI and drag one of the example workflows onto the canvas:
+1. Restart ComfyUI, drag in the [continuation workflow](examples/MiniMaxH3_PrefixStream_v1.0.json), and select your H3 model, text encoder, video VAE, and audio VAE. The example also uses VideoHelperSuite, KJNodes, and LayerStyle.
+2. Create a storyboard project, select **Auto Continue**, and queue an opening prompt. When the first card appears, select it, describe the next action, and queue again.
+3. Select the last clip, check that the blue line follows the intended route, and click **Export Only**. [First-clip setup and wiring](docs/USER_GUIDE_EN.md#first-clip)
+
+<details>
+<summary>More example workflows and wiring diagrams</summary>
 
 | Workflow | Purpose |
 | :--- | :--- |
-| [`MiniMaxH3_PrefixStream_v1.0.json`](examples/MiniMaxH3_PrefixStream_v1.0.json) | Full continuation + one-click continuous export (recommended) |
 | [`MiniMaxH3_PrefixStream_TwoPass.json`](examples/MiniMaxH3_PrefixStream_TwoPass.json) | Two-pass Mode 1 (recommended): full Pass 1 (`1→0`) + latent upscale + re-noised Pass 2 with auto-checkpointing & 3-stage switcher |
 | [`MiniMaxH3_PrefixStream_TwoPass_TruncatedX0.json`](examples/MiniMaxH3_PrefixStream_TwoPass_TruncatedX0.json) | Two-pass Mode 2 (LBH / Spark-H3): `SplitSigmas(4)` `denoised_output` upscale + `ManualSigmas (0.9035→0.0)` joint AV refine |
 | [`MiniMaxH3_PrefixStream_TwoPass_SplitWarmup.json`](examples/MiniMaxH3_PrefixStream_TwoPass_SplitWarmup.json) | Two-pass Mode 3 (continuous split / warmup swap): `SplitSigmas` + `DisableNoise` at `1.0×` with optional `pass2_model` swap |
 | [`MiniMaxH3_Mask_Edit_SAM31.json`](examples/MiniMaxH3_Mask_Edit_SAM31.json) | SAM 3.1 mask inpainting + automatic switch back to continuation |
 | [`MiniMaxH3_LatentChain_ContinuousDecode.json`](examples/MiniMaxH3_LatentChain_ContinuousDecode.json) | Standalone full-chain export (no DiT loaded) |
+| [`MiniMaxH3_LongVideo_Slicer_Reassembler_Template.json`](examples/MiniMaxH3_LongVideo_Slicer_Reassembler_Template.json) | Long-video slicing and timeline reassembly workflow |
 
 ![Generate and export workflows](assets/readme/workflow-en.svg)
 
 ![Six core nodes overview](assets/readme/core-nodes-en.svg)
 
 See the [Node Guide](docs/USER_GUIDE_EN.md#core-nodes-and-wiring) for full port tables and wiring details.
+
+</details>
 
 <details>
 <summary>Core nodes, custom media library directory, and local tests</summary>
@@ -96,6 +135,8 @@ See the [Node Guide](docs/USER_GUIDE_EN.md#core-nodes-and-wiring) for full port 
 | **`MiniMax H3 Clip Bin Tree Picker`** | `MiniMaxH3/ClipBin` | Manage storyboard, import clips, choose routes |
 | **`MiniMax H3 Clip Bin Saver (PrefixStream)`** | `MiniMaxH3/ClipBin` | Archive generated clips into the project library |
 | **`MiniMax H3 Clip Bin Lineage Decode`** | `MiniMaxH3/ClipBin` | Continuously decode and export a selected chain |
+| **`MiniMaxClipBinLoopRefineDecode`** | `MiniMaxH3/ClipBin` | Closed-loop export with optional dual-end ring seam refinement |
+| **`MiniMaxLoopTakeSelector`** | `MiniMaxH3/ClipBin` | Rank and pick the cleanest seam among multiple loop takes |
 
 - **Custom library directory**: defaults to `Output/minimax_h3_bins`. Set `clip_bin_dir` in [`clip_bin_config.json`](clip_bin_config.json) (absolute or relative path) or use the `MINIMAX_CLIP_BIN_DIR` environment variable.
 - **Local unit tests**:
@@ -130,7 +171,20 @@ Pick a preset in **`MiniMax H3 Continuation Config`** based on your shot type (t
 
 ## Storyboard & Editing
 
-The 2D Canvas storyboard supports Tree / Card views, mid-clip branching, scene cuts, in-place clip renaming, and export-only rendering.
+[Branch and retake](#two-sided-retake) · [Two-pass HD](#two-pass) · [Mask edit](#mask-edit) · [Loops and bridges](#tail-context) · [Import video](#import-video)
+
+![PrefixStream storyboard with multiple branches and a blue line marking the selected export route, Shot 2 → Shot 8](assets/readme/storyboard-tree-en.jpg)
+
+Select a card to continue from that clip. For export, the blue line shows the route between the selected start and end clips. [Export steps](docs/USER_GUIDE_EN.md#export)
+
+<a id="two-sided-retake"></a>
+
+### Branch mid-clip or retake a single clip
+
+- **Try a different direction.** Move the continuation start slider to the moment you want to keep. Update the prompt and queue. The branch starts there and the original clip stays available. [Trim and continue](docs/USER_GUIDE_EN.md#trim-and-continue)
+- **Replace a middle clip.** Hover over the clip and click **Regenerate**. Confirm that the two links lead to the end of the previous clip and the start of the next one. After saving, switch between the original and the retake to choose which version the blue export route uses. [Two-sided retake steps](docs/USER_GUIDE_EN.md#retake-a-middle-clip)
+
+![Two dashed links connect the Shot 9 retake to the end of Shot 8 and the start of Shot 10](assets/readme/two-sided-retake.png)
 
 <a id="two-pass"></a>
 
@@ -174,7 +228,7 @@ With an existing continuation and mask workflow, add just two wires: **Tree Pick
 
 Drag from a shot's right port onto any target shot's head (or choose it in the sidebar) to lock the clip ending in a single **Native Masked AV** pass—supporting **seamless loops**, **cross-branch bridges**, and **tail-locked openings**.
 
-![Tail context demo](assets/readme/tail-context-en.gif)
+Use `Seamless Loop` for same-scene loops, with optional seam repair at export. [Animated walkthrough](#whats-new) · [Loop modes and nodes](docs/USER_GUIDE_EN.md#seamless-loops--v2110-compatibility-notes)
 
 <a id="import-video"></a>
 
@@ -184,33 +238,22 @@ Click **Import** on the dashed card (requires connected Video/Audio VAEs and loc
 
 ![Import video and select IN/OUT range](assets/readme/import-video-en.gif)
 
-<a id="two-sided-retake"></a>
-
-### Mid-Clip Branching & Two-Sided Retake
-
-Hover any middle clip and click **Regenerate** to lock both the previous clip's tail and the next clip's head while preserving the original version for one-click route switching. Mid-clip trimming and branching are covered in the [Node Guide](docs/USER_GUIDE_EN.md#retake-a-middle-clip).
-
-![Two-sided retake preview](assets/readme/two-sided-retake.png)
-
 ---
 
-<a id="docs"></a><a id="changelog"></a>
+<a id="docs"></a>
 
 ## Documentation & Updates
 
-### Latest Release (v2.10.0)
+<a id="changelog"></a>
 
-- **Exact-indexed Split-Anchor Joint-AV attention**: fixes the `TokenRefiner` `block_index +2` shift, separates same-scene `Ref2V` (`dc_retain=1.0`) from external `char_sheet` (`dc_retain=0.0`), and adds head-role-gated tail attenuation, on-manifold body `V_tail → V_ref2v` cleansing, and native `Ref2A` attention boost.
-- **v7 full-trajectory manifold closure & median-preserving quiet tonal notch**: floor-only eigen conditioning in steps 1–5 (no double upper contraction) with exact `pinv(F)` (`dY` leak `< 5e-10`); adds `45ms` envelope `>800 Hz` stationary notch (`-33.6 to -34.5 dB`) plus extreme drifting-carrier clamping (`0.0` exact error on active speech and flat white noise).
-- **Scene-invariant One-Take guard & Tier-2 gliding anchor**: adds unclamped median-eigenvalue scale-invariant HF-21D + 2nd-diff boil damping, mid/late (`22,26,30,31..47`) AC-only `char_sheet` boost, speech-gated 1.5s native `Ref2A`, and a gliding-environment anchor. Full history in [`CHANGELOG.md`](CHANGELOG.md) and [GitHub Releases](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases).
-
-### Documentation Index
+[Changelog](CHANGELOG.md) · [GitHub Releases](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases)
 
 | Document | English | 中文 | Topics |
 | :--- | :---: | :---: | :--- |
 | Node & Operations Guide | [USER_GUIDE_EN.md](docs/USER_GUIDE_EN.md) | [USER_GUIDE_CN.md](docs/USER_GUIDE_CN.md) | Continuation, presets, import, retakes, export & wiring |
 | Continuation Prompt Guide | [PROMPT_GUIDE_EN.md](docs/PROMPT_GUIDE_EN.md) | [PROMPT_GUIDE_CN.md](docs/PROMPT_GUIDE_CN.md) | Timeline offset, line budget, multi-shot/bridge/loop templates |
 | Anti-Degradation & Benchmarks (v2.10.0) | [ANTI_DEGRADATION_V210_EN.md](docs/ANTI_DEGRADATION_V210_EN.md) | [ANTI_DEGRADATION_V210_CN.md](docs/ANTI_DEGRADATION_V210_CN.md) | Split-Anchor, v7 closure, tonal notch, One-Take 61s & theory audit |
+| Attention Backend Compatibility | [ATTENTION_COMPAT_EN.md](docs/ATTENTION_COMPAT_EN.md) | [ATTENTION_COMPAT_CN.md](docs/ATTENTION_COMPAT_CN.md) | Comfy Kitchen, Sage, Sol-Attn, FastStream interop & FlashAttn2 LSE speedup |
 | Anti-Degradation & Benchmarks (v2.9.0) | [ANTI_DEGRADATION_V29_EN.md](docs/ANTI_DEGRADATION_V29_EN.md) | [ANTI_DEGRADATION_V29_CN.md](docs/ANTI_DEGRADATION_V29_CN.md) | Four-layer pipeline, preset matrix, 50s / 3-min tail & rolling results |
 | 3-Minute 36-Shot Report | [TALK3MIN_V28_EN.md](docs/TALK3MIN_V28_EN.md) | [TALK3MIN_V28_CN.md](docs/TALK3MIN_V28_CN.md) | Per-minute stability, full 36-shot prompts & bridge fix |
 | Ref2V-Latent & Closed-Loop 21D | [REF2V_LATENT_REFRESH_EN.md](docs/REF2V_LATENT_REFRESH_EN.md) | [REF2V_LATENT_REFRESH_CN.md](docs/REF2V_LATENT_REFRESH_CN.md) | Earlier ablations and 5-way face timeline details |

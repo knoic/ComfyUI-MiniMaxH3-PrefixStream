@@ -128,6 +128,7 @@ class ClipMeta:
     bridge_rejoin_overlap_frames: Optional[int] = None
     minimax_identity_refs_json: str = "[]"
     minimax_sink_anchors_json: str = "[]"
+    minimax_tail_overshoot_json: Optional[str] = None
     import_info: Optional[Dict[str, Any]] = None
     has_pass2: bool = False
     pass1_resolution: Optional[List[int]] = None
@@ -814,7 +815,17 @@ def save_clip_asset(
     tensors = {"video": primary_video_cpu}
     if audio_cpu is not None:
         tensors["audio"] = audio_cpu
-    state_tensors, state_metadata = encode_state(continuation_state or {})
+    state_to_encode = continuation_state or {}
+    if not import_info:
+        try:
+            try:
+                from ..pipeline.tail_overshoot_filter import attach_latest_tail_overshoot_if_matching
+            except (ImportError, ValueError):
+                from pipeline.tail_overshoot_filter import attach_latest_tail_overshoot_if_matching
+            state_to_encode = attach_latest_tail_overshoot_if_matching(state_to_encode, delivered_video_cpu)
+        except Exception as exc:
+            logger.debug("[TailOvershoot] save attachment skipped: %s", exc)
+    state_tensors, state_metadata = encode_state(state_to_encode)
     tensors.update(state_tensors)
 
     raw_prefix = (continuation_state or {}).get("minimax_prefix_frames")
@@ -865,6 +876,7 @@ def save_clip_asset(
         bridge_rejoin_overlap_frames=bridge_links["bridge_rejoin_overlap_frames"] if bridge_links else None,
         minimax_identity_refs_json=state_metadata["minimax_identity_refs_json"],
         minimax_sink_anchors_json=state_metadata.get("minimax_sink_anchors_json", "[]"),
+        minimax_tail_overshoot_json=state_metadata.get("minimax_tail_overshoot_json"),
         has_pass2=has_pass2,
         pass1_resolution=p1_res,
         pass2_resolution=p2_res,
@@ -1759,6 +1771,20 @@ def mask_can_rejoin(by_id, source_id, rejoin_id):
     return False
 
 
+def is_ancestor_clip(by_id, source_id, target_id, *, same_scene=False):
+    """Follow the actual parent chain, optionally stopping at the first scene cut."""
+    seen = set()
+    while source_id in by_id and source_id not in seen:
+        if source_id == target_id:
+            return True
+        seen.add(source_id)
+        clip = by_id[source_id]
+        if same_scene and clip.get("link_type") == "scene_cut":
+            break
+        source_id = clip.get("parent_clip_id")
+    return False
+
+
 def get_merge_parents(by_id: Dict[str, Any]) -> Dict[str, List[str]]:
     """Derive merge edges from sampled takes whose generation route is still valid."""
     parents: Dict[str, List[str]] = {}
@@ -1782,15 +1808,6 @@ def get_merge_parents(by_id: Dict[str, Any]) -> Dict[str, List[str]]:
         else:
             if rejoin_id in by_id and candidate_id != rejoin_id:
                 # Avoid lineage export cycles when a clip loops back to its own ancestor.
-                anc = candidate.get("parent_clip_id")
-                seen_anc = {candidate_id}
-                is_ancestor = False
-                while anc and anc not in seen_anc and anc in by_id:
-                    if anc == rejoin_id:
-                        is_ancestor = True
-                        break
-                    seen_anc.add(anc)
-                    anc = by_id[anc].get("parent_clip_id")
-                if not is_ancestor:
+                if not is_ancestor_clip(by_id, candidate_id, rejoin_id):
                     parents.setdefault(rejoin_id, []).append(candidate_id)
     return parents

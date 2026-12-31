@@ -13,6 +13,8 @@ logger = logging.getLogger("minimax_prefix_stream")
 
 FRAME_PER_TOKEN = (1, 4, 4, 4, 4)
 VIDEO_RUN_GRID = (192, 175, 158, 141, 124, 107, 90, 73, 56, 39, 22, 5)
+AV_RESONANCE_STEPS = 15
+AV_RESONANCE_FRAMES = 51  # exact 85.000 audio ticks at 40 Hz / 24 fps
 
 
 def snap_to_run_grid(frames: int) -> int:
@@ -47,6 +49,31 @@ def latent_steps_to_pixel_frames(latent_steps: int) -> int:
     if latent_steps <= 0:
         return 0
     return sum(FRAME_PER_TOKEN[k % 5] for k in range(latent_steps))
+
+
+def snap_loop_keep_steps_to_av_grid(
+    prior_frames: int,
+    keep_steps: int,
+    min_keep_steps: int = 10,
+    max_keep_steps: Optional[int] = None,
+) -> int:
+    """Snap a closing shot's `keep_steps` (mod 5 == 0) so total frames hit a 51-frame AV resonance.
+
+    At 24 fps video / 40 Hz audio, 15 latent steps = 51 frames = exact 85.000 audio ticks.
+    Returns `keep_steps` unchanged if no phase-aligned candidate in range satisfies `% 51 == 0`.
+    """
+    prior = int(prior_frames)
+    target = int(keep_steps)
+    lo = max(5, int(min_keep_steps))
+    hi = target + AV_RESONANCE_STEPS if max_keep_steps is None else int(max_keep_steps)
+    best: Optional[Tuple[int, int]] = None
+    first_k = ((lo + 4) // 5) * 5
+    for k in range(first_k, hi + 1, 5):
+        if (prior + latent_steps_to_pixel_frames(k)) % AV_RESONANCE_FRAMES == 0:
+            cand = (abs(k - target), k)
+            if best is None or cand < best:
+                best = cand
+    return best[1] if best is not None else target
 
 
 def list_branch_cut_points(
@@ -121,6 +148,7 @@ class KVCacheConfig:
     mask_temporal_expand: int = 4
     mask_feather: int = 8
     mask_invert: bool = False
+    loop_mode: str = "Seamless Loop"
 
     _rolling_latent_frames: Optional[int] = None
     _anchor_latent_frames: Optional[int] = None

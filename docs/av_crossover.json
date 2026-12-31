@@ -1,0 +1,98 @@
+{
+  "video": {
+    "input": 0.016861235722899437,
+    "body": {
+      "video_only": 0.37219494581222534,
+      "audio_only": 0.3446938395500183,
+      "both": 0.35307180881500244,
+      "interaction": 0.4485534131526947,
+      "video_given_audio": 0.27107468247413635,
+      "audio_given_video": 0.3392254710197449
+    },
+    "outgoing_tail": {
+      "video_only": 0.4835149049758911,
+      "audio_only": 0.44938573241233826,
+      "both": 0.46512749791145325,
+      "interaction": 0.6007223129272461,
+      "video_given_audio": 0.3472503423690796,
+      "audio_given_video": 0.4965018928050995
+    }
+  },
+  "audio": {
+    "input": 0.011092673055827618,
+    "body": {
+      "video_only": 0.2763979434967041,
+      "audio_only": 0.2321573793888092,
+      "both": 0.37602999806404114,
+      "interaction": 0.3763982951641083,
+      "video_given_audio": 0.3348831236362457,
+      "audio_given_video": 0.3527686297893524
+    },
+    "outgoing_tail": {
+      "video_only": 0.29385244846343994,
+      "audio_only": 0.2856649160385132,
+      "both": 0.4865785837173462,
+      "interaction": 0.5008480548858643,
+      "video_given_audio": 0.4157223701477051,
+      "audio_given_video": 0.47215473651885986
+    }
+  },
+  "video_cycles": [
+    {
+      "video_only": 0.1336023509502411,
+      "audio_only": 0.1116507425904274,
+      "both": 0.13434618711471558,
+      "interaction": 0.13058431446552277,
+      "video_given_audio": 0.1099955290555954,
+      "audio_given_video": 0.07939417660236359
+    },
+    {
+      "video_only": 0.2766025960445404,
+      "audio_only": 0.15860410034656525,
+      "both": 0.26274922490119934,
+      "interaction": 0.20201937854290009,
+      "video_given_audio": 0.23595558106899261,
+      "audio_given_video": 0.13359053432941437
+    },
+    {
+      "video_only": 0.24727192521095276,
+      "audio_only": 0.26491019129753113,
+      "both": 0.23261027038097382,
+      "interaction": 0.3275921046733856,
+      "video_given_audio": 0.243116095662117,
+      "audio_given_video": 0.21184904873371124
+    },
+    {
+      "video_only": 0.37077486515045166,
+      "audio_only": 0.372004896402359,
+      "both": 0.3410883843898773,
+      "interaction": 0.46404820680618286,
+      "video_given_audio": 0.24504253268241882,
+      "audio_given_video": 0.28263169527053833
+    },
+    {
+      "video_only": 0.46379008889198303,
+      "audio_only": 0.4342530071735382,
+      "both": 0.43139344453811646,
+      "interaction": 0.5556250214576721,
+      "video_given_audio": 0.2811342775821686,
+      "audio_given_video": 0.381511390209198
+    },
+    {
+      "video_only": 0.5145066976547241,
+      "audio_only": 0.4386786222457886,
+      "both": 0.46185243129730225,
+      "interaction": 0.5945257544517517,
+      "video_given_audio": 0.3239249587059021,
+      "audio_given_video": 0.49664899706840515
+    },
+    {
+      "video_only": 0.44656556844711304,
+      "audio_only": 0.45618918538093567,
+      "both": 0.4658914804458618,
+      "interaction": 0.6088709235191345,
+      "video_given_audio": 0.37834489345550537,
+      "audio_given_video": 0.5143721699714661
+    }
+  ]
+}

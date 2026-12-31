@@ -47,7 +47,7 @@ def _preview_only(node):
 
 def _is_pass2_boundary(node):
     ctype = str((node or {}).get("class_type") or "")
-    if ctype in SAVERS or ctype == "MiniMaxContextAVVAEDecode":
+    if ctype in SAVERS or ctype in ("MiniMaxContextAVVAEDecode", "MiniMaxLoopTakeSelector"):
         return True
     low = ctype.lower()
     return (
@@ -160,10 +160,12 @@ def _route_two_pass_stage(graph, targets):
 
         picker_inputs = queued[picker_id].get("inputs") or {}
         mode = str(picker_inputs.get("mode") or "")
-        if mode == MASK_MODE or str(picker_inputs.get("bridge_selection") or "").strip():
+        if mode == MASK_MODE:
             continue
         stage = str(picker_inputs.get("sampling_stage") or STAGE_TWO_PASS).strip()
         if stage not in (STAGE_PASS1_ONLY, STAGE_PASS2_ONLY):
+            continue
+        if stage == STAGE_PASS2_ONLY and str(picker_inputs.get("bridge_selection") or "").strip():
             continue
         if _uses_continuous_split_noise(p2_id, queued, orig_downstream):
             logger.info("[Two-Pass Stage] Continuous SplitSigmas + DisableNoise detected on %s; keeping both passes intact.", p2_id)

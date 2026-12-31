@@ -286,6 +286,7 @@ def test_v7_eigen_upper_cap_false_leaves_inflated_modes_and_lifts_collapsed():
         x_hi, r, prefix_steps=12,
         eigen_strength=1.0, eigen_upper_cap=False,
         cross_strength=0.0, p0_p4_strength=0.0, rgb_boil_strength=0.0, chroma_strength=0.0,
+        slope_guard_strength=0.0, chroma_field_strength=0.0, y_std_cap_strength=0.0, cbcr_cross_strength=0.0,
     )
     assert st_hi["v7_applied"] is True
     assert float((out_hi - x_hi).abs().max().item()) < 1e-4
@@ -297,6 +298,7 @@ def test_v7_eigen_upper_cap_false_leaves_inflated_modes_and_lifts_collapsed():
         x_lo, r, prefix_steps=12,
         eigen_strength=1.0, eigen_upper_cap=False,
         cross_strength=0.0, p0_p4_strength=0.0, rgb_boil_strength=0.0, chroma_strength=0.0,
+        slope_guard_strength=0.0, chroma_field_strength=0.0, y_std_cap_strength=0.0, cbcr_cross_strength=0.0,
     )
     assert st_lo["v7_applied"] is True
     assert float(out_lo[:, :, 12:].std().item()) > float(x_lo[:, :, 12:].std().item())

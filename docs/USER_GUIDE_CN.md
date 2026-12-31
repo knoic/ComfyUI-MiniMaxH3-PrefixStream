@@ -117,6 +117,13 @@
 
 核对左下角的片段数，点**仅导出**。示例中的 Video Combine 会按 24 fps 保存 MP4，整个过程无需重新采样。新续写会自动按全局整数 Audio Tick 网格与亚 tick RoPE 相位对齐音画；旧项目连续导出时若检测到累积漂移，会自动做分段微重采样对齐。
 
+## 无缝闭环与 v2.11.0 兼容性补充
+
+- **`loop_mode`（`MiniMaxPrefixCacheConfig` 末尾新增可选参数）**：同场景首尾闭环默认使用 `Seamless Loop`（单次原生 K-steering，不影响旧工作流预设参数）；`Original` 保留旧版路径，`Mask` / `Mask + Keyframe` 冻结片头并可选锚定精确回环帧。
+- **`repair_loop_seam`（`MiniMaxClipBinLineageDecode` 末尾新增可选参数）**：默认开启，仅对完整同场景闭环执行光流/光度首尾平滑与局部切片 WSOLA 音频收尾（非闭环自动跳过）。
+- **新增节点**：`MiniMaxLoopTakeSelector`（在裁切前结合画面与音频潜空间接缝误差择优 2–4 个闭环末段）；`MiniMaxClipBinLoopRefineDecode`（非破坏性双端环缝重绘导出，无音轨闭环自动安全占位）。
+- **注意力后端与时间轴**：全部注意力钩子统一经 `optimized_attention_override` 链式接入（详参 [ATTENTION_COMPAT_CN.md](ATTENTION_COMPAT_CN.md)）；`v2.11.0` 冻结防劣化算法与默认参数（沿用 `v2.10.0`），并加固时间轴并发锁、原子 MP4 导出、前端 `Map` 连线兼容与 `disk_stream` Windows `ffmpeg` 回退。
+
 <details>
 <summary>更换媒体库目录</summary>
 

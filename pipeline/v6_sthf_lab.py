@@ -5,7 +5,7 @@ covariance and macro motion:
 1. ``apply_hf_boil_coral_21d`` (HF Temporal Boil Damper):
    Decomposes 21D latents into spatial LF (3x3 avg) + HF, computes the discrete
    temporal 2nd difference ``boil[t] = x_hf[t] - 0.5*(x_hf[t-1] + x_hf[t+1])``
-   (strictly 0 on static crisp edges AND strictly 0 on constant-velocity motion!),
+   (zero for temporally affine signals at fixed spatial coordinates),
    and applies strictly one-sided upper-contracting 21D CORAL on inflated boil
    eigenvalues (``lam > max_ratio``) with stable step ``alpha = 0.5``.
    Directly eliminates +20%..+37% long-chain spatio-temporal texture boiling
@@ -49,8 +49,8 @@ def apply_hf_boil_coral_21d(
 
     ``boil[t] = x_hf[t] - 0.5*(x_hf[t-1] + x_hf[t+1])``.
     Update ``x_21[:, :, 1:-1] += 0.5 * d_boil`` gives exact Nyquist flicker
-    gain ``g in [min_gain, 1.0]``, zero blur on static crisp edges, zero smear
-    on linear-velocity pans, and bit-exact preservation of boundary steps.
+    gain ``g in [min_gain, 1.0]`` and preserves boundary steps. Translating a
+    textured image can produce a nonzero response even at constant velocity.
     """
     if strength <= 0.0 or int(x_24.shape[2]) < 4 or int(r_24.shape[2]) < 4:
         return torch.zeros_like(x_24), {"hfboil_applied": False}

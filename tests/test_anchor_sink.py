@@ -563,26 +563,38 @@ class TestAnchorSink(unittest.TestCase):
         restored = outer_ws[0](lambda *a, **kw: v_masked.clone())
         self.assertTrue(torch.equal(restored[:, :, :1], v_prev[:, :, 30:31]))
 
-        # Lighting blocks patched & handle Kijai [h] list handover without errors
-        for b_idx in LIGHTING_BLOCK_INDICES:
-            self.assertIn(f"diffusion_model.blocks.{b_idx}.attn.forward", m_out.object_patches)
-        patched_fwd = m_out.object_patches[f"diffusion_model.blocks.{LIGHTING_BLOCK_INDICES[0]}.attn.forward"]
+        # Lighting blocks routed via exact-LSE optimized_attention_override (zero attn.forward object_patches)
+        self.assertFalse(any(k.endswith(".attn.forward") for k in m_out.object_patches))
+        light_ov = m_out.model_options["transformer_options"].get("optimized_attention_override")
+        self.assertIsNotNone(light_ov)
+        self.assertTrue(getattr(light_ov, "_minimax_h3_lighting_override", False))
         dummy_layout = types.SimpleNamespace(
+            seq_len=4 + 37 * 16,
             signature=(4, 37, 8, 8, 207),
             segments=[(0, 4, "text"), (4, 4 + 37 * 16, "video")],
         )
-        res_attn = patched_fwd(
-            [torch.randn(4 + 37 * 16, 16)],
+        torch.manual_seed(0)
+        q_s0 = torch.randn(1, 2, 4 + 37 * 16, 8)
+        k_s0 = torch.randn(1, 2, 4 + 37 * 16, 8)
+        v_s0 = torch.randn(1, 2, 4 + 37 * 16, 8)
+        res_attn = light_ov(
+            lambda fq, fk, fv, heads, **kw: torch.zeros_like(fq),
+            q_s0, k_s0, v_s0, 2,
+            skip_reshape=True, skip_output_reshape=True,
             transformer_options={
+                "block_index": LIGHTING_BLOCK_INDICES[0],
                 "minimax_h3_keystone_active": True,
                 "minimax_h3_layout": dummy_layout,
                 "minimax_head_chunks": 2,
             },
         )
-        self.assertEqual(res_attn.shape, (4 + 37 * 16, 16))
+        self.assertEqual(res_attn.shape, q_s0.shape)
+        self.assertTrue(torch.isfinite(res_attn).all())
 
         # 7. Late Lock Tail Capstone activates only in second half of sampling steps via applier wrapper
-        dm_ws = [w for d in m_out.wrappers.get("diffusion_model", {}).values() for w in d]
+        dm_map = m_out.wrappers.get("diffusion_model", {})
+        self.assertIn("minimax_h3_anchor_sink", dm_map)
+        dm_ws = list(dm_map["minimax_h3_anchor_sink"])
         self.assertEqual(len(dm_ws), 1)
         sigmas_8 = torch.tensor([1.0, 0.985, 0.968, 0.947, 0.923, 0.880, 0.780, 0.500, 0.0], dtype=torch.float32)
         seen_t_steps = []
@@ -917,39 +929,56 @@ class TestAnchorSink(unittest.TestCase):
         topts_out = m_ref.model_options["transformer_options"]
         self.assertTrue(topts_out.get("minimax_h3_ref_lighting_active"))
         self.assertFalse(topts_out.get("minimax_h3_keystone_active"))
-        for b_idx in LIGHTING_BLOCK_INDICES:
-            self.assertIn(f"diffusion_model.blocks.{b_idx}.attn.forward", m_ref.object_patches)
+        self.assertFalse(any(k.endswith(".attn.forward") for k in m_ref.object_patches))
+        ref_ov = topts_out.get("optimized_attention_override")
+        self.assertIsNotNone(ref_ov)
+        self.assertTrue(getattr(ref_ov, "_minimax_h3_lighting_override", False))
 
-        # Run patched forward on layout WITH ref_img -> produces exact shape
-        patched_fwd = m_ref.object_patches[f"diffusion_model.blocks.{LIGHTING_BLOCK_INDICES[0]}.attn.forward"]
+        # Layout WITH ref_img -> exact LSE preserves text/audio/prefix/seam queries bit-exact
         # text(4) + ref_img(16) + audio(10) + video(12 frames * 16 tokens = 192) = 222 tokens
         layout_with_ref = types.SimpleNamespace(
+            seq_len=222,
             signature=(4, 12, 8, 8, 5),
             segments=[(0, 4, "text"), (4, 20, "ref_img"), (20, 30, "audio"), (30, 222, "video")],
         )
-        res_with_ref = patched_fwd(
-            torch.randn(222, 16),
+        torch.manual_seed(1)
+        q_r = torch.randn(1, 2, 222, 8)
+        k_r = torch.randn(1, 2, 222, 8)
+        v_r = torch.randn(1, 2, 222, 8)
+        base_r = torch.nn.functional.scaled_dot_product_attention(q_r, k_r, v_r)
+        res_with_ref = ref_ov(
+            lambda fq, fk, fv, heads, **kw: torch.zeros_like(fq),
+            q_r, k_r, v_r, 2,
+            skip_reshape=True, skip_output_reshape=True,
             transformer_options={
+                "block_index": LIGHTING_BLOCK_INDICES[0],
                 "minimax_h3_ref_lighting_active": True,
                 "minimax_h3_layout": layout_with_ref,
                 "minimax_head_chunks": 2,
             },
         )
-        self.assertEqual(res_with_ref.shape, (222, 16))
+        self.assertEqual(res_with_ref.shape, q_r.shape)
+        self.assertTrue(torch.isfinite(res_with_ref).all())
+        # Text(0..4), ref_img(4..20), audio(20..30), prefix(7*16 -> 30..142), and seam guard step(16 -> 142..158) untouched
+        self.assertTrue(torch.allclose(res_with_ref[:, :, :158], base_r[:, :, :158], atol=1e-5))
 
-        # Run patched forward on layout WITHOUT ref_img or cond -> cleanly falls back to prev_fn (zeros)
+        # Layout WITHOUT ref_img or cond -> cleanly falls through to backend (zeros)
         layout_no_ref = types.SimpleNamespace(
+            seq_len=206,
             signature=(4, 12, 8, 8, 5),
             segments=[(0, 4, "text"), (4, 14, "audio"), (14, 206, "video")],
         )
-        res_no_ref = patched_fwd(
-            torch.randn(206, 16),
+        res_no_ref = ref_ov(
+            lambda fq, fk, fv, heads, **kw: torch.zeros_like(fq),
+            torch.ones(1, 2, 206, 8), torch.ones(1, 2, 206, 8), torch.zeros(1, 2, 206, 8), 2,
+            skip_reshape=True, skip_output_reshape=True,
             transformer_options={
+                "block_index": LIGHTING_BLOCK_INDICES[0],
                 "minimax_h3_ref_lighting_active": True,
                 "minimax_h3_layout": layout_no_ref,
             },
         )
-        self.assertTrue(torch.equal(res_no_ref, torch.zeros(206, 16)))
+        self.assertTrue(torch.equal(res_no_ref, torch.zeros(1, 2, 206, 8)))
 
     def test_v210_deep_sink_shift12_window_and_rgb_p90_calibration(self):
         # 1. Deep Sink 60s+ mode keeps constant sweet-spot RoPE gap even at 60s+ (1440 frames)
@@ -1441,7 +1470,8 @@ class TestAnchorSink(unittest.TestCase):
         )
         self.assertTrue(patched.model_options["transformer_options"]["minimax_h3_bridge_lighting_active"])
         self.assertTrue(patched.model_options["transformer_options"]["minimax_h3_feature_guard_active"])
-        self.assertIn(f"diffusion_model.blocks.{LIGHTING_BLOCK_INDICES[0]}.attn.forward", patched.object_patches)
+        self.assertFalse(any(k.endswith(".attn.forward") for k in patched.object_patches))
+        self.assertTrue(getattr(patched.model_options["transformer_options"].get("optimized_attention_override"), "_minimax_h3_lighting_override", False))
         self.assertIn("minimax_h3_anchor_sink", patched.wrappers.get("diffusion_model", {}))
         self.assertIn("minimax_h3_bridge_calib_outer", patched.wrappers.get("outer_sample", {}))
 
@@ -1509,39 +1539,53 @@ class TestAnchorSink(unittest.TestCase):
         self.assertTrue(patched.model_options["transformer_options"]["minimax_h3_feature_guard_active"])
 
     def test_v252_bridge_24ch_global_and_structure_gated_medium_photometric_convergence(self):
-        from pipeline.anchor_sink import bridge_calibrate_video_latent
+        from pipeline.anchor_sink import (
+            _H3_LATENT_RGB_FACTORS,
+            _H3_RGB_RIDGE_PINV,
+            _phase_rgb_stats,
+            bridge_calibrate_video_latent,
+        )
 
         torch.manual_seed(252)
         h, w = 24, 24
-        # Realistic temporally correlated 5-step cycle (right[1..4] share coherent static structure)
         base_f = torch.randn(1, 24, 1, h, w) * 0.6
         base = base_f.repeat(1, 1, 5, 1, 1) + torch.randn(1, 24, 5, h, w) * 0.05
         # Build [lead=5 | body=25 | right=5] -> total 35 steps
         seq = torch.cat([base] * 7, dim=2).clone()
-        # Inject global ch16 drift + localized hair-crown photometric shift (top-center patch) on body
-        seq[:, 16, 5:30] += 0.40
-        seq[:, 2, 5:30, 4:10, 8:16] += 0.35
-        seq[:, 8, 5:30, 4:10, 8:16] -= 0.45
-        # Make bottom-right patch structurally misaligned (negated non-photometric channels -> cos_sim = -1)
-        non_photo = [c for c in range(24) if c not in (0, 1, 2, 3, 4, 5, 8, 9, 13)]
-        seq[:, non_photo, 25:30, 14:22, 14:22] = -seq[:, non_photo, 25:30, 14:22, 14:22]
-        seq[:, 2, 25:30, 14:22, 14:22] += 0.35
 
-        cal = bridge_calibrate_video_latent(seq, lead_steps=5, keep_steps=30, strength=0.60)
-        self.assertTrue(torch.equal(cal[:, :, :5], seq[:, :, :5]))
-        self.assertTrue(torch.equal(cal[:, :, 30:], seq[:, :, 30:]))
-        # 1. Global ch16 drift at final step t=29 is strongly pulled toward right[4] (t=34)
-        ch16_bef = abs(float(seq[:, 16, 29].mean() - seq[:, 16, 34].mean()))
-        ch16_aft = abs(float(cal[:, 16, 29].mean() - cal[:, 16, 34].mean()))
-        self.assertLess(ch16_aft, ch16_bef * 0.35)
-        # 2. Aligned top-center patch (ch02, ch08) pulls strongly toward right[4]
-        ch8_bef = abs(float(seq[:, 8, 29, 5:9, 9:15].mean() - seq[:, 8, 34, 5:9, 9:15].mean()))
-        ch8_aft = abs(float(cal[:, 8, 29, 5:9, 9:15].mean() - cal[:, 8, 34, 5:9, 9:15].mean()))
-        self.assertLess(ch8_aft, ch8_bef * 0.55)
-        # 3. Misaligned bottom-right patch (cos_sim=-1) gets much less local pull than aligned top-center patch
-        ch2_aligned_drop = abs(float(seq[:, 2, 29, 5:9, 9:15].mean() - cal[:, 2, 29, 5:9, 9:15].mean()))
-        ch2_misaligned_drop = abs(float(seq[:, 2, 29, 16:20, 16:20].mean() - cal[:, 2, 29, 16:20, 16:20].mean()))
-        self.assertGreater(ch2_aligned_drop, ch2_misaligned_drop + 0.05)
+        # Construct a pure nullspace vector orthogonal to _H3_LATENT_RGB_FACTORS (24 x 3)
+        a = _H3_LATENT_RGB_FACTORS.float()
+        _, _, vh = torch.linalg.svd(a.T, full_matrices=True)
+        null_vec = vh[3]  # orthogonal to all 3 columns of a
+        self.assertLess(float((null_vec @ a).abs().max().item()), 1e-5)
+
+        # Inject pure nullspace drift on body (must remain untouched: zero off-manifold stretching)
+        seq_null = seq.clone()
+        seq_null[:, :, 5:30] += 0.45 * null_vec.view(1, 24, 1, 1, 1)
+        cal_null = bridge_calibrate_video_latent(seq_null, lead_steps=5, keep_steps=30, strength=0.35)
+        self.assertTrue(torch.equal(cal_null[:, :, :5], seq_null[:, :, :5]))
+        self.assertTrue(torch.equal(cal_null[:, :, 30:], seq_null[:, :, 30:]))
+        # Projection of delta onto the nullspace basis must be ~0 (all edits strictly lie in RGB subspace)
+        null_basis = vh[3:]  # [21, 24]
+        delta_null = (cal_null[:, :, 5:30] - seq_null[:, :, 5:30]).permute(0, 2, 3, 4, 1).reshape(-1, 24)
+        self.assertLess(float((delta_null @ null_basis.T).abs().max().item()), 1e-4)
+        # Pure nullspace drift produces zero RGB change, so output equals input closely
+        self.assertLess(float((cal_null - seq_null).abs().max().item()), 1e-4)
+
+        # Inject 3D RGB shift + localized macro lighting shift on body at t=29 (matching right[4] at t=34)
+        pinv = _H3_RGB_RIDGE_PINV.float()
+        rgb_shift = (torch.tensor([-0.14, -0.10, -0.16]) @ pinv).view(1, 24, 1, 1, 1)
+        seq_rgb = seq.clone()
+        seq_rgb[:, :, 5:30] += rgb_shift
+        cal_rgb = bridge_calibrate_video_latent(seq_rgb, lead_steps=5, keep_steps=30, strength=0.35)
+        self.assertTrue(torch.equal(cal_rgb[:, :, :5], seq_rgb[:, :, :5]))
+        self.assertTrue(torch.equal(cal_rgb[:, :, 30:], seq_rgb[:, :, 30:]))
+        r_mu, _, _ = _phase_rgb_stats(seq_rgb[:, :, 34:35])
+        bef_err = float((_phase_rgb_stats(seq_rgb[:, :, 29:30])[0] - r_mu).abs().mean().item())
+        aft_err = float((_phase_rgb_stats(cal_rgb[:, :, 29:30])[0] - r_mu).abs().mean().item())
+        # Smoothly converges toward right[4] while staying bounded (no runaway 1.0 overwrite at strength=0.35)
+        self.assertLess(aft_err, bef_err * 0.60)
+        self.assertGreater(aft_err, bef_err * 0.20)
 
     def test_bridge_feature_guard_adain_phase_alignment_when_keep_steps_not_mult5(self):
         from types import SimpleNamespace

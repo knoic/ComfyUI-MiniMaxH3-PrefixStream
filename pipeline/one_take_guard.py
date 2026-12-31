@@ -5,19 +5,18 @@ and RGB medians are valid invariants), a continuously moving Steadicam One-Take
 walks across completely different lighting, color palettes, and compositions
 (e.g. indoor inn -> sunlit market -> whitewashed alley -> emerald bamboo forest).
 
-This module enforces ONLY mathematically scene-invariant, motion-safe invariants
-on moving shots when ``one_take_scene_match == False``:
+This module applies the following guards when ``one_take_scene_match == False``:
 1. Zero-Mean Spatial-HF 21D Eigenvalue Conditioning:
    Operates exclusively on 3x3 spatial HF (``x_hf = x_21 - avg3x3(x_21)``) strictly
    inside the orthogonal 21D subspace (0.000 RGB color/exposure leak, 0.000 macro
    framing pullback). Caps runaway HF blotch eigenvalues (lam > 1.30) and gently
    lifts collapsed minor texture modes (0.15 < lam < 0.80, max gain 1.18) to stop
    multi-shot sharpness collapse (LapPx 301 -> 71).
-2. Motion-Exact Spatio-Temporal HF Boil Suppression (21D + Zero-Mean 3D-RGB):
+2. Spatio-Temporal HF Boil Suppression (21D + Zero-Mean 3D-RGB):
    Uses the 2nd temporal difference ``boil[t] = x_hf[t] - 0.5*(x_hf[t-1] + x_hf[t+1])``,
-   which vanishes identically on both static sharp edges AND constant-velocity
-   Steadicam pans/glides, capping excess boiling (>1.08x clean baseline) with
-   stable step ``alpha = 0.5``.
+   which vanishes for temporally affine signals at fixed coordinates. A moving
+   texture can also trigger this filter. Experimental motion protection checks
+   whether symmetric local shifts explain the changes.
 3. Strictly preserves the protected prefix bit-exact with a 4-step cosine seam ramp.
 """
 from __future__ import annotations
@@ -30,25 +29,31 @@ import torch
 import torch.nn.functional as F
 
 try:
+    from .motion_evidence import protect_motion
     from .subspace_ops import (
         Root21DCache,
         apply_outer_sample_stream,
         cosine_seam_ramp,
         extract_video_tensor,
         get_subspace_ops,
+        get_ycc_matrices,
         split_hf_3x3,
     )
+    from .spectral_slope_21d import DEFAULT_RGB_MID_STRENGTH, apply_spectral_slope_guard
     from .v5_lab import sigma_anneal_gain
     from .v6_sthf_lab import apply_hf_boil_coral_21d, apply_rgb3d_sthf_damp
 except (ImportError, ValueError):
+    from pipeline.motion_evidence import protect_motion
     from pipeline.subspace_ops import (
         Root21DCache,
         apply_outer_sample_stream,
         cosine_seam_ramp,
         extract_video_tensor,
         get_subspace_ops,
+        get_ycc_matrices,
         split_hf_3x3,
     )
+    from pipeline.spectral_slope_21d import DEFAULT_RGB_MID_STRENGTH, apply_spectral_slope_guard
     from pipeline.v5_lab import sigma_anneal_gain
     from pipeline.v6_sthf_lab import apply_hf_boil_coral_21d, apply_rgb3d_sthf_damp
 
@@ -58,6 +63,8 @@ ONETAKE_INVARIANT_WRAPPER_KEY = "minimax_h3_onetake_invariant_guard"
 DEFAULT_OT_HF_EIGEN_STRENGTH = 0.65
 DEFAULT_OT_BOIL21_STRENGTH = 0.65
 DEFAULT_OT_RGB_BOIL_STRENGTH = 0.55
+DEFAULT_OT_SLOPE_GUARD_STRENGTH = 1.0
+DEFAULT_OT_PHASE_BAL_STRENGTH = 0.55
 DEFAULT_OT_INLOOP_G_MAX = 0.48
 DEFAULT_OT_INLOOP_G_FLOOR = 0.24
 
@@ -81,14 +88,17 @@ def apply_scene_invariant_onetake_guard(
     hf_eigen_strength: float = DEFAULT_OT_HF_EIGEN_STRENGTH,
     boil21_strength: float = DEFAULT_OT_BOIL21_STRENGTH,
     rgb_boil_strength: float = DEFAULT_OT_RGB_BOIL_STRENGTH,
+    slope_guard_strength: float = DEFAULT_OT_SLOPE_GUARD_STRENGTH,
+    phase_bal_strength: float = DEFAULT_OT_PHASE_BAL_STRENGTH,
     hf_max_ratio: float = 1.28,
     hf_min_ratio: float = 0.82,
     hf_max_gain: float = 1.18,
     hf_min_gain: float = 0.84,
     ramp_steps: int = 4,
     root_cache: Optional[Root21DCache] = None,
+    motion_protection: bool = False,
 ) -> Tuple[torch.Tensor, Dict[str, Any]]:
-    """Apply strictly scene-invariant, mean-free, motion-safe regularization on generated body."""
+    """Regularize only the generated body. Motion protection is opt-in for A/B runs."""
     skip: Dict[str, Any] = {"ot_inv_applied": False}
     if not torch.is_tensor(video_latent):
         return video_latent, skip
@@ -162,7 +172,8 @@ def apply_scene_invariant_onetake_guard(
         stats["ot_hf_lam_mx"] = round(float(lam_rel.max().item()), 3)
         stats["ot_hf_lam_mn"] = round(float(lam_rel.min().item()), 3)
 
-    # 2. Motion-Exact 21D HF Temporal Boil Cap (0 on static edges & constant-velocity Steadicam pans)
+    spatial_delta = delta_24 if motion_protection else None
+    # 2. 21D HF temporal boil cap.
     if float(boil21_strength) > 0.0:
         dhb, hbst = apply_hf_boil_coral_21d(
             body + delta_24,
@@ -175,9 +186,9 @@ def apply_scene_invariant_onetake_guard(
         delta_24 = delta_24 + dhb
         stats.update(hbst)
 
-    # 3. Motion-Exact Zero-Mean 3D-RGB Temporal Boil Cap (no bokeh damp -> never softens moving foliage)
+    # 3. Zero-mean 3D-RGB temporal boil cap without bokeh damping.
     if float(rgb_boil_strength) > 0.0:
-        drgb, _ = apply_rgb3d_sthf_damp(
+        drgb, rgb_stats = apply_rgb3d_sthf_damp(
             body + delta_24,
             r_clean,
             p21,
@@ -188,6 +199,85 @@ def apply_scene_invariant_onetake_guard(
             boil_tol=1.08,
         )
         delta_24 = delta_24 + drgb
+        if motion_protection:
+            stats.update(rgb_stats)
+
+    withdrawn = None
+    if spatial_delta is not None and (stats.get("hfboil_applied") or stats.get("rgb3d_sthf_applied")):
+        temporal = delta_24 - spatial_delta
+        protected = protect_motion(body + spatial_delta, temporal)
+        withdrawn = temporal - protected
+        stats["ot_motion_rms"] = float(withdrawn.square().mean().sqrt())
+
+    # 4. v2.11.0 Scale-invariant (pi, pi) checkerboard damper & mid-band slope floor
+    #    (21D + zero-mean 3D-RGB mid-band micro-contrast strictly for moving One-Take)
+    if float(slope_guard_strength) > 0.0:
+        sg_s = float(slope_guard_strength)
+        d_sg, st_sg = apply_spectral_slope_guard(
+            body + delta_24,
+            r_clean,
+            hh_strength=0.65 * sg_s,
+            mid21_strength=0.50 * sg_s,
+            rgb_mid_strength=DEFAULT_RGB_MID_STRENGTH * sg_s,
+            root_cache=root_cache if use_cache else None,
+        )
+        delta_24 = delta_24 + d_sg
+        stats.update(st_sg)
+
+    # 5. Scene-invariant p0..p4 inter-frame vs keyframe variance balance (21D + zero-mean Y)
+    #    Prevents the 4.8 Hz VAE pumping collapse observed on 11/11 One-Take shots (p1..p4/p0 -3%..-9.6%).
+    if float(phase_bal_strength) > 0.0 and body_t >= 10 and int(r_clean.shape[2]) >= 10:
+        pb_s = min(1.0, float(phase_bal_strength))
+        p_off = p_steps % 5
+        cur_b = body + delta_24
+        # 5a. Orthogonal 21D phase ratios (relative to shot's own p0 -> 100% scene-contrast invariant)
+        r21_p = torch.einsum("bdthw,dk->bkthw", r_clean, b21)
+        x21_p = torch.einsum("bdthw,dk->bkthw", cur_b, b21)
+        r21_s0 = r21_p[:, :, 0::5].std().clamp_min(1e-5)
+        x21_s0 = x21_p[:, :, (-p_off) % 5 :: 5].std().clamp_min(1e-5)
+        dz21 = torch.zeros_like(x21_p)
+        any_pb21 = False
+        for ph in (1, 2, 3, 4):
+            idx_b = (ph - p_off) % 5
+            r_rat = float((r21_p[:, :, ph::5].std() / r21_s0).item())
+            x_sl = x21_p[:, :, idx_b::5]
+            x_rat = float((x_sl.std() / x21_s0).item())
+            if abs(x_rat / max(r_rat, 1e-4) - 1.0) > 0.015:
+                g = max(0.92, min(1.09, 1.0 + pb_s * (r_rat / max(x_rat, 1e-4) - 1.0)))
+                x_mu = x_sl.mean(dim=(3, 4), keepdim=True)
+                dz21[:, :, idx_b::5] = (g - 1.0) * (x_sl - x_mu)
+                any_pb21 = True
+        if any_pb21:
+            delta_24 = delta_24 + torch.einsum("bkthw,dk->bdthw", dz21, b21)
+            cur_b = body + delta_24
+        # 5b. Zero-mean Y phase ratios (exact 0 Cb/Cr shift, exact 0 Y mean shift)
+        m_ycc, m_rgb = get_ycc_matrices(dev)
+        ry_p = torch.einsum("bcthw,kc->bkthw", torch.einsum("bdthw,dc->bcthw", r_clean, f_mat), m_ycc)[:, 0]
+        xy_p = torch.einsum("bcthw,kc->bkthw", torch.einsum("bdthw,dc->bcthw", cur_b, f_mat), m_ycc)[:, 0]
+        ry_s0 = ry_p[:, 0::5].std().clamp_min(1e-5)
+        xy_s0 = xy_p[:, (-p_off) % 5 :: 5].std().clamp_min(1e-5)
+        dy_p = torch.zeros_like(xy_p)
+        any_pby = False
+        for ph in (1, 2, 3, 4):
+            idx_b = (ph - p_off) % 5
+            r_rat = float((ry_p[:, ph::5].std() / ry_s0).item())
+            x_sl = xy_p[:, idx_b::5]
+            x_rat = float((x_sl.std() / xy_s0).item())
+            if abs(x_rat / max(r_rat, 1e-4) - 1.0) > 0.015:
+                g = max(0.92, min(1.09, 1.0 + pb_s * (r_rat / max(x_rat, 1e-4) - 1.0)))
+                x_mu = x_sl.mean(dim=(2, 3), keepdim=True)
+                dy_p[:, idx_b::5] = (g - 1.0) * (x_sl - x_mu)
+                any_pby = True
+        if any_pby:
+            dycc = torch.zeros((1, 3, body_t, h, w), device=dev, dtype=torch.float32)
+            dycc[:, 0] = dy_p
+            drgb = torch.einsum("bkthw,ck->bcthw", dycc, m_rgb)
+            delta_24 = delta_24 + torch.einsum("bcthw,cd->bdthw", drgb, p_mat)
+        if any_pb21 or any_pby:
+            stats["ot_phase_bal_applied"] = True
+
+    if withdrawn is not None:
+        delta_24 = delta_24 - withdrawn
 
     if not bool(torch.isfinite(delta_24).all()):
         return video_latent, {"ot_inv_applied": False, "reason": "nonfinite"}
@@ -209,6 +299,7 @@ def attach_onetake_invariant_guard_wrapper(
     hf_eigen_strength: float = DEFAULT_OT_HF_EIGEN_STRENGTH,
     boil21_strength: float = DEFAULT_OT_BOIL21_STRENGTH,
     rgb_boil_strength: float = DEFAULT_OT_RGB_BOIL_STRENGTH,
+    motion_protection: bool = False,
 ) -> Any:
     """Attach (or clear) zero-extra-NFE InLoop Scene-Invariant One-Take Guard."""
     cloned = model_patcher.clone() if hasattr(model_patcher, "clone") else model_patcher
@@ -268,6 +359,7 @@ def attach_onetake_invariant_guard_wrapper(
                     boil21_strength=boil21_strength,
                     rgb_boil_strength=rgb_boil_strength,
                     root_cache=root_cache,
+                    motion_protection=motion_protection,
                 )
                 if ost.get("ot_inv_applied"):
                     gain = sigma_anneal_gain(sigma, g_max=0.35, g_floor=0.22)
@@ -320,6 +412,7 @@ def attach_onetake_invariant_guard_wrapper(
                     boil21_strength=0.50,
                     rgb_boil_strength=0.45,
                     root_cache=root_cache,
+                    motion_protection=motion_protection,
                 ),
             )
             if ost.get("ot_inv_applied"):
@@ -343,6 +436,9 @@ DEFAULT_OT_ID_BLOCKS: Tuple[int, ...] = (22, 26, 30, *range(31, 48))
 DEFAULT_OT_SEAM_TAIL_BOOST: float = 1.00
 DEFAULT_OT_CHAR_AC_BAL: float = 1.35
 DEFAULT_OT_REF2A_BAL: float = 1.12
+
+
+ONETAKE_ATTN_ACTIVE_KEY = "minimax_h3_onetake_attn_active"
 
 
 def attach_onetake_seam_identity_attn_wrapper(
@@ -380,38 +476,76 @@ def attach_onetake_seam_identity_attn_wrapper(
     had_ot = bool(prev_ov is not None and getattr(prev_ov, "_minimax_h3_onetake_attn_override", False))
     while prev_ov is not None and getattr(prev_ov, "_minimax_h3_onetake_attn_override", False):
         prev_ov = getattr(prev_ov, "_minimax_prev_override", None)
+    try:
+        from .attn_compat import is_anchor_lighting_override
+    except (ImportError, ValueError):
+        from pipeline.attn_compat import is_anchor_lighting_override
+
     if enabled:
         # Subsume lighting override cleanly so blocks 31-47 aren't double-processed
-        while prev_ov is not None and getattr(prev_ov, "_minimax_h3_lighting_override", False):
+        while is_anchor_lighting_override(prev_ov):
             prev_ov = getattr(prev_ov, "_minimax_prev_override", None)
 
     p_steps = int(prefix_steps or 0)
     if not enabled or p_steps < 3:
-        if had_ot:
-            if prev_ov is not None:
-                topts["optimized_attention_override"] = prev_ov
-            else:
-                topts.pop("optimized_attention_override", None)
+        had_key = ONETAKE_ATTN_ACTIVE_KEY in topts
+        if had_ot or had_key:
+            topts[ONETAKE_ATTN_ACTIVE_KEY] = False
+            if had_ot:
+                if prev_ov is not None:
+                    topts["optimized_attention_override"] = prev_ov
+                else:
+                    topts.pop("optimized_attention_override", None)
             cloned.model_options["transformer_options"] = topts
         return cloned
 
     try:
         from .anchor_sink import _KEYSTONE_BLEND_SLICE, _classify_head_forcing_balances
+        from .attn_compat import (
+            attach_override_compat_attrs,
+            call_attention_fallback,
+            extract_block_preferred_attentions,
+            pause_malloc_graph,
+            resolve_head_chunks,
+        )
         from .midblock_attn_sink import _sdpa_with_lse, split_ref_and_audio_segments
     except (ImportError, ValueError):
         from pipeline.anchor_sink import _KEYSTONE_BLEND_SLICE, _classify_head_forcing_balances
+        from pipeline.attn_compat import (
+            attach_override_compat_attrs,
+            call_attention_fallback,
+            extract_block_preferred_attentions,
+            pause_malloc_graph,
+            resolve_head_chunks,
+        )
         from pipeline.midblock_attn_sink import _sdpa_with_lse, split_ref_and_audio_segments
 
-    seam_set = set(int(b) for b in seam_blocks)
-    id_set = set(int(b) for b in id_blocks)
-    active_set = seam_set | id_set
+    seam_set = set(int(b) for b in seam_blocks) if float(seam_tail_boost) > 1.0 + 1e-3 else set()
+    id_set = (
+        set(int(b) for b in id_blocks)
+        if (float(char_ac_balance) > 1.0 + 1e-3 or float(ref2a_balance) > 1.0 + 1e-3)
+        else set()
+    )
+    active_blocks = seam_set | id_set
+    active_key = ONETAKE_ATTN_ACTIVE_KEY
     p_seam_n = max(1, int(seam_steps))
-    head_cache: Dict[int, torch.Tensor] = {}
+    block_cache: Dict[int, torch.Tensor] = {}
+    lse_disabled: Dict[str, Any] = {"flag": False}
+    block_prefs = extract_block_preferred_attentions(cloned)
 
-    def _fallback(func, q, k, v, heads, *args, **kwargs):
-        if prev_ov is not None:
-            return prev_ov(func, q, k, v, heads, *args, **kwargs)
-        return func(q, k, v, heads, *args, **kwargs)
+    def _fallback(func, q, k, v, heads, *args, b_idx: Optional[int] = None, **kwargs):
+        return call_attention_fallback(
+            func,
+            q,
+            k,
+            v,
+            heads,
+            *args,
+            prev_override=prev_ov,
+            block_prefs=block_prefs,
+            b_idx=b_idx,
+            **kwargs,
+        )
 
     def _override(
         func, q, k, v, heads,
@@ -423,14 +557,17 @@ def attach_onetake_seam_identity_attn_wrapper(
         explicit_b = t_opts.get("block_index", None)
         if (
             explicit_b is None
-            or int(explicit_b) not in active_set
+            or int(explicit_b) not in active_blocks
             or not skip_reshape
             or mask is not None
             or q.ndim != 4
             or int(q.shape[0]) != 1
+            or not t_opts.get(active_key, True)
+            or lse_disabled.get("flag", False)
         ):
             return _fallback(
                 func, q, k, v, heads,
+                b_idx=(int(explicit_b) if explicit_b is not None else None),
                 mask=mask, attn_precision=attn_precision,
                 skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
                 transformer_options=transformer_options, **kw,
@@ -440,15 +577,17 @@ def attach_onetake_seam_identity_attn_wrapper(
         if layout is None or not hasattr(layout, "segments") or not hasattr(layout, "signature"):
             return _fallback(
                 func, q, k, v, heads,
+                b_idx=b_idx,
                 mask=mask, attn_precision=attn_precision,
                 skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
                 transformer_options=transformer_options, **kw,
             )
         lt = int(layout.signature[1])
         video_seg = next((s for s in layout.segments if s[2] == "video"), None)
-        if video_seg is None or lt <= p_steps + p_seam_n or int(video_seg[1]) > int(q.shape[2]):
+        if video_seg is None or lt <= p_steps + p_seam_n or int(video_seg[1]) > int(q.shape[2]) or int(video_seg[1]) > int(k.shape[2]):
             return _fallback(
                 func, q, k, v, heads,
+                b_idx=b_idx,
                 mask=mask, attn_precision=attn_precision,
                 skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
                 transformer_options=transformer_options, **kw,
@@ -458,6 +597,7 @@ def attach_onetake_seam_identity_attn_wrapper(
         if ft <= 0:
             return _fallback(
                 func, q, k, v, heads,
+                b_idx=b_idx,
                 mask=mask, attn_precision=attn_precision,
                 skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
                 transformer_options=transformer_options, **kw,
@@ -469,141 +609,170 @@ def attach_onetake_seam_identity_attn_wrapper(
 
         do_seam = (b_idx in seam_set) and (float(seam_tail_boost) > 1.0 + 1e-3)
         do_id = (b_idx in id_set) and (float(char_ac_balance) > 1.0 + 1e-3 or float(ref2a_balance) > 1.0 + 1e-3)
-        char_i, r2v_i, r2a_i = split_ref_and_audio_segments(layout, ft, dev)
-        if not do_seam and (char_i is None and r2v_i is None and r2a_i is None):
+        out_hnd = None
+        lse_failed = False
+        with pause_malloc_graph():
+            char_i, r2v_i, r2a_i = split_ref_and_audio_segments(layout, ft, dev)
+            if (not do_seam and not do_id) or (not do_seam and char_i is None and r2v_i is None and r2a_i is None):
+                lse_failed = True
+            else:
+                tail_n = min(3, p_steps)
+                ci_tail = torch.arange(va + (p_steps - tail_n) * ft, va + p_steps * ft, device=dev, dtype=torch.long)
+                ci_early = torch.arange(va, va + (p_steps - tail_n) * ft, device=dev, dtype=torch.long)
+                seam_q0 = va + p_steps * ft
+                seam_q1 = va + (p_steps + p_seam_n) * ft
+                body_q0 = seam_q1
+                body_q1 = vb
+
+                # Head-role gating for AC-only character sheet boost (local motion heads stay gentle 1.04)
+                char_bal_h = None
+                if do_id and char_i is not None and char_i.numel() > 0 and body_q1 > body_q0:
+                    cached = block_cache.get(b_idx)
+                    if cached is None or cached.device != dev or int(cached.shape[1]) != h_all:
+                        cached = _classify_head_forcing_balances(
+                            q, k, v, char_i, ci_tail, ci_early, (body_q0, body_q1),
+                            anchor_bal=max(1.65, float(char_ac_balance) * 1.25),
+                            memory_bal=float(char_ac_balance),
+                            local_bal=1.04,
+                        )
+                        block_cache[b_idx] = cached
+                    char_bal_h = cached
+
+                # Audio Ref2A boost on mid/late blocks (never touches seam audio!)
+                a_q_range = None
+                if do_id and b_idx >= 18 and r2a_i is not None and r2a_i.numel() > 0 and float(ref2a_balance) > 1.0 + 1e-3:
+                    aud_seg = next((s for s in layout.segments if s[2] == "audio"), None)
+                    if aud_seg is not None:
+                        aa, ab, _ = aud_seg
+                        a_len = ab - aa
+                        a_pref = int(round(a_len * (p_steps / float(lt))))
+                        a_guard = max(2, int(round(a_len * (p_seam_n / float(lt)))))
+                        if a_pref >= 4 and a_pref + a_guard < a_len:
+                            a_q_range = (aa + a_pref + a_guard, ab)
+
+                n_chunks = resolve_head_chunks(t_opts, h_all, s_len)
+                sizes = [h_all // n_chunks + (1 if i < h_all % n_chunks else 0) for i in range(n_chunks)]
+                out_hnd = None if n_chunks == 1 else torch.empty((1, h_all, s_len, hd), dtype=dtype, device=dev)
+                hs = 0
+                for sz in sizes:
+                    he = hs + sz
+                    qg, kg, vg = q[:, hs:he], k[:, hs:he], v[:, hs:he]
+                    base = _sdpa_with_lse(qg, kg, vg, scale)
+                    if base is None:
+                        lse_disabled["flag"] = True
+                        lse_failed = True
+                        break
+                    o_full, lse_full = base
+
+                    # 1. Seam Continuity Lock: boost q_seam -> trailing parent prefix ci_tail!
+                    if do_seam and seam_q1 > seam_q0:
+                        qs_sub = qg[:, :, seam_q0:seam_q1]
+                        ls_sub = lse_full[:, :, seam_q0:seam_q1]
+                        os_base = o_full[:, :, seam_q0:seam_q1].float()
+                        rt = _sdpa_with_lse(qs_sub, kg.index_select(2, ci_tail), vg.index_select(2, ci_tail), scale)
+                        if rt is not None:
+                            oT, lseT = rt
+                            pT = torch.exp((lseT - ls_sub).clamp(max=0.0)).unsqueeze(-1)
+                            # Taper across seam_steps: step 0 gets full boost, step 1 gets 50% boost
+                            w_step = torch.linspace(1.0, 0.5, steps=p_seam_n, device=dev, dtype=torch.float32)
+                            w_tok = w_step.repeat_interleave(ft).view(1, 1, p_seam_n * ft, 1)
+                            dT = (float(seam_tail_boost) - 1.0) * w_tok * pT
+                            o_full[:, :, seam_q0:seam_q1] = ((os_base + dT * oT.float()) / (1.0 + dT).clamp_min(1e-4)).to(dtype)
+
+                    # 2. Body AC-Only Character Identity Boost (dc_retain=0.0, tail_scale=1.0 -> zero cut / zero color leak!)
+                    if char_bal_h is not None and body_q1 > body_q0:
+                        qb_sub = qg[:, :, body_q0:body_q1]
+                        lb_sub = lse_full[:, :, body_q0:body_q1]
+                        ob_base = o_full[:, :, body_q0:body_q1].float()
+                        rc = _sdpa_with_lse(qb_sub, kg.index_select(2, char_i), vg.index_select(2, char_i), scale)
+                        if rc is not None:
+                            oC, lseC = rc
+                            pC = torch.exp((lseC - lb_sub).clamp(max=0.0)).unsqueeze(-1)
+                            dC = (char_bal_h[:, hs:he] - 1.0) * pC
+                            adj_c = (ob_base + dC * oC.float()) / (1.0 + dC).clamp_min(1e-4)
+                            diff_c = adj_c - ob_base
+                            n_fr = (body_q1 - body_q0) // ft
+                            if n_fr * ft == (body_q1 - body_q0):
+                                fpc = max(1, _KEYSTONE_BLEND_SLICE // ft)
+                                for f0 in range(0, n_fr, fpc):
+                                    f1 = min(n_fr, f0 + fpc)
+                                    r0, r1 = f0 * ft, f1 * ft
+                                    dv = diff_c[:, :, r0:r1].view(1, sz, f1 - f0, ft, hd)
+                                    diff_c[:, :, r0:r1] = (dv - dv.mean(dim=3, keepdim=True)).view(1, sz, r1 - r0, hd)
+                            o_full[:, :, body_q0:body_q1] = (ob_base + diff_c).to(dtype)
+
+                    # 3. Same-scene Ref2V boost (when present on settled shots, dc_retain=1.0!)
+                    if do_id and r2v_i is not None and r2v_i.numel() > 0 and body_q1 > body_q0:
+                        qb_sub = qg[:, :, body_q0:body_q1]
+                        lb_sub = lse_full[:, :, body_q0:body_q1]
+                        ob_cur = o_full[:, :, body_q0:body_q1].float()
+                        rr = _sdpa_with_lse(qb_sub, kg.index_select(2, r2v_i), vg.index_select(2, r2v_i), scale)
+                        if rr is not None:
+                            oR, lseR = rr
+                            pR = torch.exp((lseR - lb_sub).clamp(max=0.0)).unsqueeze(-1)
+                            dR = (1.40 - 1.0) * pR
+                            o_full[:, :, body_q0:body_q1] = ((ob_cur + dR * oR.float()) / (1.0 + dR).clamp_min(1e-4)).to(dtype)
+
+                    # 4. Native Ref2A boost on non-seam audio queries (keeps character voice timbre clean across scenes!)
+                    if a_q_range is not None:
+                        aq0, aq1 = a_q_range
+                        aq_sub = qg[:, :, aq0:aq1]
+                        alse_sub = lse_full[:, :, aq0:aq1]
+                        ao_base = o_full[:, :, aq0:aq1].float()
+                        ra = _sdpa_with_lse(aq_sub, kg.index_select(2, r2a_i), vg.index_select(2, r2a_i), scale)
+                        if ra is not None:
+                            oA, lseA = ra
+                            pA = torch.exp((lseA - alse_sub).clamp(max=0.0)).unsqueeze(-1)
+                            dA = (float(ref2a_balance) - 1.0) * pA
+                            o_full[:, :, aq0:aq1] = ((ao_base + dA * oA.float()) / (1.0 + dA).clamp_min(1e-4)).to(dtype)
+
+                    if n_chunks == 1:
+                        out_hnd = o_full if o_full.dtype == dtype else o_full.to(dtype)
+                    else:
+                        out_hnd[:, hs:he] = o_full.to(dtype)
+                    del o_full, lse_full
+                    hs = he
+
+        if lse_failed or out_hnd is None:
             return _fallback(
                 func, q, k, v, heads,
+                b_idx=b_idx,
                 mask=mask, attn_precision=attn_precision,
                 skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
                 transformer_options=transformer_options, **kw,
             )
 
-        tail_n = min(3, p_steps)
-        ci_tail = torch.arange(va + (p_steps - tail_n) * ft, va + p_steps * ft, device=dev, dtype=torch.long)
-        ci_early = torch.arange(va, va + (p_steps - tail_n) * ft, device=dev, dtype=torch.long)
-        seam_q0 = va + p_steps * ft
-        seam_q1 = va + (p_steps + p_seam_n) * ft
-        body_q0 = seam_q1
-        body_q1 = vb
-
-        # Head-role gating for AC-only character sheet boost (local motion heads stay gentle 1.04)
-        char_bal_h = None
-        if do_id and char_i is not None and char_i.numel() > 0 and body_q1 > body_q0:
-            cache_key = (b_idx, h_all, int(q.shape[2]))
-            cached = head_cache.get(cache_key)
-            if cached is None or cached.device != dev or int(cached.shape[1]) != h_all:
-                cached = _classify_head_forcing_balances(
-                    q, k, v, char_i, ci_tail, ci_early, (body_q0, body_q1),
-                    anchor_bal=max(1.65, float(char_ac_balance) * 1.25),
-                    memory_bal=float(char_ac_balance),
-                    local_bal=1.04,
-                )
-                head_cache[cache_key] = cached
-            char_bal_h = cached
-
-        # Audio Ref2A boost on mid/late blocks (never touches seam audio!)
-        a_q_range = None
-        if do_id and b_idx >= 18 and r2a_i is not None and r2a_i.numel() > 0 and float(ref2a_balance) > 1.0 + 1e-3:
-            aud_seg = next((s for s in layout.segments if s[2] == "audio"), None)
-            if aud_seg is not None:
-                aa, ab, _ = aud_seg
-                a_len = ab - aa
-                a_pref = int(round(a_len * (p_steps / float(lt))))
-                a_guard = max(2, int(round(a_len * (p_seam_n / float(lt)))))
-                if a_pref >= 4 and a_pref + a_guard < a_len:
-                    a_q_range = (aa + a_pref + a_guard, ab)
-
-        n_chunks = max(1, min(int(t_opts.get("minimax_head_chunks", 4) or 4), h_all))
-        sizes = [h_all // n_chunks + (1 if i < h_all % n_chunks else 0) for i in range(n_chunks)]
-        out_hnd = torch.empty((1, h_all, s_len, hd), dtype=dtype, device=dev)
-        hs = 0
-        for sz in sizes:
-            he = hs + sz
-            qg, kg, vg = q[:, hs:he], k[:, hs:he], v[:, hs:he]
-            base = _sdpa_with_lse(qg, kg, vg, scale)
-            if base is None:
-                return _fallback(
-                    func, q, k, v, heads,
-                    mask=mask, attn_precision=attn_precision,
-                    skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
-                    transformer_options=transformer_options, **kw,
-                )
-            o_full, lse_full = base
-
-            # 1. Seam Continuity Lock: boost q_seam -> trailing parent prefix ci_tail!
-            if do_seam and seam_q1 > seam_q0:
-                qs_sub = qg[:, :, seam_q0:seam_q1]
-                ls_sub = lse_full[:, :, seam_q0:seam_q1]
-                os_base = o_full[:, :, seam_q0:seam_q1].float()
-                rt = _sdpa_with_lse(qs_sub, kg.index_select(2, ci_tail), vg.index_select(2, ci_tail), scale)
-                if rt is not None:
-                    oT, lseT = rt
-                    pT = torch.exp((lseT - ls_sub).clamp(max=0.0)).unsqueeze(-1)
-                    # Taper across seam_steps: step 0 gets full boost, step 1 gets 50% boost
-                    w_step = torch.linspace(1.0, 0.5, steps=p_seam_n, device=dev, dtype=torch.float32)
-                    w_tok = w_step.repeat_interleave(ft).view(1, 1, p_seam_n * ft, 1)
-                    dT = (float(seam_tail_boost) - 1.0) * w_tok * pT
-                    o_full[:, :, seam_q0:seam_q1] = ((os_base + dT * oT.float()) / (1.0 + dT).clamp_min(1e-4)).to(dtype)
-
-            # 2. Body AC-Only Character Identity Boost (dc_retain=0.0, tail_scale=1.0 -> zero cut / zero color leak!)
-            if char_bal_h is not None and body_q1 > body_q0:
-                qb_sub = qg[:, :, body_q0:body_q1]
-                lb_sub = lse_full[:, :, body_q0:body_q1]
-                ob_base = o_full[:, :, body_q0:body_q1].float()
-                rc = _sdpa_with_lse(qb_sub, kg.index_select(2, char_i), vg.index_select(2, char_i), scale)
-                if rc is not None:
-                    oC, lseC = rc
-                    pC = torch.exp((lseC - lb_sub).clamp(max=0.0)).unsqueeze(-1)
-                    dC = (char_bal_h[:, hs:he] - 1.0) * pC
-                    adj_c = (ob_base + dC * oC.float()) / (1.0 + dC).clamp_min(1e-4)
-                    diff_c = adj_c - ob_base
-                    n_fr = (body_q1 - body_q0) // ft
-                    if n_fr * ft == (body_q1 - body_q0):
-                        fpc = max(1, _KEYSTONE_BLEND_SLICE // ft)
-                        for f0 in range(0, n_fr, fpc):
-                            f1 = min(n_fr, f0 + fpc)
-                            r0, r1 = f0 * ft, f1 * ft
-                            dv = diff_c[:, :, r0:r1].view(1, sz, f1 - f0, ft, hd)
-                            diff_c[:, :, r0:r1] = (dv - dv.mean(dim=3, keepdim=True)).view(1, sz, r1 - r0, hd)
-                    o_full[:, :, body_q0:body_q1] = (ob_base + diff_c).to(dtype)
-
-            # 3. Same-scene Ref2V boost (when present on settled shots, dc_retain=1.0!)
-            if do_id and r2v_i is not None and r2v_i.numel() > 0 and body_q1 > body_q0:
-                qb_sub = qg[:, :, body_q0:body_q1]
-                lb_sub = lse_full[:, :, body_q0:body_q1]
-                ob_cur = o_full[:, :, body_q0:body_q1].float()
-                rr = _sdpa_with_lse(qb_sub, kg.index_select(2, r2v_i), vg.index_select(2, r2v_i), scale)
-                if rr is not None:
-                    oR, lseR = rr
-                    pR = torch.exp((lseR - lb_sub).clamp(max=0.0)).unsqueeze(-1)
-                    dR = (1.40 - 1.0) * pR
-                    o_full[:, :, body_q0:body_q1] = ((ob_cur + dR * oR.float()) / (1.0 + dR).clamp_min(1e-4)).to(dtype)
-
-            # 4. Native Ref2A boost on non-seam audio queries (keeps character voice timbre clean across scenes!)
-            if a_q_range is not None:
-                aq0, aq1 = a_q_range
-                aq_sub = qg[:, :, aq0:aq1]
-                alse_sub = lse_full[:, :, aq0:aq1]
-                ao_base = o_full[:, :, aq0:aq1].float()
-                ra = _sdpa_with_lse(aq_sub, kg.index_select(2, r2a_i), vg.index_select(2, r2a_i), scale)
-                if ra is not None:
-                    oA, lseA = ra
-                    pA = torch.exp((lseA - alse_sub).clamp(max=0.0)).unsqueeze(-1)
-                    dA = (float(ref2a_balance) - 1.0) * pA
-                    o_full[:, :, aq0:aq1] = ((ao_base + dA * oA.float()) / (1.0 + dA).clamp_min(1e-4)).to(dtype)
-
-            out_hnd[:, hs:he] = o_full.to(dtype)
-            del o_full, lse_full
-            hs = he
-
         if skip_output_reshape:
             return out_hnd
         return out_hnd.transpose(1, 2).reshape(1, s_len, h_all * hd)
 
+    def _passthrough_pred(q, k, v, heads, kwargs):
+        t_opts = kwargs.get("transformer_options")
+        t_opts = t_opts if isinstance(t_opts, dict) else {}
+        explicit_b = t_opts.get("block_index", None)
+        b_idx = int(explicit_b) if explicit_b is not None else None
+        is_pt = (
+            b_idx is None
+            or b_idx not in active_blocks
+            or not kwargs.get("skip_reshape", False)
+            or kwargs.get("mask", None) is not None
+            or q.ndim != 4
+            or int(q.shape[0]) != 1
+            or not t_opts.get(active_key, True)
+            or lse_disabled.get("flag", False)
+        )
+        return is_pt, b_idx
+
     _override._minimax_h3_onetake_attn_override = True
+    _override._minimax_h3_lighting_override = True
     _override._minimax_prev_override = prev_ov
-    if prev_ov is not None and hasattr(prev_ov, "is_dense_step"):
-        _override.is_dense_step = prev_ov.is_dense_step
+    attach_override_compat_attrs(
+        _override,
+        prev_ov,
+        block_prefs=block_prefs,
+        passthrough_predicate=_passthrough_pred,
+    )
+    topts[ONETAKE_ATTN_ACTIVE_KEY] = True
     topts["optimized_attention_override"] = _override
     cloned.model_options["transformer_options"] = topts
     logger.info(

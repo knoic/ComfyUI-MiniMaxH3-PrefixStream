@@ -846,6 +846,7 @@ class TestLatentStitcher(unittest.TestCase):
                 project_name=project, clip_selection=branch_a, bridge_selection=json.dumps(tc_req),
             )["result"]
             target = nodes.pack_av_latent(torch.zeros(1, 24, 17, 2, 2), torch.zeros(1, 32, 2, 93))
+            self.assertFalse(source["minimax_bridge_context"]["is_loop"])
             with patch.object(nodes, "_require_native_masked_av_support"):
                 _, _, _, masked = nodes.MiniMaxPrefixCacheApplierNode().apply_cache(
                     object(), [], cache_config=cfg, context_latent=source, target_latent=target,
@@ -929,6 +930,7 @@ class TestLatentStitcher(unittest.TestCase):
             src_l, _, _, _, _, _, ctx_l, _, _ = picker.pick_clip(
                 project_name=project, clip_selection=branch_a, branch_cut_frames=56, bridge_selection=json.dumps(loop_req),
             )["result"]
+            self.assertTrue(src_l["minimax_bridge_context"]["is_loop"])
             with patch.object(nodes, "_require_native_masked_av_support"):
                 _, _, _, masked_l = nodes.MiniMaxPrefixCacheApplierNode().apply_cache(
                     object(), [], cache_config=cfg, context_latent=src_l, target_latent=target,
@@ -991,6 +993,30 @@ class TestLatentStitcher(unittest.TestCase):
             self.assertTrue(torch.any(stitched_i == 0.31))
             self.assertTrue(torch.any(stitched_i == 0.41))
 
+    def test_loop_selector_checks_both_joins_and_keeps_whole_take(self):
+        class TokenVAE:
+            def decode(self, video):
+                counts = torch.tensor([FRAME_PER_TOKEN[i % 5] for i in range(video.shape[2])])
+                return video[0, :3].movedim(0, -1).repeat_interleave(counts, dim=0)
+
+        def take(first, last):
+            v = torch.full((1, 24, 32, 2, 2), 0.3)
+            v[:, :, 12] = first
+            v[:, :, 24] = last
+            a = torch.full((1, 32, 2, 179), last)
+            return dict(samples=(v, a), minimax_bridge=dict(
+                is_loop=True, project="loop", left_clip_id="nine", rejoin_clip_id="one",
+                prefix_frames=39, keep_steps=25, keep_ticks=142))
+
+        selector = nodes.MiniMaxLoopTakeSelectorNode()
+        a, b, c = take(.9, .3), take(.3, .9), take(.31, .31)
+        selected, report = selector.select(TokenVAE(), a, b, c)
+        self.assertIs(selected, c)
+        self.assertIn("Selected C", report)
+        b["minimax_bridge"]["rejoin_clip_id"] = "different"
+        with self.assertRaisesRegex(ValueError, "same clips"):
+            selector.select(TokenVAE(), a, b)
+
     def test_closed_loop_vae_halo_and_39f_right_context(self):
         import types
         from unittest.mock import patch
@@ -1038,6 +1064,12 @@ class TestLatentStitcher(unittest.TestCase):
                 bridge_links={"prefix_frames": 39, "original_clip_id": None, "rejoin_clip_id": m0.clip_id, "bridge_rejoin_overlap_frames": 0},
             )
 
+            # A later branch must not override the explicitly selected loop target.
+            save_clip_asset(
+                torch.full((1, 24, 27, 2, 2), 0.9), a0, None, project_name=project,
+                parent_clip_id=m1.clip_id, shot_tag="Later", save_video=False,
+                continuation_state={"minimax_prefix_frames": 39},
+            )
             # Verify 90f root gets full 39f (12 steps, 65 ticks) right context
             tc = load_tail_connect_context(project, None, m0.clip_id, "")
             self.assertEqual(tc["right_frames"], 39)
@@ -1057,6 +1089,8 @@ class TestLatentStitcher(unittest.TestCase):
             self.assertEqual(len(vae.calls), 1)
             self.assertEqual(vae.calls[0][2], 5 + 40 + 5)
             self.assertEqual(report["lead_halo_video_frames"], 17)
+            self.assertTrue(report["closed_loop"])
+            self.assertFalse(report["loop_video_repaired"])
             self.assertEqual(report["tail_halo_video_steps"], 5)
             self.assertTrue(torch.all(vae.last_input[:, :, :5] == 0.75))
             self.assertTrue(torch.all(vae.last_input[:, :, -5:] == 0.25))
@@ -1065,6 +1099,93 @@ class TestLatentStitcher(unittest.TestCase):
             self.assertTrue(torch.all(imgs[0] == 0.25))
             self.assertTrue(torch.all(imgs[-1] == 0.75))
             self.assertIsNotNone(aud)
+
+    def test_closed_loop_missing_start_audio_preserves_audio_alignment(self):
+        import types
+        from unittest.mock import patch
+        from engine.clip_bin_manager import save_clip_asset
+        from pipeline.latent_stitcher import decode_clip_bin_lineage_range
+
+        class CapturingVideoVAE:
+            def decode(self, samples):
+                frames = []
+                for step in range(samples.shape[2]):
+                    count = 1 if step % 5 == 0 else 4
+                    frames.append(samples[0, 0, step:step + 1].unsqueeze(-1).repeat(count, 1, 1, 3))
+                return torch.cat(frames, dim=0)
+
+        class IndexedAudioVAE:
+            def decode(self, latent):
+                # Emit one value per tick repeated across 800 samples so truncation is visible.
+                ticks = latent[0, 0, 0, :].float()
+                return ticks.repeat_interleave(800).view(1, 1, -1).repeat(1, 2, 1)
+
+        with tempfile.TemporaryDirectory() as temp_dir, patch.dict(sys.modules, {
+            "folder_paths": types.SimpleNamespace(get_output_directory=lambda: temp_dir),
+        }), patch.dict(os.environ, {"MINIMAX_CLIP_BIN_DIR": temp_dir}):
+            project = "ClosedLoopNoStartAudio"
+            # Root m0: 27 steps (90 frames), intentionally without audio latent.
+            v0 = torch.full((1, 24, 27, 2, 2), 0.25)
+            m0, *_ = save_clip_asset(v0, None, None, project_name=project, shot_tag="RootNoAud", save_video=False)
+
+            # Loop m1: 12 overlap (39f) + 13 body = 25 steps -> total 40 steps (phase 0).
+            v1 = torch.full((1, 24, 25, 2, 2), 0.75)
+            v1[:, :, :12] = v0[:, :, -12:]
+            a1_ticks = 150
+            tick_ramp = torch.arange(1, a1_ticks + 1, dtype=torch.float32) / float(a1_ticks)
+            a1 = tick_ramp.view(1, 1, 1, a1_ticks).repeat(1, 32, 2, 1)
+            m1, *_ = save_clip_asset(
+                v1, a1, None, project_name=project, shot_tag="LoopEnd",
+                parent_clip_id=m0.clip_id, save_video=False,
+                continuation_state={"minimax_prefix_frames": 39},
+                bridge_links={"prefix_frames": 39, "original_clip_id": None, "rejoin_clip_id": m0.clip_id, "bridge_rejoin_overlap_frames": 0},
+            )
+
+            _, aud, report = decode_clip_bin_lineage_range(
+                project_name=project,
+                end_clip_id=m1.clip_id,
+                video_vae=CapturingVideoVAE(),
+                audio_vae=IndexedAudioVAE(),
+                use_context_halo=True,
+                audio_chunk_core_ticks=9999,
+                global_audio_normalize=False,
+            )
+            _, aud_no_halo, _ = decode_clip_bin_lineage_range(
+                project_name=project,
+                end_clip_id=m1.clip_id,
+                video_vae=CapturingVideoVAE(),
+                audio_vae=IndexedAudioVAE(),
+                use_context_halo=False,
+                audio_chunk_core_ticks=9999,
+                global_audio_normalize=False,
+            )
+            self.assertTrue(report["closed_loop"])
+            self.assertIsNotNone(aud)
+            self.assertIsNotNone(aud_no_halo)
+            wav = aud["waveform"]
+            self.assertTrue(torch.equal(wav, aud_no_halo["waveform"]))
+            self.assertAlmostEqual(float(wav[0, 0, 0].item()), float(tick_ramp[0].item()), places=5)
+            self.assertAlmostEqual(float(wav[0, 0, -1].item()), float(tick_ramp[-1].item()), places=5)
+
+    def test_loop_seam_preserves_timing_and_interior(self):
+        from pipeline.loop_seam import blend_loop_audio, repair_loop_video
+
+        frames = torch.full((34, 16, 16, 3), 0.4)
+        frames[-8:] += 0.04
+        original = frames.clone()
+        self.assertTrue(repair_loop_video(frames))
+        self.assertLess((frames[-1] - frames[0]).abs().max(), 0.01)
+        self.assertTrue(torch.equal(frames[7:-7], original[7:-7]))
+        smooth = torch.linspace(0, 1, 34).reshape(-1, 1, 1, 1).repeat(1, 16, 16, 3)
+        smooth = torch.cat((smooth, smooth.flip(0)))
+        self.assertFalse(repair_loop_video(smooth))
+
+        waveform = torch.zeros(1, 2, 9600)
+        waveform[..., 4800:] = 1
+        body = blend_loop_audio(waveform, 1600, 8000, 32000)
+        self.assertEqual(body.shape[-1], 6400)
+        self.assertLess((body[..., 0] - body[..., -1]).abs().max(), 0.001)
+        self.assertTrue(torch.equal(body[..., 1280:-1280], waveform[..., 2880:6720]))
 
 
 if __name__ == "__main__":

@@ -36,6 +36,14 @@ try:
         _collect_ref_and_sink_indices,
         _has_root_sink_anchor,
     )
+    from .attn_compat import (
+        attach_override_compat_attrs,
+        call_attention_fallback,
+        extract_block_preferred_attentions,
+        is_anchor_lighting_override,
+        pause_malloc_graph,
+        resolve_head_chunks,
+    )
 except (ImportError, ValueError):
     from pipeline.anchor_sink import (
         _KEYSTONE_BLEND_SLICE,
@@ -43,6 +51,14 @@ except (ImportError, ValueError):
         _classify_head_forcing_balances,
         _collect_ref_and_sink_indices,
         _has_root_sink_anchor,
+    )
+    from pipeline.attn_compat import (
+        attach_override_compat_attrs,
+        call_attention_fallback,
+        extract_block_preferred_attentions,
+        is_anchor_lighting_override,
+        pause_malloc_graph,
+        resolve_head_chunks,
     )
 
 logger = logging.getLogger("minimax_prefix_stream")
@@ -78,6 +94,15 @@ def _sdpa_with_lse(
 ) -> Optional[Tuple[torch.Tensor, torch.Tensor]]:
     """Return ``(out [1,h,Nq,D], lse [1,h,Nq])`` using fused CUDA kernel or exact CPU math."""
     if q.is_cuda:
+        if q.dtype in (torch.bfloat16, torch.float16):
+            try:
+                out, lse = torch.ops.aten._scaled_dot_product_flash_attention(
+                    q, k, v, 0.0, False, scale=scale
+                )[:2]
+                return out, lse.float()[..., : q.shape[2]]
+            except RuntimeError as exc:
+                if "out of memory" in str(exc).lower():
+                    raise
         try:
             out, lse = torch.ops.aten._scaled_dot_product_efficient_attention(
                 q, k, v, None, True, 0.0, False, scale=scale
@@ -174,6 +199,71 @@ def cleanse_tail_values_on_manifold(
         vp = vt[:, :, p0:p1]
         v_clean[:, :, p0:p1] = (vp.float() + (float(beta) * gate) * (v_match.float() - vp.float())).to(vp.dtype)
     return v_clean
+
+
+def cleanse_tail_kv_soft_on_manifold(
+    k: torch.Tensor,
+    v: torch.Tensor,
+    r2v_i: torch.Tensor,
+    ci_tail: torch.Tensor,
+    tau: float = DEFAULT_V210_TAIL_VC_TAU,
+    beta: float = DEFAULT_V210_TAIL_VC_BETA,
+    temp: float = 0.10,
+    topk: int = 8,
+    chunk: int = 256,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Paired ``(K, V)`` soft top-k retrieval pullback on ``ci_tail`` toward ``r2v_i``.
+
+    Pulls both ``K_tail`` and ``V_tail`` toward the same temperature-weighted top-k
+    ``Ref2V`` neighborhood with an identical confidence gate ``beta * gate`` and
+    returns ``(k_tail_clean, v_tail_clean)`` without mutating ``k`` or ``v``.
+    Uses sparse top-k gather (no dense scatter matmul) to keep VRAM and latency minimal.
+    """
+    kt = k.index_select(2, ci_tail)
+    vt = v.index_select(2, ci_tail)
+    kr = k.index_select(2, r2v_i)
+    vr = v.index_select(2, r2v_i)
+    b, hh, nt, d = kt.shape
+    nr = int(kr.shape[2])
+    if nt == 0 or nr == 0 or float(beta) <= 0.0:
+        return kt, vt
+
+    kk = max(1, min(int(topk), nr))
+    eff_temp = max(1e-3, float(temp))
+    eff_chunk = max(64, min(int(chunk), max(64, 10_000_000 // max(1, int(hh) * nr))))
+
+    k_mu = torch.cat([kt, kr], dim=2).mean(dim=2, keepdim=True)
+    use_tc = bool(kt.is_cuda and kt.dtype in (torch.bfloat16, torch.float16))
+    if use_tc:
+        kt_n_fast = F.normalize((kt - k_mu).float(), dim=-1).to(kt.dtype)
+        kr_nt_fast = F.normalize((kr - k_mu).float(), dim=-1).to(kt.dtype).transpose(-2, -1)
+    else:
+        kt_n_fast = F.normalize((kt - k_mu).float(), dim=-1)
+        kr_nt_fast = F.normalize((kr - k_mu).float(), dim=-1).transpose(-2, -1)
+
+    kr_flat = kr.contiguous().reshape(b * hh * nr, d)
+    vr_flat = vr.contiguous().reshape(b * hh * nr, d)
+    h_off = (torch.arange(b * hh, device=kt.device, dtype=torch.long) * nr).view(b, hh, 1, 1)
+
+    k_clean = kt.clone()
+    v_clean = vt.clone()
+    for p0 in range(0, nt, eff_chunk):
+        p1 = min(nt, p0 + eff_chunk)
+        sc = torch.matmul(kt_n_fast[:, :, p0:p1], kr_nt_fast)
+        top_s, top_i = sc.topk(kk, dim=-1)
+        top_s_f = top_s.float()
+        w = torch.softmax(top_s_f / eff_temp, dim=-1).unsqueeze(-1)
+        fidx = (top_i + h_off).reshape(-1)
+        k_match = (kr_flat.index_select(0, fidx).view(b, hh, p1 - p0, kk, d).float() * w).sum(dim=-2)
+        v_match = (vr_flat.index_select(0, fidx).view(b, hh, p1 - p0, kk, d).float() * w).sum(dim=-2)
+        best_s = top_s_f[..., 0]
+        gate = ((best_s - float(tau)) / 0.25).clamp(0.0, 1.0).unsqueeze(-1)
+        gamma = float(beta) * gate
+        kp = kt[:, :, p0:p1].float()
+        vp = vt[:, :, p0:p1].float()
+        k_clean[:, :, p0:p1] = (kp + gamma * (k_match - kp)).to(kt.dtype)
+        v_clean[:, :, p0:p1] = (vp + gamma * (v_match - vp)).to(vt.dtype)
+    return k_clean, v_clean
 
 
 def _scaled_tail_balanced_group(
@@ -303,6 +393,7 @@ def _split_av_rebalance_group(
     audio_pref_idx: Optional[torch.Tensor] = None,
     ref2a_bal: float = DEFAULT_V210_REF2A_BAL,
     audio_pref_scale: float = DEFAULT_V210_AUDIO_PREF_SCALE,
+    precomputed_tail_kv: Optional[Tuple[torch.Tensor, torch.Tensor]] = None,
 ) -> Optional[torch.Tensor]:
     """Exact fused-LSE split-anchor Joint-AV reweighting for one head chunk."""
     b, sz, s_len, hd = q.shape
@@ -321,28 +412,42 @@ def _split_av_rebalance_group(
         denom = torch.ones((b, sz, q1 - q0, 1), device=q.device, dtype=torch.float32)
 
         if r2v_i is not None and r2v_i.numel() > 0:
-            rk = _sdpa_with_lse(q_sub, k.index_select(2, r2v_i), v.index_select(2, r2v_i), scale)
+            kr_g = k.index_select(2, r2v_i)
+            vr_g = v.index_select(2, r2v_i)
+            rk = _sdpa_with_lse(q_sub, kr_g, vr_g, scale)
+            del kr_g, vr_g
             if rk is not None:
                 oR, lseR = rk
                 pR = torch.exp((lseR - lse_sub).clamp(max=0.0)).unsqueeze(-1)
                 dR = (r2v_bal_h - 1.0) * pR
                 num = num + dR * oR.float()
                 denom = denom + dR
+                del oR, lseR, pR, dR
 
         if ci_tail is not None and ci_tail.numel() > 0:
             kt_g = k.index_select(2, ci_tail)
             vt_g = v.index_select(2, ci_tail)
             rt = _sdpa_with_lse(q_sub, kt_g, vt_g, scale)
+            del kt_g, vt_g
             if rt is not None:
                 oT_raw, lseT = rt
                 pT = torch.exp((lseT - lse_sub).clamp(max=0.0)).unsqueeze(-1)
                 if do_tail_vc and r2v_i is not None and r2v_i.numel() > 0:
-                    vt_clean = cleanse_tail_values_on_manifold(k, v, r2v_i, ci_tail, tau=tail_vc_tau, beta=tail_vc_beta)
-                    rtc = _sdpa_with_lse(q_sub, kt_g, vt_clean, scale)
+                    # Mass-matched Paired-KV soft retrieval: pulls (K_tail, V_tail) coherently
+                    # toward verified same-scene Ref2V while locking routing mass to pT.
+                    if precomputed_tail_kv is not None:
+                        kt_clean, vt_clean = precomputed_tail_kv
+                    else:
+                        kt_clean, vt_clean = cleanse_tail_kv_soft_on_manifold(
+                            k, v, r2v_i, ci_tail, tau=tail_vc_tau, beta=tail_vc_beta
+                        )
+                    rtc = _sdpa_with_lse(q_sub, kt_clean, vt_clean, scale)
+                    del kt_clean, vt_clean
                     if rtc is not None:
                         oT_clean, _ = rtc
                         num = num + pT * (tail_scale_h * oT_clean.float() - oT_raw.float())
                         denom = denom + (tail_scale_h - 1.0) * pT
+                        del oT_clean
                     else:
                         dT = (tail_scale_h - 1.0) * pT
                         num = num + dT * oT_raw.float()
@@ -351,11 +456,15 @@ def _split_av_rebalance_group(
                     dT = (tail_scale_h - 1.0) * pT
                     num = num + dT * oT_raw.float()
                     denom = denom + dT
+                del oT_raw, lseT, pT
 
         adj_same = num / denom.clamp_min(1e-4)
 
         if char_i is not None and char_i.numel() > 0 and abs(float(char_bal) - 1.0) >= 1e-3:
-            rc = _sdpa_with_lse(q_sub, k.index_select(2, char_i), v.index_select(2, char_i), scale)
+            kc_g = k.index_select(2, char_i)
+            vc_g = v.index_select(2, char_i)
+            rc = _sdpa_with_lse(q_sub, kc_g, vc_g, scale)
+            del kc_g, vc_g
             if rc is not None:
                 oC, lseC = rc
                 pC = torch.exp((lseC - lse_sub).clamp(max=0.0)).unsqueeze(-1)
@@ -372,6 +481,7 @@ def _split_av_rebalance_group(
                         dv = diff_c[:, :, r0:r1].view(b, sz, f1 - f0, ft, hd)
                         diff_c[:, :, r0:r1] = (dv - dv.mean(dim=3, keepdim=True)).view(b, sz, r1 - r0, hd)
                 adj_same = adj_same + diff_c
+                del oC, lseC, pC, dC, adj_c, diff_c
 
         out[:, :, q0:q1] = adj_same.to(out.dtype)
 
@@ -384,21 +494,29 @@ def _split_av_rebalance_group(
             anum = ao_base.clone()
             aden = torch.ones((b, sz, aq1 - aq0, 1), device=q.device, dtype=torch.float32)
             if r2a_i is not None and r2a_i.numel() > 0 and abs(float(ref2a_bal) - 1.0) >= 1e-3:
-                ra = _sdpa_with_lse(aq_sub, k.index_select(2, r2a_i), v.index_select(2, r2a_i), scale)
+                ka_g = k.index_select(2, r2a_i)
+                va_g = v.index_select(2, r2a_i)
+                ra = _sdpa_with_lse(aq_sub, ka_g, va_g, scale)
+                del ka_g, va_g
                 if ra is not None:
                     oA, lseA = ra
                     pA = torch.exp((lseA - alse_sub).clamp(max=0.0)).unsqueeze(-1)
                     dA = (float(ref2a_bal) - 1.0) * pA
                     anum = anum + dA * oA.float()
                     aden = aden + dA
+                    del oA, lseA, pA, dA
             if audio_pref_idx is not None and audio_pref_idx.numel() > 0 and abs(float(audio_pref_scale) - 1.0) >= 1e-3:
-                rp = _sdpa_with_lse(aq_sub, k.index_select(2, audio_pref_idx), v.index_select(2, audio_pref_idx), scale)
+                kp_g = k.index_select(2, audio_pref_idx)
+                vp_g = v.index_select(2, audio_pref_idx)
+                rp = _sdpa_with_lse(aq_sub, kp_g, vp_g, scale)
+                del kp_g, vp_g
                 if rp is not None:
                     oP, lseP = rp
                     pP = torch.exp((lseP - alse_sub).clamp(max=0.0)).unsqueeze(-1)
                     dP = (float(audio_pref_scale) - 1.0) * pP
                     anum = anum + dP * oP.float()
                     aden = aden + dP
+                    del oP, lseP, pP, dP
             out[:, :, aq0:aq1] = (anum / aden.clamp_min(1e-4)).to(out.dtype)
 
     return out
@@ -445,7 +563,7 @@ def attach_midblock_attn_sink_wrapper(
 
     # When unified_split_av=True, this override subsumes blocks 31-47 cleanly (avoiding double reweighting).
     if enabled and unified_split_av:
-        while prev_ov is not None and getattr(prev_ov, "_minimax_h3_lighting_override", False):
+        while is_anchor_lighting_override(prev_ov):
             prev_ov = getattr(prev_ov, "_minimax_prev_override", None)
 
     try:
@@ -476,7 +594,9 @@ def attach_midblock_attn_sink_wrapper(
     active_blocks = early_set | mid_set | late_set
 
     call_state: Dict[str, Any] = {"block_idx": 0}
-    head_cache: Dict[int, torch.Tensor] = {}
+    block_cache: Dict[int, torch.Tensor] = {}
+    active_key = "minimax_h3_ref_lighting_active"
+    lse_disabled: Dict[str, Any] = {"flag": False}
     p_steps = int(prefix_steps)
     p_bal = float(balance)
     p_tscale = float(tail_scale)
@@ -485,10 +605,21 @@ def attach_midblock_attn_sink_wrapper(
     p_guard = max(1, int(seam_guard_steps))
     use_fast_bal = (not unified_split_av) and (abs(p_tscale - 1.0) < 1e-4) and (abs(p_atscale - 1.0) < 1e-4)
 
-    def _fallback(func, q, k, v, heads, *args, **kwargs):
-        if prev_ov is not None:
-            return prev_ov(func, q, k, v, heads, *args, **kwargs)
-        return func(q, k, v, heads, *args, **kwargs)
+    block_prefs = extract_block_preferred_attentions(cloned)
+
+    def _fallback(func, q, k, v, heads, *args, b_idx: Optional[int] = None, **kwargs):
+        return call_attention_fallback(
+            func,
+            q,
+            k,
+            v,
+            heads,
+            *args,
+            prev_override=prev_ov,
+            block_prefs=block_prefs,
+            b_idx=b_idx,
+            **kwargs,
+        )
 
     def _override(
         func, q, k, v, heads,
@@ -498,9 +629,33 @@ def attach_midblock_attn_sink_wrapper(
     ):
         t_opts = transformer_options if isinstance(transformer_options, dict) else {}
         explicit_b = t_opts.get("block_index", None)
+        layout = t_opts.get("minimax_h3_layout")
         if explicit_b is not None:
             b_idx = int(explicit_b)
         else:
+            seq_ok = (
+                layout is not None
+                and hasattr(layout, "segments")
+                and hasattr(layout, "signature")
+                and q.ndim == 4
+            )
+            if seq_ok:
+                seq_len_q = int(q.shape[2])
+                layout_len = getattr(layout, "seq_len", None)
+                if layout_len is not None and seq_len_q != int(layout_len):
+                    seq_ok = False
+                else:
+                    v_seg = next((s for s in layout.segments if s[2] == "video"), None)
+                    if v_seg is None or int(v_seg[1]) > seq_len_q:
+                        seq_ok = False
+            if not seq_ok:
+                return _fallback(
+                    func, q, k, v, heads,
+                    b_idx=None,
+                    mask=mask, attn_precision=attn_precision,
+                    skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
+                    transformer_options=transformer_options, **kw,
+                )
             b_idx = int(call_state.get("block_idx", 0))
             call_state["block_idx"] = b_idx + 1
 
@@ -510,28 +665,31 @@ def attach_midblock_attn_sink_wrapper(
             or mask is not None
             or q.ndim != 4
             or int(q.shape[0]) != 1
-            or not t_opts.get("minimax_h3_ref_lighting_active", False)
+            or not t_opts.get(active_key, False)
+            or lse_disabled.get("flag", False)
         ):
             return _fallback(
                 func, q, k, v, heads,
+                b_idx=b_idx,
                 mask=mask, attn_precision=attn_precision,
                 skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
                 transformer_options=transformer_options, **kw,
             )
 
-        layout = t_opts.get("minimax_h3_layout")
         if layout is None or not hasattr(layout, "segments") or not hasattr(layout, "signature"):
             return _fallback(
                 func, q, k, v, heads,
+                b_idx=b_idx,
                 mask=mask, attn_precision=attn_precision,
                 skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
                 transformer_options=transformer_options, **kw,
             )
         latent_t = int(layout.signature[1])
         video_seg = next((s for s in layout.segments if s[2] == "video"), None)
-        if video_seg is None or latent_t <= p_steps + p_guard or int(video_seg[1]) > int(q.shape[2]):
+        if video_seg is None or latent_t <= p_steps + p_guard or int(video_seg[1]) > int(q.shape[2]) or int(video_seg[1]) > int(k.shape[2]):
             return _fallback(
                 func, q, k, v, heads,
+                b_idx=b_idx,
                 mask=mask, attn_precision=attn_precision,
                 skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
                 transformer_options=transformer_options, **kw,
@@ -541,6 +699,7 @@ def attach_midblock_attn_sink_wrapper(
         if frame_tokens <= 0:
             return _fallback(
                 func, q, k, v, heads,
+                b_idx=b_idx,
                 mask=mask, attn_precision=attn_precision,
                 skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
                 transformer_options=transformer_options, **kw,
@@ -553,186 +712,247 @@ def attach_midblock_attn_sink_wrapper(
         if q_range[1] <= q_range[0]:
             return _fallback(
                 func, q, k, v, heads,
+                b_idx=b_idx,
                 mask=mask, attn_precision=attn_precision,
                 skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
                 transformer_options=transformer_options, **kw,
             )
 
         _, h_all, s_len, hd = q.shape
-        n_chunks = max(1, min(int(t_opts.get("minimax_head_chunks", 4) or 4), h_all))
+        n_chunks = resolve_head_chunks(t_opts, h_all, s_len)
         sizes = [h_all // n_chunks + (1 if i < h_all % n_chunks else 0) for i in range(n_chunks)]
-        out_hnd = torch.empty((1, h_all, s_len, hd), dtype=dtype, device=device)
+        out_hnd = None
+        fallback_needed = False
 
-        if unified_split_av:
-            char_i, r2v_i, r2a_i = split_ref_and_audio_segments(layout, frame_tokens, device)
-            if r2v_i is None and char_i is None and r2a_i is None:
-                return _fallback(
-                    func, q, k, v, heads,
-                    mask=mask, attn_precision=attn_precision,
-                    skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
-                    transformer_options=transformer_options, **kw,
-                )
-            is_early = b_idx in early_set
-            is_late = b_idx in late_set
-            tail_n = min(2, p_steps)
-            ci_tail = torch.arange(va + (p_steps - tail_n) * frame_tokens, va + p_steps * frame_tokens, device=device, dtype=torch.long)
-            ci_clean = torch.arange(va, va + (p_steps - tail_n) * frame_tokens, device=device, dtype=torch.long)
+        with pause_malloc_graph():
+            if unified_split_av:
+                char_i, r2v_i, r2a_i = split_ref_and_audio_segments(layout, frame_tokens, device)
+                if r2v_i is None and char_i is None and r2a_i is None:
+                    fallback_needed = True
+                else:
+                    is_early = b_idx in early_set
+                    is_late = b_idx in late_set
+                    tail_n = min(2, p_steps)
+                    ci_tail = torch.arange(va + (p_steps - tail_n) * frame_tokens, va + p_steps * frame_tokens, device=device, dtype=torch.long)
+                    ci_clean = torch.arange(va, va + (p_steps - tail_n) * frame_tokens, device=device, dtype=torch.long)
 
-            ki_role = r2v_i if (r2v_i is not None and r2v_i.numel() > 0) else char_i
-            roles_bal = None
-            if ki_role is not None and p_steps >= 3:
-                cache_key = (b_idx, h_all, int(q.shape[2]))
-                cached = head_cache.get(cache_key)
-                if cached is None or cached.device != device or int(cached.shape[1]) != h_all:
-                    cached = _classify_head_forcing_balances(
-                        q, k, v, ki_role, ci_tail, ci_clean, q_range,
-                        anchor_bal=2.0, memory_bal=1.5, local_bal=1.0,
-                    )
-                    head_cache[cache_key] = cached
-                roles_bal = cached
+                    ki_role = r2v_i if (r2v_i is not None and r2v_i.numel() > 0) else char_i
+                    roles_bal = None
+                    if ki_role is not None and p_steps >= 3:
+                        cached = block_cache.get(b_idx)
+                        if cached is None or cached.device != device or int(cached.shape[1]) != h_all:
+                            cached = _classify_head_forcing_balances(
+                                q, k, v, ki_role, ci_tail, ci_clean, q_range,
+                                anchor_bal=2.0, memory_bal=1.5, local_bal=1.0,
+                            )
+                            block_cache[b_idx] = cached
+                        roles_bal = cached
 
-            base_r2v = ref2v_bal_early if is_early else (ref2v_bal_late if is_late else ref2v_bal_mid)
-            base_ts = tail_scale_early if is_early else (tail_scale_late if is_late else tail_scale_mid)
-            if roles_bal is not None:
-                is_anc = roles_bal > 1.75
-                is_mem = (roles_bal > 1.25) & (~is_anc)
-                r2v_b_h = torch.where(
-                    is_anc, torch.full_like(roles_bal, base_r2v * 1.25),
-                    torch.where(is_mem, torch.full_like(roles_bal, base_r2v), torch.full_like(roles_bal, 1.06)),
-                )
-                ts_h = torch.where(
-                    is_anc, torch.full_like(roles_bal, base_ts),
-                    torch.where(is_mem, torch.full_like(roles_bal, 0.5 * (1.0 + base_ts)), torch.full_like(roles_bal, 1.0)),
-                )
+                    base_r2v = ref2v_bal_early if is_early else (ref2v_bal_late if is_late else ref2v_bal_mid)
+                    base_ts = tail_scale_early if is_early else (tail_scale_late if is_late else tail_scale_mid)
+                    if roles_bal is not None:
+                        is_anc = roles_bal > 1.75
+                        is_mem = (roles_bal > 1.25) & (~is_anc)
+                        r2v_b_h = torch.where(
+                            is_anc, torch.full_like(roles_bal, base_r2v * 1.25),
+                            torch.where(is_mem, torch.full_like(roles_bal, base_r2v), torch.full_like(roles_bal, 1.06)),
+                        )
+                        ts_h = torch.where(
+                            is_anc, torch.full_like(roles_bal, base_ts),
+                            torch.where(is_mem, torch.full_like(roles_bal, 0.5 * (1.0 + base_ts)), torch.full_like(roles_bal, 1.0)),
+                        )
+                    else:
+                        r2v_b_h = torch.full((1, h_all, 1, 1), base_r2v, device=device, dtype=torch.float32)
+                        ts_h = torch.full((1, h_all, 1, 1), base_ts, device=device, dtype=torch.float32)
+
+                    a_q_range = None
+                    a_pref_idx = None
+                    if (
+                        not is_early
+                        and r2a_i is not None
+                        and r2a_i.numel() > 0
+                        and (abs(float(ref2a_bal) - 1.0) >= 1e-3 or abs(float(audio_pref_scale) - 1.0) >= 1e-3)
+                    ):
+                        aud_seg = next((s for s in layout.segments if s[2] == "audio"), None)
+                        if aud_seg is not None:
+                            aa, ab, _ = aud_seg
+                            a_len = ab - aa
+                            a_pref = int(round(a_len * (p_steps / float(latent_t))))
+                            a_guard = max(2, int(round(a_len * (p_guard / float(latent_t)))))
+                            if a_pref >= 4 and a_pref + a_guard < a_len:
+                                a_q_range = (aa + a_pref + a_guard, ab)
+                                a_pref_idx = torch.arange(aa, aa + a_pref, device=device, dtype=torch.long)
+
+                    do_tvc = (not is_early) and float(tail_vc_beta) > 0.0 and r2v_i is not None and r2v_i.numel() > 0
+                    tail_kv_all = None
+                    if do_tvc and ci_tail.numel() > 0:
+                        tail_kv_all = cleanse_tail_kv_soft_on_manifold(
+                            k, v, r2v_i, ci_tail, tau=tail_vc_tau, beta=tail_vc_beta
+                        )
+                    if n_chunks > 1:
+                        out_hnd = torch.empty((1, h_all, s_len, hd), dtype=dtype, device=device)
+                    hs = 0
+                    for sz in sizes:
+                        he = hs + sz
+                        pre_kv = None
+                        if tail_kv_all is not None:
+                            pre_kv = tail_kv_all if n_chunks == 1 else (tail_kv_all[0][:, hs:he], tail_kv_all[1][:, hs:he])
+                        o_g = _split_av_rebalance_group(
+                            q[:, hs:he], k[:, hs:he], v[:, hs:he],
+                            r2v_i=r2v_i, char_i=char_i, ci_tail=ci_tail,
+                            r2v_bal_h=r2v_b_h[:, hs:he], tail_scale_h=ts_h[:, hs:he],
+                            char_bal=char_bal, q_range=q_range, frame_tokens=frame_tokens,
+                            do_tail_vc=do_tvc, tail_vc_beta=tail_vc_beta, tail_vc_tau=tail_vc_tau,
+                            audio_q_range=a_q_range, r2a_i=r2a_i, audio_pref_idx=a_pref_idx,
+                            ref2a_bal=ref2a_bal, audio_pref_scale=audio_pref_scale,
+                            precomputed_tail_kv=pre_kv,
+                        )
+                        if o_g is None:
+                            lse_disabled["flag"] = True
+                            fallback_needed = True
+                            break
+                        if n_chunks == 1:
+                            out_hnd = o_g if o_g.dtype == dtype else o_g.to(dtype)
+                        else:
+                            out_hnd[:, hs:he] = o_g.to(dtype)
+                        del o_g
+                        hs = he
+                    del tail_kv_all
             else:
-                r2v_b_h = torch.full((1, h_all, 1, 1), base_r2v, device=device, dtype=torch.float32)
-                ts_h = torch.full((1, h_all, 1, 1), base_ts, device=device, dtype=torch.float32)
+                # Legacy v2.9.0 path (preserved for unit tests & explicit mid-block only calls)
+                sink_conds = t_opts.get("minimax_h3_sink_cond_indices")
+                ki = _collect_ref_and_sink_indices(layout, sink_conds, device=device)
+                if ki is None or ki.numel() == 0:
+                    fallback_needed = True
+                else:
+                    dc_retain = 1.0 if _has_root_sink_anchor(layout, sink_conds) else 0.0
+                    ci = torch.arange(va, va + p_steps * frame_tokens, device=device, dtype=torch.long)
+                    if n_chunks > 1:
+                        out_hnd = torch.empty((1, h_all, s_len, hd), dtype=dtype, device=device)
+                    hs = 0
+                    if use_fast_bal:
+                        for sz in sizes:
+                            he = hs + sz
+                            o_g = _balanced_attention_group(
+                                q[:, hs:he], k[:, hs:he], v[:, hs:he], ki, ci, p_bal,
+                                q_range=q_range, dc_retain=dc_retain, frame_tokens=frame_tokens,
+                            )
+                            if o_g is None:
+                                lse_disabled["flag"] = True
+                                fallback_needed = True
+                                break
+                            if n_chunks == 1:
+                                out_hnd = o_g if o_g.dtype == dtype else o_g.to(dtype)
+                            else:
+                                out_hnd[:, hs:he] = o_g.to(dtype)
+                            del o_g
+                            hs = he
+                    else:
+                        tail_n = min(p_tsteps, p_steps)
+                        ci_tail = torch.arange(va + (p_steps - tail_n) * frame_tokens, va + p_steps * frame_tokens, device=device, dtype=torch.long)
+                        ci_mem = torch.arange(va, va + (p_steps - tail_n) * frame_tokens, device=device, dtype=torch.long)
+                        ai_tail = None
+                        a_q_range = None
+                        cond_aud_idx = None
+                        if abs(p_atscale - 1.0) >= 1e-4:
+                            aud_seg = next((s for s in layout.segments if s[2] == "audio"), None)
+                            if aud_seg is not None:
+                                aa, ab, _ = aud_seg
+                                a_len = ab - aa
+                                a_pref = int(round(a_len * (p_steps / float(latent_t))))
+                                a_tail = max(1, int(round(a_len * (tail_n / float(latent_t)))))
+                                a_guard = max(1, int(round(a_len * (p_guard / float(latent_t)))))
+                                if a_pref >= 2 and a_pref + a_guard < a_len:
+                                    ai_tail = torch.arange(aa + max(0, a_pref - a_tail), aa + a_pref, device=device, dtype=torch.long)
+                                    a_q_range = (aa + a_pref + a_guard, ab)
+                                    c_segs = [
+                                        torch.arange(s[0], s[1], device=device, dtype=torch.long)
+                                        for s in layout.segments if s[2] in ("ref_audio", "cond_audio")
+                                    ]
+                                    if c_segs:
+                                        cond_aud_idx = torch.cat(c_segs, dim=0)
+                        for sz in sizes:
+                            he = hs + sz
+                            o_g = _scaled_tail_balanced_group(
+                                q[:, hs:he], k[:, hs:he], v[:, hs:he], ki, ci_mem, ci_tail,
+                                balance=p_bal, tail_scale=p_tscale, q_range=q_range,
+                                dc_retain=dc_retain, frame_tokens=frame_tokens,
+                                audio_q_range=a_q_range, audio_ki=cond_aud_idx, audio_tail=ai_tail,
+                                audio_bal=(1.25 if cond_aud_idx is not None else 1.0),
+                                audio_tail_scale=p_atscale,
+                            )
+                            if o_g is None:
+                                lse_disabled["flag"] = True
+                                fallback_needed = True
+                                break
+                            if n_chunks == 1:
+                                out_hnd = o_g if o_g.dtype == dtype else o_g.to(dtype)
+                            else:
+                                out_hnd[:, hs:he] = o_g.to(dtype)
+                            del o_g
+                            hs = he
 
-            a_q_range = None
-            a_pref_idx = None
-            if (
-                not is_early
-                and r2a_i is not None
-                and r2a_i.numel() > 0
-                and (abs(float(ref2a_bal) - 1.0) >= 1e-3 or abs(float(audio_pref_scale) - 1.0) >= 1e-3)
-            ):
-                aud_seg = next((s for s in layout.segments if s[2] == "audio"), None)
-                if aud_seg is not None:
-                    aa, ab, _ = aud_seg
-                    a_len = ab - aa
-                    a_pref = int(round(a_len * (p_steps / float(latent_t))))
-                    a_guard = max(2, int(round(a_len * (p_guard / float(latent_t)))))
-                    if a_pref >= 4 and a_pref + a_guard < a_len:
-                        a_q_range = (aa + a_pref + a_guard, ab)
-                        a_pref_idx = torch.arange(aa, aa + a_pref, device=device, dtype=torch.long)
-
-            do_tvc = (not is_early) and float(tail_vc_beta) > 0.0 and r2v_i is not None and r2v_i.numel() > 0
-            hs = 0
-            for sz in sizes:
-                he = hs + sz
-                o_g = _split_av_rebalance_group(
-                    q[:, hs:he], k[:, hs:he], v[:, hs:he],
-                    r2v_i=r2v_i, char_i=char_i, ci_tail=ci_tail,
-                    r2v_bal_h=r2v_b_h[:, hs:he], tail_scale_h=ts_h[:, hs:he],
-                    char_bal=char_bal, q_range=q_range, frame_tokens=frame_tokens,
-                    do_tail_vc=do_tvc, tail_vc_beta=tail_vc_beta, tail_vc_tau=tail_vc_tau,
-                    audio_q_range=a_q_range, r2a_i=r2a_i, audio_pref_idx=a_pref_idx,
-                    ref2a_bal=ref2a_bal, audio_pref_scale=audio_pref_scale,
-                )
-                if o_g is None:
-                    return _fallback(
-                        func, q, k, v, heads,
-                        mask=mask, attn_precision=attn_precision,
-                        skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
-                        transformer_options=transformer_options, **kw,
-                    )
-                out_hnd[:, hs:he] = o_g.to(dtype)
-                hs = he
-            if skip_output_reshape:
-                return out_hnd
-            return out_hnd.transpose(1, 2).reshape(1, s_len, h_all * hd)
-
-        # Legacy v2.9.0 path (preserved for unit tests & explicit mid-block only calls)
-        sink_conds = t_opts.get("minimax_h3_sink_cond_indices")
-        ki = _collect_ref_and_sink_indices(layout, sink_conds, device=device)
-        if ki is None or ki.numel() == 0:
+        if fallback_needed or out_hnd is None:
             return _fallback(
                 func, q, k, v, heads,
+                b_idx=b_idx,
                 mask=mask, attn_precision=attn_precision,
                 skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
                 transformer_options=transformer_options, **kw,
             )
-        dc_retain = 1.0 if _has_root_sink_anchor(layout, sink_conds) else 0.0
-        ci = torch.arange(va, va + p_steps * frame_tokens, device=device, dtype=torch.long)
-        hs = 0
-        if use_fast_bal:
-            for sz in sizes:
-                he = hs + sz
-                o_g = _balanced_attention_group(
-                    q[:, hs:he], k[:, hs:he], v[:, hs:he], ki, ci, p_bal,
-                    q_range=q_range, dc_retain=dc_retain, frame_tokens=frame_tokens,
-                )
-                if o_g is None:
-                    return _fallback(
-                        func, q, k, v, heads,
-                        mask=mask, attn_precision=attn_precision,
-                        skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
-                        transformer_options=transformer_options, **kw,
-                    )
-                out_hnd[:, hs:he] = o_g.to(dtype)
-                hs = he
-        else:
-            tail_n = min(p_tsteps, p_steps)
-            ci_tail = torch.arange(va + (p_steps - tail_n) * frame_tokens, va + p_steps * frame_tokens, device=device, dtype=torch.long)
-            ci_mem = torch.arange(va, va + (p_steps - tail_n) * frame_tokens, device=device, dtype=torch.long)
-            ai_tail = None
-            a_q_range = None
-            cond_aud_idx = None
-            if abs(p_atscale - 1.0) >= 1e-4:
-                aud_seg = next((s for s in layout.segments if s[2] == "audio"), None)
-                if aud_seg is not None:
-                    aa, ab, _ = aud_seg
-                    a_len = ab - aa
-                    a_pref = int(round(a_len * (p_steps / float(latent_t))))
-                    a_tail = max(1, int(round(a_len * (tail_n / float(latent_t)))))
-                    a_guard = max(1, int(round(a_len * (p_guard / float(latent_t)))))
-                    if a_pref >= 2 and a_pref + a_guard < a_len:
-                        ai_tail = torch.arange(aa + max(0, a_pref - a_tail), aa + a_pref, device=device, dtype=torch.long)
-                        a_q_range = (aa + a_pref + a_guard, ab)
-                        c_segs = [
-                            torch.arange(s[0], s[1], device=device, dtype=torch.long)
-                            for s in layout.segments if s[2] in ("ref_audio", "cond_audio")
-                        ]
-                        if c_segs:
-                            cond_aud_idx = torch.cat(c_segs, dim=0)
-            for sz in sizes:
-                he = hs + sz
-                o_g = _scaled_tail_balanced_group(
-                    q[:, hs:he], k[:, hs:he], v[:, hs:he], ki, ci_mem, ci_tail,
-                    balance=p_bal, tail_scale=p_tscale, q_range=q_range,
-                    dc_retain=dc_retain, frame_tokens=frame_tokens,
-                    audio_q_range=a_q_range, audio_ki=cond_aud_idx, audio_tail=ai_tail,
-                    audio_bal=(1.25 if cond_aud_idx is not None else 1.0),
-                    audio_tail_scale=p_atscale,
-                )
-                if o_g is None:
-                    return _fallback(
-                        func, q, k, v, heads,
-                        mask=mask, attn_precision=attn_precision,
-                        skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape,
-                        transformer_options=transformer_options, **kw,
-                    )
-                out_hnd[:, hs:he] = o_g.to(dtype)
-                hs = he
 
         if skip_output_reshape:
             return out_hnd
         return out_hnd.transpose(1, 2).reshape(1, s_len, h_all * hd)
 
+    def _passthrough_pred(q, k, v, heads, kwargs):
+        t_opts = kwargs.get("transformer_options")
+        t_opts = t_opts if isinstance(t_opts, dict) else {}
+        explicit_b = t_opts.get("block_index", None)
+        if explicit_b is not None:
+            b_idx = int(explicit_b)
+            seq_ok = True
+        else:
+            layout = t_opts.get("minimax_h3_layout")
+            seq_ok = (
+                layout is not None
+                and hasattr(layout, "segments")
+                and hasattr(layout, "signature")
+                and q.ndim == 4
+            )
+            if seq_ok:
+                seq_len_q = int(q.shape[2])
+                layout_len = getattr(layout, "seq_len", None)
+                if layout_len is not None and seq_len_q != int(layout_len):
+                    seq_ok = False
+                else:
+                    v_seg = next((s for s in layout.segments if s[2] == "video"), None)
+                    if v_seg is None or int(v_seg[1]) > seq_len_q:
+                        seq_ok = False
+            b_idx = int(call_state.get("block_idx", 0)) if seq_ok else None
+        is_pt = (
+            b_idx is None
+            or b_idx not in active_blocks
+            or not kwargs.get("skip_reshape", False)
+            or kwargs.get("mask", None) is not None
+            or q.ndim != 4
+            or int(q.shape[0]) != 1
+            or not t_opts.get(active_key, False)
+            or lse_disabled.get("flag", False)
+        )
+        if is_pt and explicit_b is None and seq_ok:
+            call_state["block_idx"] = b_idx + 1
+        return is_pt, b_idx
+
     _override._minimax_h3_midblock_override = True
+    _override._minimax_h3_lighting_override = True
     _override._minimax_prev_override = prev_ov
-    if prev_ov is not None and hasattr(prev_ov, "is_dense_step"):
-        _override.is_dense_step = prev_ov.is_dense_step
+    attach_override_compat_attrs(
+        _override,
+        prev_ov,
+        block_prefs=block_prefs,
+        passthrough_predicate=_passthrough_pred,
+    )
 
     def _reset_wrapper(executor, *args, **kwargs):
         call_state["block_idx"] = 0

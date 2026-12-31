@@ -17,20 +17,24 @@ try:
         latent_steps_to_pixel_frames,
         pixel_frames_to_latent_steps,
     )
-    from ..engine.clip_bin_manager import get_merge_parents, list_projects, load_clip_asset, load_project_index
+    from ..engine.clip_bin_manager import get_merge_parents, is_ancestor_clip, list_projects, load_clip_asset, load_project_index
     from .native_masked_av import latent_boundaries
     from .seam_protector import _standardize_image_tensor, _standardize_audio_dict, fit_audio_length
     from .audio_sync import align_audio_waveform_to_windows
+    from .loop_seam import blend_loop_audio, repair_loop_video
+    from .loop_ring_refine import refine_closed_loop_ring_seam
 except (ImportError, ValueError):
     from engine.h3_grid import (
         FRAME_PER_TOKEN,
         latent_steps_to_pixel_frames,
         pixel_frames_to_latent_steps,
     )
-    from engine.clip_bin_manager import get_merge_parents, list_projects, load_clip_asset, load_project_index
+    from engine.clip_bin_manager import get_merge_parents, is_ancestor_clip, list_projects, load_clip_asset, load_project_index
     from pipeline.native_masked_av import latent_boundaries
     from pipeline.seam_protector import _standardize_image_tensor, _standardize_audio_dict, fit_audio_length
     from pipeline.audio_sync import align_audio_waveform_to_windows
+    from pipeline.loop_seam import blend_loop_audio, repair_loop_video
+    from pipeline.loop_ring_refine import refine_closed_loop_ring_seam
 
 logger = logging.getLogger("minimax_prefix_stream")
 
@@ -571,6 +575,7 @@ def load_tail_connect_context(
 
     return {
         "mode": "tail_connect",
+        "is_loop": is_ancestor_clip(by_id, left_id, rejoin_id, same_scene=True),
         "right_video": rv[:, :, right_skip:right_skip + right_steps].clone(),
         "right_audio": ra[..., right_skip_ticks:right_skip_ticks + right_ticks].clone(),
         "right_frames": right_frames,
@@ -693,6 +698,13 @@ def _decode_contiguous_scene_slice(
     audio_chunk_core_ticks: int = DEFAULT_AUDIO_CHUNK_CORE_TICKS,
     audio_chunk_halo_ticks: int = DEFAULT_AUDIO_CHUNK_HALO_TICKS,
     global_audio_normalize: bool = True,
+    allow_loop: bool = True,
+    repair_loop_seam: bool = False,
+    ring_seam_model: Optional[Any] = None,
+    ring_seam_positive: Optional[Any] = None,
+    ring_seam_denoise: float = 0.0,
+    ring_seam_steps: int = 4,
+    ring_seam_seed: int = 0,
 ) -> Tuple[torch.Tensor, Optional[Dict[str, Any]], Dict[str, Any]]:
     """Decode one contiguous same-scene chain `[scene_start_idx:]` with optional leading & trailing Halo."""
     effective_start_idx = scene_start_idx
@@ -759,12 +771,18 @@ def _decode_contiguous_scene_slice(
 
     target_total_video_frames = int(summary["total_video_frames"])
     target_total_audio_ticks = int(summary["total_audio_ticks"])
+    decode_lead_crop_frames = lead_crop_frames
+    decode_lead_crop_audio_ticks = lead_crop_audio_ticks
+    decode_total_v_frames = target_total_video_frames
+    decode_total_a_ticks = target_total_audio_ticks
 
     scene_end_clip_id = scene_chain[-1].get("clip_id", "")
     lead_halo_v_frames = 0
     lead_halo_a_ticks = 0
     tail_halo_v_steps = 0
     tail_halo_a_ticks = 0
+    closed_loop = False
+    ring_seam_info: Dict[str, Any] = {"applied": False}
     if use_context_halo and allow_trailing_halo and resolved_project and scene_end_clip_id:
         idx_data = load_project_index(resolved_project)
         clips_list = idx_data.get("clips", [])
@@ -780,7 +798,11 @@ def _decode_contiguous_scene_slice(
                 or int(c.get("parent_end_steps") or 0) >= end_clip_raw_steps
             )
         ]
-        if children:
+        end_meta = clips_by_id.get(scene_end_clip_id) or {}
+        rejoin_id = str(end_meta.get("bridge_rejoin_clip_id") or "").strip()
+        # An explicit loop target takes precedence over later continuations of the same take.
+        loop_target = bool(allow_loop and rejoin_id and rejoin_id == scene_chain[scene_start_idx].get("clip_id"))
+        if children and not loop_target:
             children.sort(
                 key=lambda c: (int(c.get("rating", 3)), str(c.get("created_at") or c.get("clip_id", ""))),
                 reverse=True,
@@ -820,8 +842,6 @@ def _decode_contiguous_scene_slice(
                 logger.warning("[Lineage Decode] Skipping trailing Halo from child clip: %s", exc)
         else:
             # Closed-loop / bridge-rejoin trailing (and self-loop leading) VAE Context Halo
-            end_meta = clips_by_id.get(scene_end_clip_id) or {}
-            rejoin_id = str(end_meta.get("bridge_rejoin_clip_id") or "").strip()
             if rejoin_id and rejoin_id in clips_by_id:
                 try:
                     rj_entry = clips_by_id[rejoin_id]
@@ -843,50 +863,92 @@ def _decode_contiguous_scene_slice(
                         if (rj_start + rj_skip) % 5 == (int(combined_v.shape[2]) % 5):
                             base_v_steps = int(combined_v.shape[2])
                             is_self_loop = (
-                                rejoin_id == scene_chain[0].get("clip_id", "")
-                                and effective_start_idx == 0
-                                and lead_crop_frames == 0
+                                loop_target
                                 and base_v_steps >= 10
                                 and base_v_steps % 5 == 0
-                                and rj_skip == 0
+                                and (rj_start + rj_skip) % 5 == 0
+                                and (target_total_video_frames - lead_crop_frames) % 17 == 0
+                                and (lead_crop_frames == 0 or lead_crop_frames % 17 == 0)
+                                and scene_chain[scene_start_idx].get("minimax_import_tail_frames") is None
                             )
                             lead_halo_v_tensor = None
                             lead_halo_a_tensor = None
+                            body_v_start = (lead_crop_frames // 17) * 5 if lead_crop_frames > 0 else 0
+                            body_a_start = max(0, int(lead_crop_audio_ticks))
+                            if is_self_loop and body_v_start > 0:
+                                combined_v = combined_v[:, :, body_v_start:].contiguous()
+                                decode_total_v_frames = max(0, decode_total_v_frames - lead_crop_frames)
+                                decode_lead_crop_frames = 0
+                                body_v_start = 0
+                                if combined_a is not None and body_a_start > 0 and body_a_start < int(combined_a.shape[-1]):
+                                    combined_a = combined_a[..., body_a_start:].contiguous()
+                                    decode_total_a_ticks = max(0, decode_total_a_ticks - body_a_start)
+                                    decode_lead_crop_audio_ticks = 0
+                                    body_a_start = 0
+                            if (
+                                is_self_loop
+                                and ring_seam_model is not None
+                                and ring_seam_positive is not None
+                                and float(ring_seam_denoise or 0.0) > 0.0
+                            ):
+                                combined_v, combined_a, ring_seam_info = refine_closed_loop_ring_seam(
+                                    combined_v,
+                                    combined_a,
+                                    body_v_start=body_v_start,
+                                    body_a_start=body_a_start,
+                                    model=ring_seam_model,
+                                    positive=ring_seam_positive,
+                                    denoise=float(ring_seam_denoise),
+                                    steps=int(ring_seam_steps),
+                                    seed=int(ring_seam_seed),
+                                )
+                            pending_lead_v_frames = 0
                             if is_self_loop:
                                 take_lead_v = 5
                                 lead_halo_v_tensor = combined_v[:, :, -take_lead_v:].clone()
-                                lead_halo_v_frames = latent_steps_to_pixel_frames(take_lead_v)
-                                if combined_a is not None and int(combined_a.shape[-1]) > 0:
+                                pending_lead_v_frames = latent_steps_to_pixel_frames(take_lead_v)
+                                if combined_a is not None and rj_a is not None and int(combined_a.shape[-1]) > 0:
                                     take_lead_a = min(
                                         int(audio_chunk_halo_ticks),
                                         int(combined_a.shape[-1]),
-                                        max(1, int(round(lead_halo_v_frames * AUDIO_HZ / FPS))),
+                                        max(1, int(round(pending_lead_v_frames * AUDIO_HZ / FPS))),
                                     )
                                     lead_halo_a_tensor = combined_a[..., -take_lead_a:].clone()
-                                    lead_halo_a_ticks = take_lead_a
 
                             avail_v = int(rj_v.shape[2]) - rj_skip
                             take_v = min(5, avail_v)
                             if take_v > 0:
-                                halo_v = rj_v[:, :, rj_skip:rj_skip + take_v].to(combined_v)
+                                if ring_seam_info.get("applied") and body_v_start + take_v <= int(combined_v.shape[2]):
+                                    halo_v = combined_v[:, :, body_v_start:body_v_start + take_v].clone()
+                                else:
+                                    halo_v = rj_v[:, :, rj_skip:rj_skip + take_v].to(combined_v)
                                 if lead_halo_v_tensor is not None:
                                     combined_v = torch.cat([lead_halo_v_tensor, combined_v, halo_v], dim=2)
+                                    lead_halo_v_frames = pending_lead_v_frames
                                 else:
                                     combined_v = torch.cat([combined_v, halo_v], dim=2)
                                 tail_halo_v_steps = take_v
                             if combined_a is not None and rj_a is not None:
                                 rj_skip_a = int(round(rj_ov_frames * AUDIO_HZ / FPS))
+                                if rj_skip and rj_meta.get("minimax_prefix_audio_ticks"):
+                                    rj_skip_a = int(rj_meta["minimax_prefix_audio_ticks"])
                                 avail_a = int(rj_a.shape[-1]) - rj_skip_a
                                 take_a = min(int(audio_chunk_halo_ticks), avail_a)
                                 if take_a > 0:
-                                    halo_a = rj_a[..., rj_skip_a:rj_skip_a + take_a].to(combined_a)
+                                    if ring_seam_info.get("applied") and body_a_start + take_a <= int(combined_a.shape[-1]):
+                                        halo_a = combined_a[..., body_a_start:body_a_start + take_a].clone()
+                                    else:
+                                        halo_a = rj_a[..., rj_skip_a:rj_skip_a + take_a].to(combined_a)
                                     if lead_halo_a_tensor is not None:
                                         combined_a = torch.cat([lead_halo_a_tensor, combined_a, halo_a], dim=-1)
+                                        lead_halo_a_ticks = int(lead_halo_a_tensor.shape[-1])
                                     else:
                                         combined_a = torch.cat([combined_a, halo_a], dim=-1)
                                     tail_halo_a_ticks = take_a
                                 elif lead_halo_a_tensor is not None:
                                     combined_a = torch.cat([lead_halo_a_tensor, combined_a], dim=-1)
+                                    lead_halo_a_ticks = int(lead_halo_a_tensor.shape[-1])
+                            closed_loop = bool(is_self_loop and tail_halo_v_steps)
                             logger.info(
                                 "[Lineage Decode] Applied %s Halo from bridge_rejoin '%s' (lead=%df, tail=%d steps).",
                                 "closed-loop" if is_self_loop else "bridge-rejoin",
@@ -898,8 +960,8 @@ def _decode_contiguous_scene_slice(
                     logger.warning("[Lineage Decode] Skipping bridge-rejoin Halo: %s", exc)
 
     images = decode_video_continuous(video_vae, combined_v)
-    keep_frames = max(0, target_total_video_frames - lead_crop_frames)
-    v_start = lead_halo_v_frames + lead_crop_frames
+    keep_frames = max(0, decode_total_v_frames - decode_lead_crop_frames)
+    v_start = lead_halo_v_frames + decode_lead_crop_frames
     images = images[v_start:v_start + keep_frames]
 
     audio_out: Optional[Dict[str, Any]] = None
@@ -912,13 +974,16 @@ def _decode_contiguous_scene_slice(
             global_normalize=bool(global_audio_normalize),
         )
         wav = audio_out["waveform"]
-        total_decoded_ticks = lead_halo_a_ticks + target_total_audio_ticks + tail_halo_a_ticks
+        total_decoded_ticks = lead_halo_a_ticks + decode_total_a_ticks + tail_halo_a_ticks
         if total_decoded_ticks > 0:
             spt = wav.shape[-1] / float(total_decoded_ticks)
-            a_start = int(round((lead_halo_a_ticks + lead_crop_audio_ticks) * spt))
-            a_keep = int(round(max(0, target_total_audio_ticks - lead_crop_audio_ticks) * spt))
-            cropped = wav[..., a_start:a_start + a_keep]
+            a_start = int(round((lead_halo_a_ticks + decode_lead_crop_audio_ticks) * spt))
+            a_keep = int(round(max(0, decode_total_a_ticks - decode_lead_crop_audio_ticks) * spt))
             sr = int(audio_out.get("sample_rate", 32000))
+            if repair_loop_seam and closed_loop and lead_halo_a_ticks and tail_halo_a_ticks:
+                cropped = blend_loop_audio(wav, a_start, a_start + a_keep, sr)
+            else:
+                cropped = wav[..., a_start:a_start + a_keep]
             exact_samples = int(round(int(images.shape[0]) / FPS * sr))
             win_v_frames: List[int] = []
             win_a_ticks: List[int] = []
@@ -946,7 +1011,7 @@ def _decode_contiguous_scene_slice(
                 cum_a += wa
                 max_drift_ticks = max(max_drift_ticks, abs(float(cum_a) - float(cum_f) * AUDIO_HZ / FPS))
             if (
-                max_drift_ticks > 0.6
+                (max_drift_ticks > 0.6 or (closed_loop and cropped.shape[-1] != exact_samples))
                 and exact_samples > 0
                 and cropped.shape[-1] > 1
                 and sum(win_v_frames) == int(images.shape[0])
@@ -956,7 +1021,7 @@ def _decode_contiguous_scene_slice(
                     cropped, win_v_frames, win_a_ticks, sample_rate=sr, fps=FPS
                 )
                 logger.info(
-                    "[Lineage Decode] Applied legacy piecewise audio-sync alignment "
+                    "[Lineage Decode] Applied piecewise audio-sync alignment "
                     "(max_drift=%.2f ticks / %.1fms -> <1ms).",
                     max_drift_ticks,
                     max_drift_ticks * 1000.0 / AUDIO_HZ,
@@ -966,6 +1031,7 @@ def _decode_contiguous_scene_slice(
             audio_out["waveform"] = cropped
 
     first = scene_chain[0]
+    loop_repaired = repair_loop_seam and closed_loop and repair_loop_video(images)
     if scene_start_idx == 0 and first.get("minimax_import_tail_frames") is not None:
         full = latent_steps_to_pixel_frames(_extract_av_tensors(first)[0].shape[2])
         kept = int(summary["windows"][0]["kept_video_frames"])
@@ -983,6 +1049,10 @@ def _decode_contiguous_scene_slice(
         "lead_halo_video_frames": lead_halo_v_frames,
         "tail_halo_video_steps": tail_halo_v_steps,
         "tail_halo_audio_ticks": tail_halo_a_ticks,
+        "closed_loop": closed_loop,
+        "loop_video_repaired": loop_repaired,
+        "ring_seam_refined": bool(ring_seam_info.get("applied")),
+        "ring_seam_info": ring_seam_info,
         "output_frames": int(images.shape[0]),
     })
     return images, audio_out, report_info
@@ -1081,6 +1151,12 @@ def decode_clip_bin_lineage_range(
     replacement_clip_id: str = "",
     merge_clip_id: str = "",
     merge_choices: Optional[Dict[str, str]] = None,
+    repair_loop_seam: bool = False,
+    ring_seam_model: Optional[Any] = None,
+    ring_seam_positive: Optional[Any] = None,
+    ring_seam_denoise: float = 0.0,
+    ring_seam_steps: int = 4,
+    ring_seam_seed: int = 0,
 ) -> Tuple[torch.Tensor, Optional[Dict[str, Any]], Dict[str, Any]]:
     """Stitches and continuously decodes a full lineage, sub-range, or single clip.
 
@@ -1150,6 +1226,8 @@ def decode_clip_bin_lineage_range(
                 scene_chain=scene_chain,
                 scene_start_idx=local_start,
                 allow_trailing_halo=allow_tail,
+                allow_loop=len(active_scenes) == 1,
+                repair_loop_seam=repair_loop_seam,
                 resolved_project=resolved_project,
                 video_vae=video_vae,
                 audio_vae=audio_vae,
@@ -1159,6 +1237,11 @@ def decode_clip_bin_lineage_range(
                 audio_chunk_core_ticks=audio_chunk_core_ticks,
                 audio_chunk_halo_ticks=audio_chunk_halo_ticks,
                 global_audio_normalize=global_audio_normalize,
+                ring_seam_model=ring_seam_model if allow_tail else None,
+                ring_seam_positive=ring_seam_positive if allow_tail else None,
+                ring_seam_denoise=ring_seam_denoise if allow_tail else 0.0,
+                ring_seam_steps=ring_seam_steps,
+                ring_seam_seed=ring_seam_seed,
             )
         )
 
@@ -1191,6 +1274,106 @@ def decode_video_continuous(video_vae: Any, video_latent: torch.Tensor) -> torch
         )
     images = video_vae.decode(video_latent)
     return _standardize_image_tensor(images)
+
+
+def measure_loop_join(video_vae, video, boundary, *, check_tail_snap: bool = False):
+    """Decode the H3 groups spanning a join and measure temporal, snap, hold, and color discontinuity."""
+    # Start at phase zero and retain one preceding group for the decoder blend.
+    group = boundary - boundary % 5
+    pre_steps = 10 if check_tail_snap else 5
+    start = max(0, group - pre_steps)
+    stop = min(video.shape[2], group + 7)
+    frames = decode_video_continuous(video_vae, video[:, :, start:stop].contiguous())
+    cut = latent_steps_to_pixel_frames(boundary - start)
+    if cut < 2 or len(frames) < cut + 2:
+        raise ValueError("Loop comparison requires at least two frames on each side of both joins.")
+    lo = max(0, cut - (12 if check_tail_snap else 5))
+    hi = min(len(frames), cut + 5)
+    window = frames[lo:hi, ..., :3].float()
+    center = cut - lo - 1
+    change = window.diff(dim=0)
+    jump = change[center]
+    predicted = (change[center - 1] + change[center + 1]) * 0.5
+    error = jump - predicted
+    # Penalize flashes, abrupt trajectory changes, isolated held frames, color steps, and tail snaps.
+    speed = change.abs().mean(dim=(1, 2, 3))
+    neighbors = torch.cat((speed[:center], speed[center + 1:]))
+    med_speed = float(neighbors.median().item()) if neighbors.numel() > 0 else float(speed[center].item())
+    mismatch = abs(float(speed[center].item()) - med_speed)
+    hold_pen = max(0.0, 0.60 * med_speed - float(speed[center].item()))
+    tail_snap = 0.0
+    if check_tail_snap and center >= 2:
+        tail_seg = speed[max(0, center - 10):center]
+        if tail_seg.numel() > 0:
+            tail_snap = max(0.0, float(tail_seg.max().item()) - 1.5 * med_speed)
+    flash = error.mean(dim=(0, 1)).abs().mean()
+    color_jump = (window[center + 1].mean(dim=(0, 1)) - window[center].mean(dim=(0, 1))).abs().max()
+    score = error.abs().mean() + 0.5 * mismatch + 0.5 * flash + 0.6 * hold_pen + 0.4 * tail_snap + 0.4 * color_jump
+    return {
+        "score": float(score),
+        "rgb": float(speed[center]),
+        "snap": float(tail_snap),
+        "color": float(color_jump),
+        "hold": float(hold_pen),
+    }
+
+
+def _latent_audio_seam_diff(audio: torch.Tensor, tick: int) -> float:
+    if audio is None or not (1 <= int(tick) < int(audio.shape[-1]) - 1):
+        return 0.0
+    t = int(tick)
+    seam = float((audio[..., t] - audio[..., t - 1]).abs().mean().item())
+    lo = max(1, t - 6)
+    hi = min(int(audio.shape[-1]) - 1, t + 6)
+    ref = float((audio[..., lo:hi] - audio[..., lo - 1:hi - 1]).abs().mean().item())
+    return max(0.0, seam - ref)
+
+
+def select_loop_take(video_vae, candidates):
+    """Choose one complete sampled AV take before trimming or saving any window."""
+    reference = None
+    best_score = float("inf")
+    selected = None
+    reports = []
+    for name, latent in candidates:
+        if latent is None:
+            continue
+        video, audio, meta = _extract_av_tensors(latent)
+        bridge = meta.get("minimax_bridge") or {}
+        keep = int(bridge.get("keep_steps", 0))
+        lead = pixel_frames_to_latent_steps(int(bridge.get("prefix_frames", 0)))
+        if (not bridge.get("is_loop") or video is None or audio is None
+                or not 0 < lead < keep < video.shape[2]
+                or not 0 < int(bridge.get("keep_ticks", 0)) < audio.shape[-1]):
+            raise ValueError(f"{name} requires the full sampled loop latent before trimming.")
+        route = tuple(bridge.get(key) for key in (
+            "project", "left_clip_id", "left_end_steps", "rejoin_clip_id", "right_skip_steps",
+            "prefix_frames", "keep_steps", "keep_ticks",
+        ))
+        signature = (route, video.shape, audio.shape)
+        if reference is None:
+            reference = signature
+        elif signature != reference:
+            raise ValueError("Loop candidates must use the same clips, cut, length and resolution.")
+        entry_m = measure_loop_join(video_vae, video, lead, check_tail_snap=False)
+        wrap_m = measure_loop_join(video_vae, video, keep, check_tail_snap=True)
+        entry_s, wrap_s = entry_m["score"], wrap_m["score"]
+        lead_ticks = int(round(int(bridge.get("prefix_frames", 0)) * AUDIO_HZ / FPS))
+        keep_ticks = int(bridge.get("keep_ticks", 0))
+        aud_err = max(_latent_audio_seam_diff(audio, lead_ticks), _latent_audio_seam_diff(audio, keep_ticks))
+        # Favour a smooth return (incl. tail snap, hold, color, and audio seam) without sacrificing entry.
+        score = max(entry_s, wrap_s) + 0.25 * entry_s + 0.5 * wrap_s + 0.05 * aud_err
+        reports.append(
+            f"{name} score={score:.5f} entry_rgb={entry_m['rgb']:.5f} wrap_rgb={wrap_m['rgb']:.5f} "
+            f"snap={wrap_m['snap']:.5f} color={wrap_m['color']:.5f} aud={aud_err:.5f}"
+        )
+        if score < best_score:
+            selected = name, latent
+            best_score = score
+    if selected is None:
+        raise ValueError("No loop take has finite seam measurements.")
+    name, latent = selected
+    return latent, f"Selected {name}\n" + "\n".join(reports)
 
 
 def _normalize_decoded_audio_chunk(decoded: Any, expected_ticks: int) -> Tuple[torch.Tensor, Optional[int]]:

@@ -904,6 +904,181 @@ class Element {
     for (const [k, v] of Object.entries(timelineI18n.en)) {
         assert.ok(!/[\u4e00-\u9fff]/.test(String(v)), `TIMELINE_I18N.en.${k} must not contain Chinese characters`);
     }
+
+    // Verify gap-aware Next Unedited target selection never overwrites custom edits
+    const selectNextUneditedTarget = vm.runInContext('selectNextUneditedTarget', timelineCtx);
+    const customGapMeta = {
+        total_frames: 96,
+        chunk_length: 24,
+        chunks: [
+            { chunk_index: 0, start_frame: 0, end_frame: 24, status: 'unprocessed' },
+            { chunk_index: 1, start_frame: 24, end_frame: 48, status: 'unprocessed' },
+            { chunk_index: 2, start_frame: 48, end_frame: 72, status: 'unprocessed' },
+            { chunk_index: 3, start_frame: 72, end_frame: 96, status: 'unprocessed' },
+        ],
+        edits: [{ edit_id: 'e1', start_frame: 8, end_frame: 16 }],
+        gaps: [
+            { chunk_index: 0, start_frame: 0, end_frame: 8, frame_count: 8 },
+            { chunk_index: 0, start_frame: 16, end_frame: 96, frame_count: 80 },
+        ],
+    };
+    const plain = (v) => v == null ? v : JSON.parse(JSON.stringify(v));
+    const nextAfterCustomWrap = selectNextUneditedTarget(customGapMeta, { startFrame: 0, endFrame: 24 }, 24);
+    assert.deepEqual(plain(nextAfterCustomWrap), { mode: 'custom', chunkIndex: 0, startFrame: 0, endFrame: 8 });
+    const nextAfterCustomRange = selectNextUneditedTarget(customGapMeta, { startFrame: 8, endFrame: 16 }, 24);
+    assert.deepEqual(plain(nextAfterCustomRange), { mode: 'custom', chunkIndex: 0, startFrame: 16, endFrame: 40 });
+    const gridMeta = {
+        total_frames: 48,
+        chunk_length: 24,
+        chunks: [
+            { chunk_index: 0, start_frame: 0, end_frame: 24, status: 'completed' },
+            { chunk_index: 1, start_frame: 24, end_frame: 48, status: 'unprocessed' },
+        ],
+        gaps: [{ chunk_index: 1, start_frame: 24, end_frame: 48, frame_count: 24 }],
+    };
+    assert.deepEqual(
+        plain(selectNextUneditedTarget(gridMeta, { startFrame: 0, endFrame: 24 }, 24)),
+        { mode: 'grid', chunkIndex: 1, startFrame: 24, endFrame: 48 }
+    );
+    assert.equal(selectNextUneditedTarget({ ...gridMeta, gaps: [] }, { startFrame: 0, endFrame: 24 }, 24), null);
+
+    // End-to-end onExecuted chain: Reassembler executed event updates linked Slicer meta and triggers auto-advance
+    const makeWidget = (name, value) => ({
+        name, value,
+        callback(v) { this.value = v; },
+    });
+    const slicerWidgets = [
+        makeWidget('project_name', 'ChainProj'),
+        makeWidget('video_file', 'none'),
+        makeWidget('chunk_length', 24),
+        makeWidget('chunk_index', 0),
+        makeWidget('slice_mode', 'Auto Chunk Grid (网格切分)'),
+        makeWidget('custom_start_frame', 0),
+        makeWidget('custom_end_frame', 24),
+        makeWidget('auto_advance', 'Next Unedited (跳至下一未编辑)'),
+    ];
+    const reasmWidgets = [
+        makeWidget('project_name', 'ChainProj'),
+        makeWidget('chunk_index', 0),
+    ];
+    const makeMockDomEl = () => ({
+        innerHTML: '', innerText: '', className: '', style: {}, value: '', disabled: false,
+        title: '', children: [],
+        appendChild(c) { this.children.push(c); return c; },
+        removeChild(c) { this.children = this.children.filter(x => x !== c); },
+        remove() {},
+        play() {},
+        pause() {},
+        load() {},
+        querySelector() { return makeMockDomEl(); },
+        querySelectorAll() { return []; },
+        addEventListener() {},
+        getBoundingClientRect() { return { left: 0, width: 100 }; },
+    });
+    const chainGraph = { _nodes: [], links: {} };
+    const slicerNode = {
+        id: 1, type: 'MiniMaxVideoChunkSlicer', graph: chainGraph,
+        size: [520, 480],
+        widgets: slicerWidgets, inputs: [], outputs: [{ links: [10] }],
+        addDOMWidget() { return {}; },
+        setSize() {},
+    };
+    const reasmNode = {
+        id: 2, type: 'MiniMaxVideoPatchReassembler', graph: chainGraph,
+        size: [520, 480],
+        widgets: reasmWidgets, inputs: [{ link: 10 }], outputs: [],
+        addDOMWidget() { return {}; },
+        setSize() {},
+    };
+    chainGraph._nodes.push(slicerNode, reasmNode);
+    chainGraph.links[10] = { id: 10, origin_id: 1, target_id: 2 };
+
+    const registeredTimelineExt = [];
+    const chainTimelineCtx = vm.createContext({
+        document: {
+            ...context.document,
+            createElement: () => makeMockDomEl(),
+            getElementById: () => ({}),
+            head: { appendChild() {} },
+        },
+        window: context.window,
+        navigator: { language: 'en-US' },
+        app: {
+            ...context.app,
+            graph: chainGraph,
+            registerExtension: (ext) => registeredTimelineExt.push(ext),
+        },
+        api: context.api,
+        setTimeout: () => 0,
+        clearTimeout: () => {},
+        URL, console, encodeURIComponent,
+    });
+    vm.runInContext(timelineSrc, chainTimelineCtx);
+    const tlExt = registeredTimelineExt[registeredTimelineExt.length - 1];
+    const SlicerCtor = function () {};
+    const ReasmCtor = function () {};
+    SlicerCtor.prototype = {};
+    ReasmCtor.prototype = {};
+    tlExt.beforeRegisterNodeDef(SlicerCtor, { name: 'MiniMaxVideoChunkSlicer' }, chainTimelineCtx.app);
+    tlExt.beforeRegisterNodeDef(ReasmCtor, { name: 'MiniMaxVideoPatchReassembler' }, chainTimelineCtx.app);
+    Object.assign(slicerNode, { onExecuted: SlicerCtor.prototype.onExecuted });
+    Object.assign(reasmNode, { onExecuted: ReasmCtor.prototype.onExecuted });
+    vm.runInContext('setupTimelineWidget', chainTimelineCtx)(slicerNode, 'MiniMaxVideoChunkSlicer');
+    vm.runInContext('setupTimelineWidget', chainTimelineCtx)(reasmNode, 'MiniMaxVideoPatchReassembler');
+
+    // Reassembler saves [8, 16) and emits ComfyUI executed UI payload
+    reasmNode.onExecuted({
+        timeline_state: [{
+            role: 'reassembler',
+            saved: true,
+            project_name: 'ChainProj',
+            chunk_index: 0,
+            start_frame: 8,
+            end_frame: 16,
+            meta: customGapMeta,
+        }],
+    });
+    assert.equal(slicerWidgets.find(w => w.name === 'slice_mode').value, 'Custom Range (自由区间)');
+    assert.equal(slicerWidgets.find(w => w.name === 'custom_start_frame').value, 0);
+    assert.equal(slicerWidgets.find(w => w.name === 'custom_end_frame').value, 8);
+
+    // v2.11.0 regression: Map-backed graph.links resolves linked project cleanly on multi-slicer graphs
+    const slicerA = { id: 101, type: 'MiniMaxVideoChunkSlicer', widgets: [{ name: 'project_name', value: 'ProjA' }] };
+    const slicerB = { id: 102, type: 'MiniMaxVideoChunkSlicer', widgets: [{ name: 'project_name', value: '  ProjB  ' }] };
+    const mapLinks = new Map([[77, { origin_id: 102 }]]);
+    const mapGraph = { _nodes: [slicerA, slicerB], links: mapLinks, getNodeById: id => (id === 101 ? slicerA : id === 102 ? slicerB : null) };
+    const capturedUrls = [];
+    const mapTimelineCtx = vm.createContext({
+        document: context.document,
+        navigator: { language: 'en-US' },
+        window: { location: { origin: 'http://localhost' } },
+        app: { graph: mapGraph, registerExtension() {}, ui: { settings: { getSettingValue: () => 'en' } } },
+        api: { fetchApi: async (url) => { capturedUrls.push(url); return { ok: true, json: async () => ({ success: true, meta: { total_frames: 0 } }) }; } },
+        URL, URLSearchParams, console, setTimeout, clearTimeout, alert() {}, confirm: () => false,
+    });
+    vm.runInContext(timelineSrc, mapTimelineCtx);
+    const reasmB = {
+        id: 202, type: 'MiniMaxVideoPatchReassembler', graph: mapGraph, size: [560, 520],
+        inputs: [{ name: 'slice_context', link: 77 }], widgets: [],
+        addDOMWidget() {}, setSize() {}, setDirtyCanvas() {},
+    };
+    vm.runInContext('setupTimelineWidget', mapTimelineCtx)(reasmB, 'MiniMaxVideoPatchReassembler');
+    reasmB._refreshTimeline();
+    await Promise.resolve();
+    assert.ok(capturedUrls.some(u => u.includes('project=ProjB')), 'Map-backed graph.links must resolve trimmed ProjB instead of falling back to ProjA');
+    // Verify slicer renders with whitespace project name and chunk_length < 16 without looping probe calls
+    let slicerProbes = 0;
+    mapTimelineCtx.api.fetchApi = async () => { slicerProbes += 1; return { ok: true, json: async () => ({ success: true, meta: { total_frames: 48, fps: 24, chunk_length: 16, project_name: 'ProjB', chunks: [], gaps: [], edits: [] } }) }; };
+    const slicerLoopTest = {
+        id: 303, type: 'MiniMaxVideoChunkSlicer', graph: mapGraph, size: [560, 520], _isConfigured: true,
+        widgets: [{ name: 'project_name', value: '  ProjB  ' }, { name: 'chunk_length', value: 8 }, { name: 'video_file', value: 'clip.mp4' }],
+        addDOMWidget() {}, setSize() {}, setDirtyCanvas() {},
+    };
+    vm.runInContext('setupTimelineWidget', mapTimelineCtx)(slicerLoopTest, 'MiniMaxVideoChunkSlicer');
+    slicerLoopTest._applyTimelineMeta({ total_frames: 48, fps: 24, chunk_length: 16, project_name: 'ProjB', chunks: [], gaps: [], edits: [] });
+    assert.equal(slicerProbes, 0, 'normalized project_name & chunk_length must not trigger infinite probe loop');
+    assert.equal(typeof slicerLoopTest.onRemoved, 'function', 'slicer attaches onRemoved media cleanup hook');
+    slicerLoopTest.onRemoved();
     const pickerI18n = vm.runInContext('I18N', context);
     const i18nZhKeys = Object.keys(pickerI18n.zh);
     const i18nEnKeys = Object.keys(pickerI18n.en);
