@@ -4,6 +4,18 @@
 
 ---
 
+## v2.11.2 · 修复 Root Photo Anchor 跨通道偏色放大并补充逐通道诊断日志
+
+- **修复 Root Photo Anchor 在高光通道不对称与空间场校正下引入青绿偏色**（`pipeline/root_photo_anchor.py`）：
+  - `chroma_gap` 保护同时检查 `d_mid`（`q50`）与 `d_hi`（`q90`），并将衰减区间收紧至 `[0.04, 0.08]`，防止中灰均衡但高光通道失衡时直接放行。
+  - 对 `raw_shift`（相对均值钳制 `±0.008`）、`raw_scale`（相对均值钳制 `±0.03`）以及 `3×2` 粗空间场（相对每格亮度均值钳制 `±0.008`）约束色度残差，在保留亮度/曝光稳定校正的同时阻断分通道偏色放大。
+  - 日志补充 `mean_dRGB=(R,G,B)` 逐通道偏移输出（`apply_pure_3d_rgb_photo_anchor` 与 `apply_pass2_exposure_preserve` 返回 `mean_drgb_vec`）。
+- **测试与验证**（`tests/test_root_photo_anchor.py`）：
+  - 新增 `test_d_hi_asymmetry_and_spatial_field_do_not_inject_cyan_cast` 回归测试，覆盖轻度高光通道不对称钳制、大色偏衰减跳过与 `3×2` 空间场色度有界性；全量 `unittest` **438 项通过（`skipped=1`）**。
+  - 同配置同种子（`2026123113`）ComfyUI 在线 A/B 实测（`Shot 4` 旋转镜头）：`[Root Photo Anchor] mean_dRGB` 从 `+0.0703`（`max_d24=0.4245`）收敛至 `+0.0426 (+0.0369, +0.0476, +0.0434)`（`max_d24=0.1376`，**`-67.6%`**），纯夜空 `delta (R-G)` 从 `-1.60` 降至 **`-0.39`（`4.1×` 改善）**，latent 夜空 `R-G` 从 `-0.2915` 回落至 `-0.2583`（贴合 `Root` `-0.2622`）。
+
+---
+
 ## v2.11.1 · 修复 Clip Bin 左侧栏模式与采样阶段按钮样式溢出
 
 - **修复英文及非中文界面下「生成模式」按钮溢出重叠**（`web/clip_bin_picker.css`、`web/clip_bin_picker.js`，#14）：按 `getComfyLocale() === "zh"` 切换布局——中文保持 2 列紧凑网格，英文及其他非中文语言自动切为 `.minimax-rail-mode-list.is-stacked` 竖排全宽列表，并补齐 `min-width: 0; overflow: hidden; text-overflow: ellipsis;` 防止极端窄列溢出。
