@@ -251,7 +251,7 @@
     padding-left: 2px;
 }
 
-/* Compact 2-Column Mode Selector */
+/* Compact 2-Column Mode Selector (Chinese) / Full-Width Stacked (non-zh locales) */
 .minimax-rail-mode-list {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -262,8 +262,14 @@
     border-radius: 10px;
 }
 
+.minimax-rail-mode-list.is-stacked {
+    display: flex;
+    flex-direction: column;
+}
+
 .minimax-rail-mode-btn {
     width: 100%;
+    min-width: 0;
     height: 32px;
     padding: 0 8px;
     display: flex;
@@ -276,8 +282,15 @@
     font-size: 12.5px;
     font-weight: 600;
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
     cursor: pointer;
     transition: background 0.14s ease, color 0.14s ease;
+}
+
+.minimax-rail-mode-list.is-stacked .minimax-rail-mode-btn {
+    justify-content: flex-start;
+    padding: 0 10px;
 }
 
 .minimax-rail-mode-btn[data-mode-key="strict"] {
@@ -285,6 +298,11 @@
     height: 28px;
     font-size: 12px;
     opacity: 0.9;
+}
+
+.minimax-rail-mode-list.is-stacked .minimax-rail-mode-btn[data-mode-key="strict"] {
+    justify-content: flex-start;
+    padding: 0 10px;
 }
 
 .minimax-rail-mode-btn:hover {
@@ -2204,7 +2222,17 @@ dialog.minimax-import {
 }
 
 /* === Pass 1 / Pass 2 Stage Controls & Badges === */
-.minimax-rail-stage-grid,
+.minimax-rail-stage-grid {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    width: 100%;
+    padding: 4px;
+    background: #12141a;
+    border: 1px solid #2b2f3a;
+    border-radius: 10px;
+}
+
 .minimax-rail-pass-grid {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -2213,15 +2241,23 @@ dialog.minimax-import {
 }
 
 .minimax-stage-btn {
-    padding: 7px 4px;
-    font-size: 11px;
-    font-weight: 700;
+    width: 100%;
+    min-width: 0;
+    height: 30px;
+    padding: 0 10px;
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    font-size: 12px;
+    font-weight: 600;
     line-height: 1.2;
-    text-align: center;
+    text-align: left;
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
     border-radius: 7px;
-    border: 1px solid #353b4a;
-    background: #22252e;
+    border: 1px solid transparent;
+    background: transparent;
     color: #cbd5e1;
     cursor: pointer;
     transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;

@@ -2047,7 +2047,7 @@ function setupClipBinPickerWidget(node) {
     modeSection.appendChild(modeLabel);
 
     const modeGroup = document.createElement("div");
-    modeGroup.className = "minimax-rail-mode-list";
+    modeGroup.className = "minimax-rail-mode-list" + (getComfyLocale() === "zh" ? "" : " is-stacked");
     const modeButtons = [];
     const RAIL_MODE_META = {
         auto: { icon: "⚡", labelKey: "modeAutoLabel", titleKey: "modeAutoTitle" },
@@ -2626,6 +2626,7 @@ function setupClipBinPickerWidget(node) {
         const activeModeKey = isTreePickerNode && maskRoute ? "mask" : mVal.startsWith("Strict")
             ? "strict"
             : ((mVal.startsWith("Force Initial") || sVal === "initial") ? (cutAfterVal ? "cut" : "initial") : "auto");
+        modeGroup.className = "minimax-rail-mode-list" + (getComfyLocale() === "zh" ? "" : " is-stacked");
         modeButtons.forEach(({ btn, opt }) => {
             btn.className = "minimax-seg-btn minimax-rail-mode-btn" + (opt.key === activeModeKey ? " active" : "");
         });

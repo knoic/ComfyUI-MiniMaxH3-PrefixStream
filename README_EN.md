@@ -7,7 +7,7 @@
 Extend picture and sound together. Use the storyboard to branch, retake, and loop clips, with presets that help keep texture, brightness, and voices consistent across long sequences.
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.11.0-blue.svg)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/tag/v2.11.0)
+[![Version](https://img.shields.io/badge/version-2.11.1-blue.svg)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/tag/v2.11.1)
 
 [What's new in v2.11.0](#whats-new) · [Anti-degradation](#anti-degradation) · [Sample exports](#demo) · [Quick start](#installation) · [简体中文](README.md)
 
