@@ -413,6 +413,43 @@ class TestRootPhotoAnchor(unittest.TestCase):
         self.assertFalse(st_cut["applied"])
         self.assertTrue(torch.equal(out_cut, v_cut))
 
+    def test_d_hi_asymmetry_and_spatial_field_do_not_inject_cyan_cast(self):
+        from pipeline.subspace_ops import get_subspace_ops
+
+        root = self._make_root(t=25, h=12, w=8)
+        _, _, f_mat, p_mat = get_subspace_ops(torch.device("cpu"))
+        r_rgb = torch.einsum("bdthw,dc->bcthw", root, f_mat)
+
+        # Case 1: Mild d_hi R-lag with balanced d_mid (resembles Qingyi Shot3/Shot4 cyan drift)
+        v1_rgb = r_rgb.clone()
+        q75_r = torch.quantile(r_rgb[:, 0:1].reshape(-1), 0.75)
+        v1_rgb[:, :, 7:] -= 0.12  # uniform darkening (d_mid ~ +0.12 balanced)
+        v1_rgb[:, 0:1, 7:] = torch.where(r_rgb[:, 0:1, 7:] > q75_r, v1_rgb[:, 0:1, 7:] + 0.05, v1_rgb[:, 0:1, 7:])
+        v1 = root + torch.einsum("bcthw,cd->bdthw", v1_rgb - r_rgb, p_mat)
+
+        out1, st1 = apply_pure_3d_rgb_photo_anchor(v1, root, prefix_steps=7, strength=0.75, ramp_steps=4)
+        self.assertTrue(st1["applied"])
+        d1_vec = torch.tensor(st1["mean_drgb_vec"])
+        self.assertGreater(float(d1_vec.mean().item()), 0.02)
+        self.assertLessEqual(float((d1_vec - d1_vec.mean()).abs().max().item()), 0.010)
+        # Spatial field per-cell chroma spread must remain tightly bounded too
+        d1_map = torch.einsum("bdthw,dc->bcthw", out1[:, :, 15:] - v1[:, :, 15:], f_mat).mean(dim=2)
+        cell_d = torch.nn.functional.adaptive_avg_pool2d(d1_map, (3, 2))
+        cell_chroma = (cell_d - cell_d.mean(dim=1, keepdim=True)).abs().max().item()
+        self.assertLessEqual(float(cell_chroma), 0.016)
+
+        # Case 2: Large d_hi chroma divergence (> 0.08) with balanced d_mid must taper to applied=False
+        v2_rgb = r_rgb.clone()
+        v2_rgb[:, :, 7:] -= 0.18
+        v2_rgb[:, 0:1, 7:] = torch.where(r_rgb[:, 0:1, 7:] > q75_r, v2_rgb[:, 0:1, 7:] + 0.16, v2_rgb[:, 0:1, 7:])
+        v2 = root + torch.einsum("bcthw,cd->bdthw", v2_rgb - r_rgb, p_mat)
+
+        out2, st2 = apply_pure_3d_rgb_photo_anchor(
+            v2, root, prefix_steps=7, strength=0.75, ramp_steps=4, spatial_field_strength=0.0
+        )
+        self.assertFalse(st2["applied"])
+        self.assertTrue(torch.equal(out2, v2))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -183,9 +183,12 @@ def apply_pure_3d_rgb_photo_anchor(
         if not (bool(same_pos.all()) or bool(same_neg.all())):
             phase_ok = False
             break
-        chroma_gap = float((d_mid - d_mid.mean()).abs().max().item())
-        if chroma_gap > 0.06:
-            eff_str *= max(0.0, 1.0 - (chroma_gap - 0.06) / 0.06)
+        chroma_gap = max(
+            float((d_mid - d_mid.mean()).abs().max().item()),
+            float((d_hi - d_hi.mean()).abs().max().item()),
+        )
+        if chroma_gap > 0.04:
+            eff_str *= max(0.0, 1.0 - (chroma_gap - 0.04) / 0.04)
         if eff_str <= 1e-4:
             phase_ok = False
             break
@@ -221,9 +224,14 @@ def apply_pure_3d_rgb_photo_anchor(
                     torch.minimum(d_mid, d_hi).clamp(0.0, 0.18),
                     torch.where(same_neg, torch.maximum(d_mid, d_hi).clamp(-0.18, 0.0), torch.zeros_like(d_mid)),
                 )
+                # Suppress independent-channel cyan/magenta casts caused by unequal d_hi / d_mid across R/G/B.
+                rs_mean = raw_shift.mean()
+                raw_shift = rs_mean + (raw_shift - rs_mean).clamp(-0.008, 0.008)
                 span_r = (e["q90_r"] - e["q10_r"]).clamp_min(1e-3)
                 span_v = (e["q90_v"] - e["q10_v"]).clamp_min(1e-3)
                 raw_scale = torch.where(same_sign, (span_r / span_v).clamp(0.92, 1.12), torch.ones_like(d_mid))
+                sc_mean = raw_scale.mean()
+                raw_scale = (sc_mean + (raw_scale - sc_mean).clamp(-0.03, 0.03)).clamp(0.92, 1.12)
                 scale = (1.0 + shared_eff_str * (raw_scale - 1.0)).view(1, 3, 1, 1, 1)
                 shift = (shared_eff_str * raw_shift).view(1, 3, 1, 1, 1)
                 q50_v_view = e["q50_v"].view(1, 3, 1, 1, 1)
@@ -260,6 +268,9 @@ def apply_pure_3d_rgb_photo_anchor(
                 c_guard = min(1.0, (corr - 0.85) / 0.10)
                 diff_g = (r_g - v_g).clamp(-0.08, 0.08)
                 diff_g = diff_g - diff_g.mean(dim=(-2, -1), keepdim=True)
+                # Keep coarse spatial anchoring luminance-dominant so per-cell R/G/B drift never paints color casts.
+                diff_g_luma = diff_g.mean(dim=1, keepdim=True)
+                diff_g = diff_g_luma + (diff_g - diff_g_luma).clamp(-0.008, 0.008)
                 field = F.interpolate(
                     diff_g, size=(int(v_rgb.shape[3]), int(v_rgb.shape[4])), mode="bicubic", align_corners=False
                 ) * (eff_base_str * sfs * sf_scene * c_guard)
@@ -279,9 +290,11 @@ def apply_pure_3d_rgb_photo_anchor(
     delta_24 = torch.einsum("bcthw,cd->bdthw", delta_rgb, p_mat)
     out = video_latent.clone()
     out[:, :, p_steps:] = (v_body + delta_24).to(dtype=orig_dtype)
+    d_rgb_ch = delta_rgb.mean(dim=(0, 2, 3, 4))
     stats = {
         "applied": True,
         "mean_drgb": float(delta_rgb.mean().item()),
+        "mean_drgb_vec": (float(d_rgb_ch[0].item()), float(d_rgb_ch[1].item()), float(d_rgb_ch[2].item())),
         "max_d24": float(delta_24.abs().max().item()),
     }
     return out, stats
@@ -344,11 +357,22 @@ def attach_root_photo_anchor_wrapper(
                 ),
             )
             if stats.get("applied"):
-                logger.info(
-                    "[Root Photo Anchor] mean_dRGB=%+.4f max_d24=%.4f",
-                    stats["mean_drgb"],
-                    stats["max_d24"],
-                )
+                vec = stats.get("mean_drgb_vec")
+                if vec is not None:
+                    logger.info(
+                        "[Root Photo Anchor] mean_dRGB=%+.4f (%+.4f,%+.4f,%+.4f) max_d24=%.4f",
+                        stats["mean_drgb"],
+                        vec[0],
+                        vec[1],
+                        vec[2],
+                        stats["max_d24"],
+                    )
+                else:
+                    logger.info(
+                        "[Root Photo Anchor] mean_dRGB=%+.4f max_d24=%.4f",
+                        stats["mean_drgb"],
+                        stats["max_d24"],
+                    )
             else:
                 logger.debug("[Root Photo Anchor] Skipped (framing/scene-cut guard or incompatible shape)")
         except Exception as exc:
@@ -504,9 +528,11 @@ def apply_pass2_exposure_preserve(
     delta_24 = torch.einsum("bcthw,cd->bdthw", delta_rgb, p_mat)
     out = video_latent.clone()
     out[:, :, p_steps:e_steps] = (v_body + delta_24).to(dtype=orig_dtype)
+    d_rgb_ch = delta_rgb.mean(dim=(0, 2, 3, 4))
     stats = {
         "applied": True,
         "mean_drgb": float(delta_rgb.mean().item()),
+        "mean_drgb_vec": (float(d_rgb_ch[0].item()), float(d_rgb_ch[1].item()), float(d_rgb_ch[2].item())),
         "max_d24": float(delta_24.abs().max().item()),
     }
     return out, stats

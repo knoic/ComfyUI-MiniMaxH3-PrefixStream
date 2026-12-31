@@ -7,7 +7,7 @@
 音画同步续写，用分镜故事板管理分支、重拍与闭环。长链防劣化同时保护画面纹理、亮度和人声。
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.11.1-blue.svg)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/tag/v2.11.1)
+[![Version](https://img.shields.io/badge/version-2.11.2-blue.svg)](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream/releases/tag/v2.11.2)
 
 [v2.11.0 新功能](#whats-new) · [长链防劣化](#anti-degradation) · [实际成片](#demo) · [快速开始](#installation) · [English](README_EN.md)
 
