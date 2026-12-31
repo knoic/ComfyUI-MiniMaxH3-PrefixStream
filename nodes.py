@@ -1604,6 +1604,11 @@ class MiniMaxPrefixCacheApplierNode:
                 model = attach_inloop_cl21d_wrapper(model, None, 0, enabled=False)
                 model = attach_audio_latent_anchor_wrapper(model, None, 0, enabled=False)
                 model = attach_inloop_audio_anchor_wrapper(model, None, 0, enabled=False)
+                try:
+                    from .pipeline.audio_latent_anchor import attach_speech_safe_audio_wrapper
+                except (ImportError, ValueError):
+                    from pipeline.audio_latent_anchor import attach_speech_safe_audio_wrapper
+                model = attach_speech_safe_audio_wrapper(model, None, 0, enabled=False)
                 model = attach_midblock_attn_sink_wrapper(model, 0, enabled=False)
                 model = attach_onetake_invariant_guard_wrapper(model, None, 0, enabled=False)
                 model = attach_onetake_seam_identity_attn_wrapper(model, 0, enabled=False)
@@ -1910,7 +1915,7 @@ class MiniMaxPrefixCacheApplierNode:
             )
 
             th_root_audio = None
-            if sink_mode == TALKING_HEAD_MODE:
+            if sink_mode in (TALKING_HEAD_MODE, ONE_TAKE_MODE):
                 try:
                     th_root_audio = _talking_head_root_audio(ctx_target, a_ctx_from_latent)
                 except Exception:

@@ -28,6 +28,7 @@ try:
         extract_video_tensor,
         get_subspace_ops,
         phase_means_21,
+        quintic_seam_ramp,
         split_3band,
     )
 except (ImportError, ValueError):
@@ -38,6 +39,7 @@ except (ImportError, ValueError):
         extract_video_tensor,
         get_subspace_ops,
         phase_means_21,
+        quintic_seam_ramp,
         split_3band,
     )
 
@@ -502,7 +504,7 @@ def apply_closed_loop_21d_anchor(
                 stats.update(hbs)
 
     # Cosine seam ramp across the start of the generated body
-    w_r = cosine_seam_ramp(body_t, ramp_steps, dev)
+    w_r = quintic_seam_ramp(body_t, max(int(ramp_steps), 6), dev) if bool(v6_mode) else cosine_seam_ramp(body_t, ramp_steps, dev)
     delta_21 = delta_21 * w_r.view(1, 1, body_t, 1, 1)
 
     # Final projection guarantees zero leakage into the 3D linear RGB subspace for all 21D operators
@@ -635,6 +637,8 @@ def attach_closed_loop_21d_anchor_wrapper(
                 p0_p4_strength=0.0,
                 rgb_boil_strength=0.0,
                 chroma_strength=p_v7_chroma,
+                slope_guard_strength=1.0,
+                detail_strength=0.60,
                 ramp_steps=p_ramp,
                 same_scene_verified=p_verified,
                 root_cache=root_cache,
@@ -694,6 +698,12 @@ def attach_inloop_cl21d_wrapper(
     rgb3d_bokeh_strength: float = DEFAULT_CL21D_RGB3D_BOKEH_STRENGTH,
     v7_final_step_closure: bool = True,
     v7_final_step_gain: float = 0.42,
+    v12_rgb_spec_strength: float = 0.0,
+    v12_tail_rank_strength: float = 0.0,
+    v12_border_hf_strength: float = 0.60,
+    v12_firefly_sigma: float = 4.5,
+    v12_ramp_steps: int = 6,
+    v12_ramp_mode: str = "quintic",
 ) -> Any:
     """Attach (or clear) zero-extra-NFE Projected Flow Matching CL21D-v3 wrapper.
 
@@ -742,6 +752,12 @@ def attach_inloop_cl21d_wrapper(
     p_swot = float(swot_strength)
     p_v7_final = bool(v7_final_step_closure)
     p_v7_gain = float(v7_final_step_gain)
+    p_v12_rgb_spec = float(v12_rgb_spec_strength)
+    p_v12_tail_rank = float(v12_tail_rank_strength)
+    p_v12_bdr_hf = float(v12_border_hf_strength)
+    p_v12_ff_sig = float(v12_firefly_sigma)
+    p_v12_ramp_n = int(v12_ramp_steps)
+    p_v12_ramp_mode = str(v12_ramp_mode)
     run_state: ContextVar[Any] = ContextVar("h3_inloop_cl21d_state", default=None)
 
     def _diffusion(executor, x, timestep, context, transformer_options, minimax_payload=None, denoise_mask=None, **kw):
@@ -799,6 +815,13 @@ def attach_inloop_cl21d_wrapper(
                         p0_p4_strength=0.40,
                         rgb_boil_strength=0.60,
                         chroma_strength=0.45,
+                        rgb_spec_strength=p_v12_rgb_spec,
+                        tail_rank_strength=p_v12_tail_rank * 0.70,
+                        border_hf_strength=p_v12_bdr_hf,
+                        firefly_sigma=p_v12_ff_sig,
+                        detail_strength=0.75,
+                        ramp_steps=p_v12_ramp_n,
+                        ramp_mode=p_v12_ramp_mode,
                         same_scene_verified=p_verified,
                         root_cache=root_cache,
                     )
@@ -854,6 +877,13 @@ def attach_inloop_cl21d_wrapper(
                         p0_p4_strength=0.45,
                         rgb_boil_strength=0.0,
                         chroma_strength=0.45,
+                        rgb_spec_strength=p_v12_rgb_spec,
+                        tail_rank_strength=p_v12_tail_rank,
+                        border_hf_strength=p_v12_bdr_hf,
+                        firefly_sigma=p_v12_ff_sig,
+                        detail_strength=0.75,
+                        ramp_steps=p_v12_ramp_n,
+                        ramp_mode=p_v12_ramp_mode,
                         same_scene_verified=p_verified,
                         root_cache=root_cache,
                     )

@@ -174,6 +174,24 @@ def cosine_seam_ramp(length: int, ramp_steps: int, device: torch.device) -> torc
     return w
 
 
+def quintic_seam_ramp(length: int, ramp_steps: int, device: torch.device) -> torch.Tensor:
+    """Return 1D float32 C2 quintic smoothstep ramp ``6u^5 - 15u^4 + 10u^3`` (0 -> 1).
+
+    Zero first and second derivative at both ends eliminates the step-1/step-2
+    velocity spike (``1.41-1.58x``) observed under short 4-step cosine ramps.
+    """
+    t_len = int(length)
+    if t_len <= 0:
+        return torch.empty((0,), device=device, dtype=torch.float32)
+    rn = min(max(1, int(ramp_steps)), t_len)
+    u = torch.linspace(0.0, 1.0, steps=rn + 1, device=device, dtype=torch.float32)[1:]
+    u3 = u * u * u
+    w = u3 * (u * (6.0 * u - 15.0) + 10.0)
+    if t_len > rn:
+        w = torch.cat([w, torch.ones(t_len - rn, device=device, dtype=torch.float32)], dim=0)
+    return w
+
+
 def sym_sqrt_inv_sqrt(mat: torch.Tensor, eps: float = 1e-6) -> Tuple[torch.Tensor, torch.Tensor]:
     """Return ``(mat^(1/2), mat^(-1/2))`` for a symmetric PSD matrix."""
     evals, evecs = torch.linalg.eigh(mat)
@@ -383,6 +401,70 @@ class Root21DCache:
                     vals.append((sl - mu).square().mean().sqrt().clamp_min(1e-4))
             self._store["r_p_std_c"] = tuple(vals)
         return self._store["r_p_std_c"]
+
+    def r_ycc_psd_shares(self, device: torch.device) -> torch.Tensor:
+        """Return cached ``[3, 3]`` YCbCr radial PSD shares ``(lm, hi, nyq)`` for rgb_spectral_anchor."""
+        self.ensure_device(device)
+        if "r_ycc_psd_shares" not in self._store:
+            try:
+                from .rgb_spectral_anchor import _radial_band_masks, _ycc_band_shares
+            except (ImportError, ValueError):
+                from pipeline.rgb_spectral_anchor import _radial_band_masks, _ycc_band_shares
+            ry = self.r_ycc(device)
+            win, b_lm, b_hi, b_nyq = _radial_band_masks(int(ry.shape[3]), int(ry.shape[4]), device)
+            self._store["r_ycc_psd_shares"] = _ycc_band_shares(ry, win, b_lm, b_hi, b_nyq)[0].contiguous()
+        return self._store["r_ycc_psd_shares"]
+
+    def r_mid21_ratio(self, device: torch.device) -> float:
+        """Return cached scalar 21D ``avg3-avg7`` mid-band ratio for spectral_slope_21d."""
+        self.ensure_device(device)
+        if "r_mid21_ratio" not in self._store:
+            try:
+                from .spectral_slope_21d import _mid_band_ratio
+            except (ImportError, ValueError):
+                from pipeline.spectral_slope_21d import _mid_band_ratio
+            self._store["r_mid21_ratio"] = float(_mid_band_ratio(self.r21(device))[0])
+        return self._store["r_mid21_ratio"]
+
+    def r_hh_ratio(self, device: torch.device) -> float:
+        """Return cached scalar 21D Haar ``e_hh / e_HV`` ratio for spectral_slope_21d."""
+        self.ensure_device(device)
+        if "r_hh_ratio" not in self._store:
+            try:
+                from .spectral_slope_21d import _hh_to_hv_ratio
+            except (ImportError, ValueError):
+                from pipeline.spectral_slope_21d import _hh_to_hv_ratio
+            self._store["r_hh_ratio"] = float(_hh_to_hv_ratio(self.r21(device)))
+        return self._store["r_hh_ratio"]
+
+    def r_hh_ycc_ratios(self, device: torch.device) -> Tuple[float, float, float]:
+        """Return cached ``(Y, Cb, Cr)`` Haar ``e_hh / e_HV`` ratios for 3D-RGB checkerboard guard."""
+        self.ensure_device(device)
+        if "r_hh_ycc_ratios" not in self._store:
+            try:
+                from .spectral_slope_21d import _hh_to_hv_ratio
+            except (ImportError, ValueError):
+                from pipeline.spectral_slope_21d import _hh_to_hv_ratio
+            ry = self.r_ycc(device)
+            self._store["r_hh_ycc_ratios"] = (
+                float(_hh_to_hv_ratio(ry[:, 0:1])),
+                float(_hh_to_hv_ratio(ry[:, 1:2])),
+                float(_hh_to_hv_ratio(ry[:, 2:3])),
+            )
+        return self._store["r_hh_ycc_ratios"]
+
+    def r_detail_ratios(self, device: torch.device) -> Tuple[float, float, float, float]:
+        """Return cached ``(mid21, fine21, midY, fineY)`` normalized detail ratios."""
+        self.ensure_device(device)
+        if "r_detail_ratios" not in self._store:
+            try:
+                from .detail_trajectory import _detail_ratios
+            except (ImportError, ValueError):
+                from pipeline.detail_trajectory import _detail_ratios
+            r_m21, r_f21, _, _ = _detail_ratios(self.r21(device))
+            r_mY, r_fY, _, _ = _detail_ratios(self.r_ycc(device)[:, 0:1])
+            self._store["r_detail_ratios"] = (float(r_m21), float(r_f21), float(r_mY), float(r_fY))
+        return self._store["r_detail_ratios"]
 
     def swot_cache(self, seed: int, n_quantiles: int, center_per_channel: bool) -> Dict[str, Any]:
         """Return mutable per-(seed, n_quantiles, center_per_channel) SW-OT quantile cache dict."""

@@ -31,13 +31,17 @@ import torch
 import torch.nn.functional as F
 
 try:
-    from .subspace_ops import Root21DCache, get_subspace_ops
+    from .subspace_ops import Root21DCache, get_subspace_ops, get_ycc_matrices
 except (ImportError, ValueError):
-    from pipeline.subspace_ops import Root21DCache, get_subspace_ops
+    from pipeline.subspace_ops import Root21DCache, get_subspace_ops, get_ycc_matrices
 
 DEFAULT_HH_CHK_STRENGTH = 0.65
 DEFAULT_HH_CHK_TOL = 1.02
-DEFAULT_HH_CHK_MAX_DAMP = 0.45
+DEFAULT_HH_CHK_MAX_DAMP = 0.52
+DEFAULT_HH_YCC_STRENGTH = 0.70
+DEFAULT_HH_YCC_TOL = 1.02
+DEFAULT_HH_YCC_MAX_DAMP = 0.60
+DEFAULT_HH_YCC_CHROMA_WEIGHT = 0.55
 DEFAULT_MID21_STRENGTH = 0.50
 DEFAULT_MID21_TOL = 0.96
 DEFAULT_MID21_MAX_GAIN = 1.18
@@ -177,15 +181,81 @@ def apply_rgb_midband_floor(
     }
 
 
+def apply_hh_checkerboard_ycc(
+    body: torch.Tensor,
+    r_clean: torch.Tensor,
+    f_mat: torch.Tensor,
+    p_mat: torch.Tensor,
+    strength: float = DEFAULT_HH_YCC_STRENGTH,
+    tol: float = DEFAULT_HH_YCC_TOL,
+    max_damp: float = DEFAULT_HH_YCC_MAX_DAMP,
+    chroma_weight: float = DEFAULT_HH_YCC_CHROMA_WEIGHT,
+    ref_ratios: Optional[Tuple[float, float, float]] = None,
+) -> Tuple[torch.Tensor, Dict[str, Any]]:
+    """Return exact zero-DC, zero-21D delta ``d24`` damping 3D-RGB ``(pi, pi)`` diagonal aliasing.
+
+    Targets the +14..+26% Y/Cb/Cr diagonal checkerboard excess uncovered on One-Take
+    and 3-min tail latents without blurring horizontal/vertical edges or shifting exposure.
+    """
+    zero = torch.zeros_like(body)
+    s_base = float(strength or 0.0)
+    if s_base <= 0.0 or int(body.shape[3]) < 6 or int(body.shape[4]) < 6:
+        return zero, {"hh_ycc_applied": False}
+    dev = body.device
+    m_ycc, m_rgb = get_ycc_matrices(dev)
+    cycc = torch.einsum("bcthw,kc->bkthw", torch.einsum("bdthw,dc->bcthw", body, f_mat), m_ycc)
+    if ref_ratios is not None:
+        r_hh = ref_ratios
+    else:
+        rycc = torch.einsum("bcthw,kc->bkthw", torch.einsum("bdthw,dc->bcthw", r_clean, f_mat), m_ycc)
+        r_hh = tuple(_hh_to_hv_ratio(rycc[:, c : c + 1]) for c in range(3))
+
+    k_chk = cycc.new_tensor([[1.0, -2.0, 1.0], [-2.0, 4.0, -2.0], [1.0, -2.0, 1.0]]).view(1, 1, 1, 3, 3) / 16.0
+    d_ycc = torch.zeros_like(cycc)
+    stats: Dict[str, Any] = {"hh_ycc_applied": False}
+    ch_names = ("y", "cb", "cr")
+    any_applied = False
+    for c in range(3):
+        cw = 1.0 if c == 0 else float(chroma_weight)
+        if cw <= 0.0:
+            continue
+        r_rat = float(r_hh[c])
+        if r_rat <= 1e-6:
+            continue
+        ch = cycc[:, c : c + 1]
+        b_rat = _hh_to_hv_ratio(ch)
+        if b_rat <= r_rat * float(tol):
+            continue
+        damp = min(float(max_damp), s_base * cw * (1.0 - (r_rat * float(tol)) / b_rat))
+        pad = F.pad(ch, (1, 1, 1, 1, 0, 0), mode="replicate")
+        chk = F.conv3d(pad, k_chk)
+        dc = -damp * chk
+        # Enforce exact zero per-frame spatial DC leak
+        d_ycc[:, c : c + 1] = dc - dc.mean(dim=(-2, -1), keepdim=True)
+        stats[f"hh_{ch_names[c]}_r"] = round(b_rat / r_rat, 3)
+        stats[f"hh_{ch_names[c]}_damp"] = round(damp, 4)
+        any_applied = True
+    if not any_applied:
+        return zero, stats
+    d_rgb = torch.einsum("bkthw,ck->bcthw", d_ycc, m_rgb)
+    d24 = torch.einsum("bcthw,cd->bdthw", d_rgb, p_mat)
+    if not bool(torch.isfinite(d24).all()):
+        return zero, {"hh_ycc_applied": False, "reason": "nonfinite"}
+    stats["hh_ycc_applied"] = True
+    return d24, stats
+
+
 def apply_spectral_slope_guard(
     body: torch.Tensor,
     r_clean: torch.Tensor,
     hh_strength: float = DEFAULT_HH_CHK_STRENGTH,
     mid21_strength: float = DEFAULT_MID21_STRENGTH,
     rgb_mid_strength: float = 0.0,
+    hh_ycc_strength: float = 0.0,
     hh_tol: float = DEFAULT_HH_CHK_TOL,
     mid21_tol: float = DEFAULT_MID21_TOL,
     rgb_mid_tol: float = DEFAULT_RGB_MID_TOL,
+    hh_ycc_tol: float = DEFAULT_HH_YCC_TOL,
     root_cache: Optional[Root21DCache] = None,
 ) -> Tuple[torch.Tensor, Dict[str, Any]]:
     """Combined zero-DC spectral-slope & ``(pi, pi)`` checkerboard delta on generated body."""
@@ -195,12 +265,14 @@ def apply_spectral_slope_guard(
     stats: Dict[str, Any] = {}
 
     if float(mid21_strength) > 0.0:
-        d_m, st_m = apply_midband_slope_21d(body, r_clean, b21, strength=mid21_strength, tol=mid21_tol)
+        r_mid_ref = root_cache.r_mid21_ratio(dev) if (root_cache is not None and hasattr(root_cache, "r_mid21_ratio")) else None
+        d_m, st_m = apply_midband_slope_21d(body, r_clean, b21, strength=mid21_strength, tol=mid21_tol, ref_ratio=r_mid_ref)
         delta = delta + d_m
         stats.update(st_m)
 
     if float(hh_strength) > 0.0:
-        d_h, st_h = apply_hh_checkerboard_21d(body + delta, r_clean, b21, strength=hh_strength, tol=hh_tol)
+        r_hh_ref = root_cache.r_hh_ratio(dev) if (root_cache is not None and hasattr(root_cache, "r_hh_ratio")) else None
+        d_h, st_h = apply_hh_checkerboard_21d(body + delta, r_clean, b21, strength=hh_strength, tol=hh_tol, ref_ratio=r_hh_ref)
         delta = delta + d_h
         stats.update(st_h)
 
@@ -211,9 +283,17 @@ def apply_spectral_slope_guard(
         delta = delta + d_r
         stats.update(st_r)
 
+    if float(hh_ycc_strength) > 0.0:
+        r_hh_ycc = root_cache.r_hh_ycc_ratios(dev) if (root_cache is not None and hasattr(root_cache, "r_hh_ycc_ratios")) else None
+        d_hy, st_hy = apply_hh_checkerboard_ycc(
+            body + delta, r_clean, f_mat, p_mat, strength=hh_ycc_strength, tol=hh_ycc_tol, ref_ratios=r_hh_ycc
+        )
+        delta = delta + d_hy
+        stats.update(st_hy)
+
     if not bool(torch.isfinite(delta).all()):
         return torch.zeros_like(body), {"slope_guard_applied": False, "reason": "nonfinite"}
     stats["slope_guard_applied"] = bool(
-        stats.get("mid21_applied") or stats.get("hh_chk_applied") or stats.get("mid_rgb_applied")
+        stats.get("mid21_applied") or stats.get("hh_chk_applied") or stats.get("mid_rgb_applied") or stats.get("hh_ycc_applied")
     )
     return delta, stats

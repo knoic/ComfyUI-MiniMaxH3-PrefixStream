@@ -497,8 +497,10 @@ def attach_prefix_restore_outer_wrapper(
     clean_prefix: Optional[torch.Tensor],
     prefix_steps: int,
     enabled: bool = True,
+    clean_audio_prefix: Optional[torch.Tensor] = None,
+    prefix_audio_ticks: int = 0,
 ) -> Any:
-    """Restore the unedited parent prefix after sampling so saved clips stay bit-exact."""
+    """Restore the unedited parent video (and optional locked audio) prefix after sampling."""
     if model_patcher is None or not hasattr(model_patcher, "clone"):
         return model_patcher
     cloned = model_patcher.clone()
@@ -510,18 +512,28 @@ def attach_prefix_restore_outer_wrapper(
 
     if hasattr(cloned, "remove_wrappers_with_key"):
         cloned.remove_wrappers_with_key(outer_key, TAIL_OVERSHOOT_RESTORE_KEY)
-    p_steps = int(prefix_steps or 0)
-    if not enabled or not torch.is_tensor(clean_prefix) or p_steps <= 0 or int(clean_prefix.shape[2]) < p_steps:
+    p_steps = max(0, int(prefix_steps or 0))
+    p_aud = max(0, int(prefix_audio_ticks or 0))
+    has_v = torch.is_tensor(clean_prefix) and p_steps > 0 and clean_prefix.ndim == 5 and int(clean_prefix.shape[2]) >= p_steps
+    has_a = (
+        torch.is_tensor(clean_audio_prefix)
+        and p_aud > 0
+        and clean_audio_prefix.ndim == 4
+        and int(clean_audio_prefix.shape[-1]) >= p_aud
+    )
+    if not enabled or (not has_v and not has_a):
         return cloned
 
-    saved_prefix = clean_prefix[:, :, :p_steps].detach().cpu().contiguous().clone()
+    saved_prefix = clean_prefix[:, :, :p_steps].detach().cpu().contiguous().clone() if has_v else None
+    saved_audio_prefix = clean_audio_prefix[..., :p_aud].detach().cpu().contiguous().clone() if has_a else None
 
     def _restore(executor, noise, latent_image, sampler, sigmas, *args, **kwargs):
         result = executor(noise, latent_image, sampler, sigmas, *args, **kwargs)
         try:
-            def _do_restore(final_v: torch.Tensor) -> Tuple[torch.Tensor, bool]:
+            def _do_restore_v(final_v: torch.Tensor) -> Tuple[torch.Tensor, bool]:
                 if (
-                    final_v is not None
+                    saved_prefix is not None
+                    and final_v is not None
                     and final_v.ndim == 5
                     and int(final_v.shape[2]) >= p_steps
                     and tuple(final_v.shape[:2]) == tuple(saved_prefix.shape[:2])
@@ -532,37 +544,83 @@ def attach_prefix_restore_outer_wrapper(
                     return restored, True
                 return final_v, False
 
+            def _do_restore_a(final_a: torch.Tensor) -> Tuple[torch.Tensor, bool]:
+                if (
+                    saved_audio_prefix is not None
+                    and final_a is not None
+                    and final_a.ndim == 4
+                    and int(final_a.shape[-1]) >= p_aud
+                    and tuple(final_a.shape[:-1]) == tuple(saved_audio_prefix.shape[:-1])
+                ):
+                    restored = final_a.clone()
+                    restored[..., :p_aud] = saved_audio_prefix.to(device=final_a.device, dtype=final_a.dtype)
+                    return restored, True
+                return final_a, False
+
             # Handle ComfyUI OUTER_SAMPLE flat packed tensors via latent_shapes
-            if kwargs.get("latent_shapes") and torch.is_tensor(result) and result.ndim != 5:
-                result_out, did_restore = apply_outer_sample_stream(result, kwargs, stream_idx=0, fn=_do_restore)
-                if did_restore:
-                    logger.info("[TailOvershoot] Restored exact unedited parent prefix (%d steps, packed stream)", p_steps)
+            shapes = kwargs.get("latent_shapes")
+            if shapes and torch.is_tensor(result) and result.ndim != 5:
+                result_out = result
+                did_v = False
+                did_a = False
+                if saved_prefix is not None:
+                    result_out, did_v = apply_outer_sample_stream(result_out, kwargs, stream_idx=0, fn=_do_restore_v)
+                if saved_audio_prefix is not None and len(shapes) > 1:
+                    result_out, did_a = apply_outer_sample_stream(result_out, kwargs, stream_idx=1, fn=_do_restore_a)
+                if did_v or did_a:
+                    logger.info(
+                        "[PrefixRestore] Restored exact unedited parent prefix (v_steps=%d a_ticks=%d, packed stream)",
+                        p_steps if did_v else 0,
+                        p_aud if did_a else 0,
+                    )
                     return result_out
                 return result
 
-            final_v = extract_video_tensor(result)
-            if final_v is not None:
-                restored, did_restore = _do_restore(final_v)
-                if did_restore:
-                    if isinstance(result, dict):
-                        out_dict = dict(result)
-                        s_obj = out_dict.get("samples")
-                        if getattr(s_obj, "is_nested", False):
-                            streams = list(s_obj.unbind())
-                            streams[0] = restored
-                            import comfy.nested_tensor
-                            out_dict["samples"] = comfy.nested_tensor.NestedTensor(streams)
-                            return out_dict
-                        if torch.is_tensor(s_obj):
-                            out_dict["samples"] = restored
-                            return out_dict
-                    elif getattr(result, "is_nested", False):
-                        streams = list(result.unbind())
-                        streams[0] = restored
+            def _restore_streams(streams_in: List[Any]) -> Tuple[List[Any], bool]:
+                parts = list(streams_in)
+                did_any = False
+                if saved_prefix is not None and len(parts) >= 1 and torch.is_tensor(parts[0]):
+                    parts[0], ok_v = _do_restore_v(parts[0])
+                    did_any = did_any or ok_v
+                if saved_audio_prefix is not None and len(parts) >= 2 and torch.is_tensor(parts[1]):
+                    parts[1], ok_a = _do_restore_a(parts[1])
+                    did_any = did_any or ok_a
+                return parts, did_any
+
+            if isinstance(result, dict):
+                s_obj = result.get("samples")
+                if getattr(s_obj, "is_nested", False) and hasattr(s_obj, "unbind"):
+                    parts, did_any = _restore_streams(list(s_obj.unbind()))
+                    if did_any:
                         import comfy.nested_tensor
-                        return comfy.nested_tensor.NestedTensor(streams)
-                    elif torch.is_tensor(result):
-                        return restored
+                        out_dict = dict(result)
+                        out_dict["samples"] = comfy.nested_tensor.NestedTensor(parts)
+                        return out_dict
+                elif isinstance(s_obj, (list, tuple)):
+                    parts, did_any = _restore_streams(list(s_obj))
+                    if did_any:
+                        out_dict = dict(result)
+                        out_dict["samples"] = tuple(parts) if isinstance(s_obj, tuple) else parts
+                        return out_dict
+                elif torch.is_tensor(s_obj) and saved_prefix is not None:
+                    restored, did_v = _do_restore_v(s_obj)
+                    if did_v:
+                        out_dict = dict(result)
+                        out_dict["samples"] = restored
+                        return out_dict
+            elif getattr(result, "is_nested", False) and hasattr(result, "unbind"):
+                parts, did_any = _restore_streams(list(result.unbind()))
+                if did_any:
+                    import comfy.nested_tensor
+                    return comfy.nested_tensor.NestedTensor(parts)
+            elif isinstance(result, (list, tuple)):
+                parts, did_any = _restore_streams(list(result))
+                if did_any:
+                    return tuple(parts) if isinstance(result, tuple) else parts
+            elif torch.is_tensor(result) and saved_prefix is not None:
+                restored, did_v = _do_restore_v(result)
+                if did_v:
+                    return restored
         except Exception as exc:
             logger.warning("[TailOvershoot] prefix restore fallback: %s", exc)
         return result

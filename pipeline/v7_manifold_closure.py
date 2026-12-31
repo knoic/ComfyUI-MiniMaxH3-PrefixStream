@@ -30,9 +30,20 @@ try:
         get_subspace_ops,
         get_ycc_matrices,
         phase_means_21,
+        quintic_seam_ramp,
     )
     from .cbcr_cross_cov import DEFAULT_CBCR_CROSS_STRENGTH, apply_cbcr_cross_cov_alignment
+    from .detail_trajectory import apply_detail_trajectory_21d_y
+    from .rgb_spectral_anchor import DEFAULT_RGB_SPEC_STRENGTH, apply_rgb_spectral_anchor
     from .spectral_slope_21d import apply_spectral_slope_guard
+    from .tail_rank_guard import (
+        DEFAULT_BORDER_HF_STRENGTH,
+        DEFAULT_FIREFLY_SIGMA,
+        DEFAULT_TAIL_RANK_STRENGTH,
+        apply_border_hf_clamp_21d,
+        apply_firefly_soft_clamp_21d,
+        apply_tail_rank_guard_21d,
+    )
     from .v6_sthf_lab import apply_rgb3d_sthf_damp
 except (ImportError, ValueError):
     from pipeline.subspace_ops import (
@@ -41,9 +52,20 @@ except (ImportError, ValueError):
         get_subspace_ops,
         get_ycc_matrices,
         phase_means_21,
+        quintic_seam_ramp,
     )
     from pipeline.cbcr_cross_cov import DEFAULT_CBCR_CROSS_STRENGTH, apply_cbcr_cross_cov_alignment
+    from pipeline.detail_trajectory import apply_detail_trajectory_21d_y
+    from pipeline.rgb_spectral_anchor import DEFAULT_RGB_SPEC_STRENGTH, apply_rgb_spectral_anchor
     from pipeline.spectral_slope_21d import apply_spectral_slope_guard
+    from pipeline.tail_rank_guard import (
+        DEFAULT_BORDER_HF_STRENGTH,
+        DEFAULT_FIREFLY_SIGMA,
+        DEFAULT_TAIL_RANK_STRENGTH,
+        apply_border_hf_clamp_21d,
+        apply_firefly_soft_clamp_21d,
+        apply_tail_rank_guard_21d,
+    )
     from pipeline.v6_sthf_lab import apply_rgb3d_sthf_damp
 
 DEFAULT_V7_EIGEN_STRENGTH = 0.70
@@ -59,6 +81,13 @@ DEFAULT_V7_Y_STD_CAP_STRENGTH = 0.55
 DEFAULT_V7_Y_MAX_RATIO = 1.015
 DEFAULT_V7_CELL_CHROMA_MAX_RATIO = 1.04
 DEFAULT_V7_CBCR_CROSS_STRENGTH = DEFAULT_CBCR_CROSS_STRENGTH
+# v2.12 anti-degradation additions (empirically targeted from forensic FFT/eigen/seam audit)
+DEFAULT_V7_RGB_SPEC_STRENGTH = DEFAULT_RGB_SPEC_STRENGTH
+DEFAULT_V7_TAIL_RANK_STRENGTH = DEFAULT_TAIL_RANK_STRENGTH
+DEFAULT_V7_BORDER_HF_STRENGTH = DEFAULT_BORDER_HF_STRENGTH
+DEFAULT_V7_FIREFLY_SIGMA = DEFAULT_FIREFLY_SIGMA
+DEFAULT_V7_RAMP_STEPS = 6
+DEFAULT_V7_RAMP_MODE = "quintic"
 
 
 def _get_subspace_ops(device: torch.device) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -81,7 +110,13 @@ def apply_v7_manifold_closure(
     chroma_field_strength: float = DEFAULT_V7_CHROMA_FIELD_STRENGTH,
     y_std_cap_strength: float = DEFAULT_V7_Y_STD_CAP_STRENGTH,
     cbcr_cross_strength: float = DEFAULT_V7_CBCR_CROSS_STRENGTH,
+    rgb_spec_strength: float = 0.0,
+    tail_rank_strength: float = 0.0,
+    border_hf_strength: float = 0.0,
+    firefly_sigma: float = 0.0,
+    detail_strength: float = 0.0,
     ramp_steps: int = 4,
+    ramp_mode: str = "cosine",
     same_scene_verified: bool = False,
     root_cache: Optional[Root21DCache] = None,
 ) -> Tuple[torch.Tensor, Dict[str, Any]]:
@@ -113,6 +148,11 @@ def apply_v7_manifold_closure(
         chroma_field_strength,
         y_std_cap_strength,
         cbcr_cross_strength,
+        rgb_spec_strength,
+        tail_rank_strength,
+        border_hf_strength,
+        firefly_sigma,
+        detail_strength,
     ) <= 0.0:
         return video_latent, skip
 
@@ -280,11 +320,12 @@ def apply_v7_manifold_closure(
 
     # 5b. v2.11.0 Coarse 3x3 Cb/Cr spatial chroma field & one-sided Y-std cap
     #     Fixes center skin washout vs border oversaturation and S-curve contrast creep.
+    #     v2.12 fix: reuse cached r_ycc & enforce exact zero post-scale Cb/Cr spatial mean shift.
     if (float(chroma_field_strength) > 0.0 or float(y_std_cap_strength) > 0.0) and h >= 6 and w >= 6:
         m_ycc, m_rgb = get_ycc_matrices(dev)
         cur_rgb = torch.einsum("bdthw,dc->bcthw", body + delta_24, f_mat)
         v_ycc = torch.einsum("bcthw,kc->bkthw", cur_rgb, m_ycc)
-        r_ycc = torch.einsum("bcthw,kc->bkthw", r_rgb, m_ycc)
+        r_ycc = root_cache.r_ycc(dev) if use_cache else torch.einsum("bcthw,kc->bkthw", r_rgb, m_ycc)
         d_ycc = torch.zeros_like(v_ycc)
         cf_s = float(chroma_field_strength) * g_eff
         ys_s = float(y_std_cap_strength) * g_eff
@@ -308,7 +349,8 @@ def apply_v7_manifold_closure(
                 g_3x3 = (tgt_c / rat_c).clamp(0.80, 1.14)
                 g_map = F.interpolate(g_3x3, size=(h, w), mode="bilinear", align_corners=False)
                 eff_g = 1.0 + cf_s * (g_map - 1.0)
-                d_ycc[:, ch] = (eff_g.squeeze(1) - 1.0) * (v_ycc[:, ch] - v_mu)
+                dc_ch = (eff_g.squeeze(1) - 1.0) * (v_ycc[:, ch] - v_mu)
+                d_ycc[:, ch] = dc_ch - dc_ch.mean(dim=(-2, -1), keepdim=True)
         d_rgb = torch.einsum("bkthw,ck->bcthw", d_ycc, m_rgb)
         delta_24 = delta_24 + torch.einsum("bcthw,cd->bdthw", d_rgb, p_mat)
 
@@ -324,24 +366,92 @@ def apply_v7_manifold_closure(
         delta_24 = delta_24 + d_cc
         stats.update(st_cc)
 
-    # 6. v2.11.0 Strictly 21D separable (pi, pi) checkerboard damper & mid-band slope floor
+    # 6. v2.11/v2.12 Separable (pi, pi) checkerboard damper (mid/fine handled by detail_trajectory when active)
+    use_dt = float(detail_strength) > 0.0
     if float(slope_guard_strength) > 0.0 and h >= 8 and w >= 8:
         sg_scale = float(slope_guard_strength) * g_eff
         d_sg, st_sg = apply_spectral_slope_guard(
             body + delta_24,
             r_clean,
-            hh_strength=0.65 * sg_scale,
-            mid21_strength=0.50 * sg_scale,
+            hh_strength=0.78 * sg_scale,
+            mid21_strength=(0.0 if use_dt else 0.55 * sg_scale),
             rgb_mid_strength=0.0,
+            hh_ycc_strength=0.70 * sg_scale,
+            hh_tol=1.01,
+            mid21_tol=0.97,
             root_cache=root_cache if use_cache else None,
         )
         delta_24 = delta_24 + d_sg
         stats.update(st_sg)
 
+    # 6b. Multi-band zero-DC, zero-Cb/Cr, checkerboard-free detail restoration
+    if use_dt and h >= 8 and w >= 8:
+        ds = float(detail_strength) * g_eff
+        d_dt, st_dt = apply_detail_trajectory_21d_y(
+            body + delta_24,
+            r_clean,
+            mid21_strength=0.75 * ds,
+            fine21_strength=0.70 * ds,
+            y_mid_strength=0.65 * ds,
+            y_fine_strength=0.60 * ds,
+            mid21_max_gain=1.28,
+            fine21_max_gain=1.24,
+            y_mid_max_gain=1.26,
+            y_fine_max_gain=1.22,
+            root_cache=root_cache if use_cache else None,
+        )
+        delta_24 = delta_24 + d_dt
+        stats.update(st_dt)
+
+    # 7. v2.12 Pure 3D-RGB 2D-FFT Radial Spectral-Slope & Nyquist-Shelf Anchor
+    if float(rgb_spec_strength) > 0.0 and h >= 12 and w >= 12:
+        d_rs, st_rs = apply_rgb_spectral_anchor(
+            body + delta_24,
+            r_rgb,
+            strength=float(rgb_spec_strength) * g_eff,
+            allow_chroma=True,
+            root_cache=root_cache if use_cache else None,
+            use_saliency_gate=(not same_scene_verified),
+        )
+        delta_24 = delta_24 + d_rs
+        stats.update(st_rs)
+
+    # 8. v2.13 Generalized Partial-CORAL tail-subspace cap (runs AFTER mid21/rgb_spec per R1 vs R2 A/B)
+    if float(tail_rank_strength) > 0.0 and h >= 4 and w >= 4:
+        d_tr, st_tr = apply_tail_rank_guard_21d(
+            body + delta_24,
+            r_clean,
+            strength=float(tail_rank_strength) * g_eff,
+            scale_invariant=False,
+            root_cache=root_cache if use_cache else None,
+        )
+        delta_24 = delta_24 + d_tr
+        stats.update(st_tr)
+
+    # 8. v2.12 2-pixel border 21D HF clamp (prevents causal-conv padding creep)
+    if float(border_hf_strength) > 0.0 and h >= 8 and w >= 8:
+        d_bd, st_bd = apply_border_hf_clamp_21d(
+            body + delta_24,
+            r_clean,
+            strength=float(border_hf_strength) * g_eff,
+            root_cache=root_cache if use_cache else None,
+        )
+        delta_24 = delta_24 + d_bd
+        stats.update(st_bd)
+
+    # 9. v2.12 C1-smooth 21D HF firefly outlier suppressor (>4.5x local RMS)
+    if float(firefly_sigma) > 0.0 and h >= 6 and w >= 6:
+        d_ff, st_ff = apply_firefly_soft_clamp_21d(body + delta_24, sigma_mult=float(firefly_sigma))
+        delta_24 = delta_24 + d_ff
+        stats.update(st_ff)
+
     if not bool(torch.isfinite(delta_24).all()):
         return video_latent, {"v7_applied": False, "reason": "nonfinite"}
 
-    w_r = cosine_seam_ramp(t_b, ramp_steps, dev)
+    if ramp_mode == "quintic":
+        w_r = quintic_seam_ramp(t_b, ramp_steps, dev)
+    else:
+        w_r = cosine_seam_ramp(t_b, ramp_steps, dev)
     delta_24 = delta_24 * w_r.view(1, 1, t_b, 1, 1)
 
     out = video_latent.clone()

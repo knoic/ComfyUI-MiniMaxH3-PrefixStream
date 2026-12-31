@@ -47,12 +47,14 @@ try:
     from .audio_latent_anchor import (
         attach_audio_latent_anchor_wrapper,
         attach_inloop_audio_anchor_wrapper,
+        attach_speech_safe_audio_wrapper,
     )
     from .audio_sync import attach_audio_rope_phase_wrapper
     from .closed_loop_21d_anchor import (
         attach_closed_loop_21d_anchor_wrapper,
         attach_inloop_cl21d_wrapper,
     )
+    from .detail_trajectory import restore_prefix_detail_copy_only
     from .midblock_attn_sink import attach_midblock_attn_sink_wrapper
     from .one_take import should_refresh
     from .one_take_guard import (
@@ -136,12 +138,14 @@ except (ImportError, ValueError):
     from pipeline.audio_latent_anchor import (
         attach_audio_latent_anchor_wrapper,
         attach_inloop_audio_anchor_wrapper,
+        attach_speech_safe_audio_wrapper,
     )
     from pipeline.audio_sync import attach_audio_rope_phase_wrapper
     from pipeline.closed_loop_21d_anchor import (
         attach_closed_loop_21d_anchor_wrapper,
         attach_inloop_cl21d_wrapper,
     )
+    from pipeline.detail_trajectory import restore_prefix_detail_copy_only
     from pipeline.midblock_attn_sink import attach_midblock_attn_sink_wrapper
     from pipeline.one_take import should_refresh
     from pipeline.one_take_guard import (
@@ -286,6 +290,7 @@ def clear_all_continuation_wrappers(model_patcher: Any) -> Any:
     m = attach_inloop_cl21d_wrapper(m, None, 0, enabled=False)
     m = attach_audio_latent_anchor_wrapper(m, None, 0, enabled=False)
     m = attach_inloop_audio_anchor_wrapper(m, None, 0, enabled=False)
+    m = attach_speech_safe_audio_wrapper(m, None, 0, enabled=False)
     m = attach_midblock_attn_sink_wrapper(m, 0, enabled=False)
     m = attach_onetake_invariant_guard_wrapper(m, None, 0, enabled=False)
     m = attach_onetake_seam_identity_attn_wrapper(m, 0, enabled=False)
@@ -538,6 +543,7 @@ def attach_native_av_continuation_wrappers(
     fn_root_photo = hk.get("attach_root_photo_anchor_wrapper", attach_root_photo_anchor_wrapper)
     fn_aud_anchor = hk.get("attach_audio_latent_anchor_wrapper", attach_audio_latent_anchor_wrapper)
     fn_inloop_aud = hk.get("attach_inloop_audio_anchor_wrapper", attach_inloop_audio_anchor_wrapper)
+    fn_ss_aud = hk.get("attach_speech_safe_audio_wrapper", attach_speech_safe_audio_wrapper)
     fn_midblock = hk.get("attach_midblock_attn_sink_wrapper", attach_midblock_attn_sink_wrapper)
     fn_ot_inv = hk.get("attach_onetake_invariant_guard_wrapper", attach_onetake_invariant_guard_wrapper)
     fn_ot_seam = hk.get("attach_onetake_seam_identity_attn_wrapper", attach_onetake_seam_identity_attn_wrapper)
@@ -736,7 +742,7 @@ def attach_native_av_continuation_wrappers(
                         mk_info.get("total_ref_steps", mk_info.get("ref_steps", 0)),
                         sink_mode,
                     )
-                if th_root_audio is not None:
+                if sink_mode == TALKING_HEAD_MODE and th_root_audio is not None:
                     out_cond, r2a_info = append_root_audio_ref(out_cond, th_root_audio)
                     if r2a_info is not None:
                         logger.info(
@@ -799,11 +805,22 @@ def attach_native_av_continuation_wrappers(
             )
             model = fn_aud_anchor(model, None, 0, enabled=False)
             model = fn_inloop_aud(model, None, 0, enabled=False)
+            model = fn_ss_aud(
+                model,
+                th_root_audio,
+                prefix_audio_ticks=int(prefix_audio_ticks),
+                enabled=(
+                    th_root_audio is not None
+                    and int(prefix_audio_ticks) >= 4
+                    and (sink_mode == TALKING_HEAD_MODE or one_take_scene_match)
+                ),
+            )
         elif is_root_ref2v_enabled(sink_mode):
             model = fn_cl21d(model, None, 0, enabled=False)
             model = fn_inloop_cl21d(model, None, 0, enabled=False)
             model = fn_aud_anchor(model, None, 0, enabled=False)
             model = fn_inloop_aud(model, None, 0, enabled=False)
+            model = fn_ss_aud(model, None, 0, enabled=False)
             model = fn_root_photo(
                 model,
                 scene_root,
@@ -815,6 +832,7 @@ def attach_native_av_continuation_wrappers(
             model = fn_inloop_cl21d(model, None, 0, enabled=False)
             model = fn_aud_anchor(model, None, 0, enabled=False)
             model = fn_inloop_aud(model, None, 0, enabled=False)
+            model = fn_ss_aud(model, None, 0, enabled=False)
             model = fn_root_photo(model, None, 0, 0.0)
     else:
         if sink_mode == ONE_TAKE_MODE and not one_take_scene_match:
@@ -827,6 +845,26 @@ def attach_native_av_continuation_wrappers(
         model = fn_inloop_cl21d(model, None, 0, enabled=False)
         model = fn_aud_anchor(model, None, 0, enabled=False)
         model = fn_inloop_aud(model, None, 0, enabled=False)
+        # Moving One-Take scenes still suffer severe 32D audio drift (|dmu| 0.21-0.49,
+        # ch_std 1.15-1.33, aCorr 0.54-0.82); apply conservative scene-safe SS-Audio.
+        use_ot_ss_aud = bool(
+            sink_mode == ONE_TAKE_MODE
+            and th_root_audio is not None
+            and int(prefix_audio_ticks) >= 4
+            and spectral_clamp <= 0.0
+        )
+        model = fn_ss_aud(
+            model,
+            th_root_audio if use_ot_ss_aud else None,
+            prefix_audio_ticks=int(prefix_audio_ticks),
+            enabled=use_ot_ss_aud,
+            dc_deadzone=0.06,
+            dc_strength=0.30,
+            corr_tol=1.20,
+            corr_strength=0.22,
+            ch_std_tol=1.10,
+            ch_std_strength=0.40,
+        )
         model = fn_midblock(model, 0, enabled=False)
         model = fn_ot_inv(model, None, 0, enabled=False)
         model = fn_ot_seam(model, 0, enabled=False)
@@ -881,43 +919,105 @@ def attach_native_av_continuation_wrappers(
         enabled=False,
     )
 
-    # Zero-NFE parent tail x0 overshoot copy-only filter (restores exact unedited prefix on output)
+    # Zero-NFE copy-only prefix conditioning filters (restores exact unedited prefix on output)
     p_steps_int = int(prefix_steps)
-    ov_applied = False
-    if parent_tail_overshoot is not None and p_steps_int >= 4 and int(out_v.shape[2]) >= p_steps_int:
-        ov_payload = resolve_child_tail_overshoot_payload(
-            parent_tail_overshoot,
-            prefix_steps=p_steps_int,
-            target_hw=(int(out_v.shape[3]), int(out_v.shape[4])),
-            source_total_steps=parent_source_total_steps,
-        )
-        if ov_payload is not None:
-            raw_prefix = out_v[:, :, :p_steps_int].detach().clone()
-            filtered_pref, ov_stats = filter_prefix_tail_overshoot(
-                raw_prefix,
-                ov_payload["x0_prev"],
-                ov_payload["x0_last"],
-                strength=1.0,
-                keep_recent=DEFAULT_OVERSHOOT_KEEP_RECENT,
-                threshold=DEFAULT_OVERSHOOT_THRESHOLD,
+    pref_modified = False
+    raw_prefix = None
+    cur_pref = None
+    if p_steps_int >= 4 and int(out_v.shape[2]) >= p_steps_int:
+        raw_prefix = out_v[:, :, :p_steps_int].detach().clone()
+        cur_pref = raw_prefix
+        if parent_tail_overshoot is not None:
+            ov_payload = resolve_child_tail_overshoot_payload(
+                parent_tail_overshoot,
+                prefix_steps=p_steps_int,
+                target_hw=(int(out_v.shape[3]), int(out_v.shape[4])),
+                source_total_steps=parent_source_total_steps,
             )
-            if ov_stats.get("overshoot_applied"):
-                out_v = out_v.clone()
-                out_v[:, :, :p_steps_int] = filtered_pref.to(device=out_v.device, dtype=out_v.dtype)
-                masked_latent = pack_av_latent(out_v, out_a, masked_latent)
-                model = attach_prefix_restore_outer_wrapper(model, raw_prefix, p_steps_int, enabled=True)
-                ov_applied = True
+            if ov_payload is not None:
+                filtered_pref, ov_stats = filter_prefix_tail_overshoot(
+                    cur_pref,
+                    ov_payload["x0_prev"],
+                    ov_payload["x0_last"],
+                    strength=1.0,
+                    keep_recent=DEFAULT_OVERSHOOT_KEEP_RECENT,
+                    threshold=DEFAULT_OVERSHOOT_THRESHOLD,
+                )
+                if ov_stats.get("overshoot_applied"):
+                    cur_pref = filtered_pref
+                    pref_modified = True
+                    logger.info(
+                        "%s[TailOvershoot] Applied copy-only prefix filter | steps=%d keep_recent=%d rel_delta=%.5f max_delta=%.5f (exact prefix restored on save)",
+                        lp, p_steps_int, DEFAULT_OVERSHOOT_KEEP_RECENT,
+                        float(ov_stats.get("rel_delta", 0.0)), float(ov_stats.get("max_delta", 0.0)),
+                    )
+                else:
+                    logger.debug(
+                        "%s[TailOvershoot] Skipped (%s) | rel_delta=%.5f",
+                        lp, ov_stats.get("reason", "noop"), float(ov_stats.get("rel_delta", 0.0)),
+                    )
+        ref_root_pd = gliding_root if gliding_root is not None else scene_root
+        if use_ot_invariant and ref_root_pd is not None:
+            sharp_pref, pd_stats = restore_prefix_detail_copy_only(cur_pref, ref_root_pd)
+            if pd_stats.get("dt_applied"):
+                cur_pref = sharp_pref
+                pref_modified = True
                 logger.info(
-                    "%s[TailOvershoot] Applied copy-only prefix filter | steps=%d keep_recent=%d rel_delta=%.5f max_delta=%.5f (exact prefix restored on save)",
-                    lp, p_steps_int, DEFAULT_OVERSHOOT_KEEP_RECENT,
-                    float(ov_stats.get("rel_delta", 0.0)), float(ov_stats.get("max_delta", 0.0)),
+                    "%s[PrefixDetail] Applied copy-only prefix restore | steps=%d g21=(%.3f,%.3f) gY=(%.3f,%.3f) rms=%.5f (exact prefix restored on save)",
+                    lp, p_steps_int,
+                    float(pd_stats.get("dt_g_m21", 1.0)), float(pd_stats.get("dt_g_f21", 1.0)),
+                    float(pd_stats.get("dt_g_mY", 1.0)), float(pd_stats.get("dt_g_fY", 1.0)),
+                    float(pd_stats.get("dt_rms", 0.0)),
                 )
-            else:
-                logger.debug(
-                    "%s[TailOvershoot] Skipped (%s) | rel_delta=%.5f",
-                    lp, ov_stats.get("reason", "noop"), float(ov_stats.get("rel_delta", 0.0)),
-                )
-    if not ov_applied:
+        if pref_modified:
+            out_v = out_v.clone()
+            out_v[:, :, :p_steps_int] = cur_pref.to(device=out_v.device, dtype=out_v.dtype)
+            masked_latent = pack_av_latent(out_v, out_a, masked_latent)
+
+    # Always restore hard-locked video and audio prefix ticks bit-exact after sampling
+    # (prevents 1-ULP ComfyUI sampler/carry drift even when copy-only filters are no-ops).
+    v_ctx_denoise = float(getattr(cfg, "video_context_denoise", 0.0) or 0.0)
+    video_locked = bool(
+        p_steps_int >= 4
+        and raw_prefix is not None
+        and v_ctx_denoise <= 1e-6
+        and (
+            not torch.is_tensor(video_mask)
+            or video_mask.ndim != 5
+            or int(video_mask.shape[2]) < p_steps_int
+            or float(video_mask[:, :, :p_steps_int].max().item()) <= 1e-6
+        )
+    )
+    hard_a_ticks = 0
+    raw_audio_prefix = None
+    p_aud_int = max(0, int(prefix_audio_ticks or 0))
+    if (
+        p_aud_int >= 4
+        and torch.is_tensor(out_a)
+        and out_a.ndim == 4
+        and int(out_a.shape[-1]) >= p_aud_int
+        and torch.is_tensor(audio_mask)
+        and audio_mask.ndim == 4
+        and int(audio_mask.shape[-1]) >= p_aud_int
+    ):
+        a_locked_mask = (audio_mask[..., :p_aud_int].reshape(-1, p_aud_int).max(dim=0).values <= 1e-6)
+        unlocked = (~a_locked_mask).nonzero(as_tuple=False)
+        hard_a_ticks = int(unlocked[0].item()) if unlocked.numel() > 0 else p_aud_int
+        if hard_a_ticks >= 4:
+            raw_audio_prefix = out_a[..., :hard_a_ticks].detach().clone()
+        else:
+            hard_a_ticks = 0
+
+    if pref_modified or video_locked or hard_a_ticks >= 4:
+        model = attach_prefix_restore_outer_wrapper(
+            model,
+            raw_prefix if (pref_modified or video_locked) else None,
+            p_steps_int if (pref_modified or video_locked) else 0,
+            clean_audio_prefix=raw_audio_prefix,
+            prefix_audio_ticks=hard_a_ticks,
+            enabled=True,
+        )
+    else:
         model = attach_prefix_restore_outer_wrapper(model, None, 0, enabled=False)
 
     # Passively record this clip's pre-final Euler tail x0 forecasts for the next segment (0 extra NFE)

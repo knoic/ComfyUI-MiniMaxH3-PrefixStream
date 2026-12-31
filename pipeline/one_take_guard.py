@@ -37,9 +37,17 @@ try:
         extract_video_tensor,
         get_subspace_ops,
         get_ycc_matrices,
+        quintic_seam_ramp,
         split_hf_3x3,
     )
+    from .detail_trajectory import apply_detail_trajectory_21d_y
+    from .rgb_spectral_anchor import apply_rgb_spectral_anchor
     from .spectral_slope_21d import DEFAULT_RGB_MID_STRENGTH, apply_spectral_slope_guard
+    from .tail_rank_guard import (
+        apply_border_hf_clamp_21d,
+        apply_firefly_soft_clamp_21d,
+        apply_tail_rank_guard_21d,
+    )
     from .v5_lab import sigma_anneal_gain
     from .v6_sthf_lab import apply_hf_boil_coral_21d, apply_rgb3d_sthf_damp
 except (ImportError, ValueError):
@@ -51,9 +59,17 @@ except (ImportError, ValueError):
         extract_video_tensor,
         get_subspace_ops,
         get_ycc_matrices,
+        quintic_seam_ramp,
         split_hf_3x3,
     )
+    from pipeline.detail_trajectory import apply_detail_trajectory_21d_y
+    from pipeline.rgb_spectral_anchor import apply_rgb_spectral_anchor
     from pipeline.spectral_slope_21d import DEFAULT_RGB_MID_STRENGTH, apply_spectral_slope_guard
+    from pipeline.tail_rank_guard import (
+        apply_border_hf_clamp_21d,
+        apply_firefly_soft_clamp_21d,
+        apply_tail_rank_guard_21d,
+    )
     from pipeline.v5_lab import sigma_anneal_gain
     from pipeline.v6_sthf_lab import apply_hf_boil_coral_21d, apply_rgb3d_sthf_damp
 
@@ -90,11 +106,17 @@ def apply_scene_invariant_onetake_guard(
     rgb_boil_strength: float = DEFAULT_OT_RGB_BOIL_STRENGTH,
     slope_guard_strength: float = DEFAULT_OT_SLOPE_GUARD_STRENGTH,
     phase_bal_strength: float = DEFAULT_OT_PHASE_BAL_STRENGTH,
+    tail_rank_strength: float = 0.0,
+    border_hf_strength: float = 0.0,
+    rgb_spec_strength: float = 0.0,
+    firefly_sigma: float = 0.0,
+    detail_strength: float = 1.0,
     hf_max_ratio: float = 1.28,
     hf_min_ratio: float = 0.82,
     hf_max_gain: float = 1.18,
     hf_min_gain: float = 0.84,
     ramp_steps: int = 4,
+    ramp_mode: str = "cosine",
     root_cache: Optional[Root21DCache] = None,
     motion_protection: bool = False,
 ) -> Tuple[torch.Tensor, Dict[str, Any]]:
@@ -209,16 +231,19 @@ def apply_scene_invariant_onetake_guard(
         withdrawn = temporal - protected
         stats["ot_motion_rms"] = float(withdrawn.square().mean().sqrt())
 
-    # 4. v2.11.0 Scale-invariant (pi, pi) checkerboard damper & mid-band slope floor
-    #    (21D + zero-mean 3D-RGB mid-band micro-contrast strictly for moving One-Take)
+    # 4. v2.11/v2.12 Scale-invariant (pi, pi) checkerboard damper (mid/fine handled by detail_trajectory when active)
     if float(slope_guard_strength) > 0.0:
         sg_s = float(slope_guard_strength)
+        use_dt = float(detail_strength) > 0.0
         d_sg, st_sg = apply_spectral_slope_guard(
             body + delta_24,
             r_clean,
-            hh_strength=0.65 * sg_s,
-            mid21_strength=0.50 * sg_s,
-            rgb_mid_strength=DEFAULT_RGB_MID_STRENGTH * sg_s,
+            hh_strength=0.78 * sg_s,
+            mid21_strength=(0.0 if use_dt else 0.55 * sg_s),
+            rgb_mid_strength=(0.0 if use_dt else DEFAULT_RGB_MID_STRENGTH * sg_s),
+            hh_ycc_strength=0.0,
+            hh_tol=1.01,
+            mid21_tol=0.97,
             root_cache=root_cache if use_cache else None,
         )
         delta_24 = delta_24 + d_sg
@@ -279,10 +304,73 @@ def apply_scene_invariant_onetake_guard(
     if withdrawn is not None:
         delta_24 = delta_24 - withdrawn
 
+    # 5c. Multi-band zero-DC, zero-Cb/Cr, checkerboard-free detail restoration
+    if float(detail_strength) > 0.0 and h >= 8 and w >= 8:
+        ds = float(detail_strength)
+        d_dt, st_dt = apply_detail_trajectory_21d_y(
+            body + delta_24,
+            r_clean,
+            mid21_strength=0.95 * ds,
+            fine21_strength=0.85 * ds,
+            y_mid_strength=0.20 * ds,
+            y_fine_strength=0.65 * ds,
+            y_mid_max_gain=1.12,
+            y_fine_max_gain=1.28,
+            root_cache=root_cache if use_cache else None,
+        )
+        delta_24 = delta_24 + d_dt
+        stats.update(st_dt)
+
+    # 6. v2.13 Generalized Partial-CORAL tail-subspace cap (runs AFTER slope guard per R1 vs R2 A/B;
+    #    catches off-diagonal cross-mode explosions like wlam_max=7.03 while preserving top-6!)
+    if float(tail_rank_strength) > 0.0:
+        d_tr, st_tr = apply_tail_rank_guard_21d(
+            body + delta_24,
+            r_clean,
+            tol=1.12,
+            strength=float(tail_rank_strength),
+            min_gain=0.70,
+            scale_invariant=True,
+            root_cache=root_cache if use_cache else None,
+        )
+        delta_24 = delta_24 + d_tr
+        stats.update(st_tr)
+
+    # 7. v2.12 2-pixel border 21D HF clamp (prevents causal-conv padding creep on pullbacks)
+    if float(border_hf_strength) > 0.0:
+        d_bd, st_bd = apply_border_hf_clamp_21d(
+            body + delta_24,
+            r_clean,
+            strength=float(border_hf_strength),
+            root_cache=root_cache if use_cache else None,
+        )
+        delta_24 = delta_24 + d_bd
+        stats.update(st_bd)
+
+    # 8. v2.12 Saliency-gated Y-only 3D-RGB radial PSD anchor (exact zero color/DC shift)
+    if float(rgb_spec_strength) > 0.0 and h >= 12 and w >= 12:
+        r_rgb_ref = root_cache.r_rgb(dev) if use_cache else torch.einsum("bdthw,dc->bcthw", r_clean, f_mat)
+        d_rs, st_rs = apply_rgb_spectral_anchor(
+            body + delta_24,
+            r_rgb_ref,
+            strength=float(rgb_spec_strength),
+            allow_chroma=False,
+            root_cache=root_cache if use_cache else None,
+            use_saliency_gate=True,
+        )
+        delta_24 = delta_24 + d_rs
+        stats.update(st_rs)
+
+    # 9. v2.12 C1-smooth 21D HF firefly outlier suppressor
+    if float(firefly_sigma) > 0.0:
+        d_ff, st_ff = apply_firefly_soft_clamp_21d(body + delta_24, sigma_mult=float(firefly_sigma))
+        delta_24 = delta_24 + d_ff
+        stats.update(st_ff)
+
     if not bool(torch.isfinite(delta_24).all()):
         return video_latent, {"ot_inv_applied": False, "reason": "nonfinite"}
 
-    w_r = cosine_seam_ramp(body_t, ramp_steps, dev)
+    w_r = quintic_seam_ramp(body_t, ramp_steps, dev) if ramp_mode == "quintic" else cosine_seam_ramp(body_t, ramp_steps, dev)
     delta_24 = delta_24 * w_r.view(1, 1, body_t, 1, 1)
 
     out = video_latent.clone()
@@ -299,7 +387,15 @@ def attach_onetake_invariant_guard_wrapper(
     hf_eigen_strength: float = DEFAULT_OT_HF_EIGEN_STRENGTH,
     boil21_strength: float = DEFAULT_OT_BOIL21_STRENGTH,
     rgb_boil_strength: float = DEFAULT_OT_RGB_BOIL_STRENGTH,
-    motion_protection: bool = False,
+    tail_rank_strength: float = 0.0,
+    border_hf_strength: float = 0.0,
+    rgb_spec_strength: float = 0.0,
+    firefly_sigma: float = 4.5,
+    detail_strength: float = 1.0,
+    ramp_steps: int = 6,
+    ramp_mode: str = "quintic",
+    early_tail_rank: bool = False,
+    motion_protection: bool = True,
 ) -> Any:
     """Attach (or clear) zero-extra-NFE InLoop Scene-Invariant One-Take Guard."""
     cloned = model_patcher.clone() if hasattr(model_patcher, "clone") else model_patcher
@@ -338,9 +434,13 @@ def attach_onetake_invariant_guard_wrapper(
         if abs(grid[i] - sigma) > 5e-3 or i <= st["last_idx"]:
             return out
         st["last_idx"] = i
-        # Preserve early layout/camera-forming steps (sigma > 0.75, steps 1..5) bit-identical
-        # to native trajectory so Steadicam tracking never flips into hard cuts.
-        if i < 1 or i >= len(grid) - 1 or sigma <= 1e-4 or sigma > 0.75:
+        # Preserve earliest layout/camera-forming steps (sigma > 0.94) bit-identical.
+        # For mid-early steps (0.75 < sigma <= 0.94), run ONLY strictly top-6-preserving,
+        # zero-RGB-leak orthogonal tail-rank + checkerboard + firefly guards (zero camera shift!).
+        if i < 1 or i >= len(grid) - 1 or sigma <= 1e-4 or sigma > 0.94:
+            return out
+        is_early_ortho = bool(sigma > 0.75)
+        if is_early_ortho and not early_tail_rank:
             return out
         try:
             with torch.no_grad():
@@ -351,28 +451,58 @@ def attach_onetake_invariant_guard_wrapper(
                 is_final = bool(st.get("ends_clean", True) and i == len(grid) - 2)
                 if int(x0_cur.shape[3]) != int(ref_cpu.shape[3]) or int(x0_cur.shape[4]) != int(ref_cpu.shape[4]):
                     return out
-                x0_corr, ost = apply_scene_invariant_onetake_guard(
-                    x0_cur,
-                    ref_cpu,
-                    prefix_steps=p_steps,
-                    hf_eigen_strength=(0.0 if is_final else hf_eigen_strength),
-                    boil21_strength=boil21_strength,
-                    rgb_boil_strength=rgb_boil_strength,
-                    root_cache=root_cache,
-                    motion_protection=motion_protection,
-                )
+                if is_early_ortho:
+                    x0_corr, ost = apply_scene_invariant_onetake_guard(
+                        x0_cur,
+                        ref_cpu,
+                        prefix_steps=p_steps,
+                        hf_eigen_strength=0.0,
+                        boil21_strength=0.0,
+                        rgb_boil_strength=0.0,
+                        slope_guard_strength=0.0,
+                        phase_bal_strength=0.0,
+                        tail_rank_strength=tail_rank_strength,
+                        border_hf_strength=border_hf_strength,
+                        rgb_spec_strength=0.0,
+                        firefly_sigma=firefly_sigma,
+                        ramp_steps=ramp_steps,
+                        ramp_mode=ramp_mode,
+                        root_cache=root_cache,
+                        motion_protection=False,
+                    )
+                    gain = 0.22
+                else:
+                    x0_corr, ost = apply_scene_invariant_onetake_guard(
+                        x0_cur,
+                        ref_cpu,
+                        prefix_steps=p_steps,
+                        hf_eigen_strength=(0.0 if is_final else hf_eigen_strength),
+                        boil21_strength=boil21_strength,
+                        rgb_boil_strength=rgb_boil_strength,
+                        tail_rank_strength=tail_rank_strength,
+                        border_hf_strength=border_hf_strength,
+                        rgb_spec_strength=rgb_spec_strength,
+                        firefly_sigma=firefly_sigma,
+                        detail_strength=detail_strength,
+                        ramp_steps=ramp_steps,
+                        ramp_mode=ramp_mode,
+                        root_cache=root_cache,
+                        motion_protection=motion_protection,
+                    )
+                    gain = sigma_anneal_gain(sigma, g_max=0.52, g_floor=0.30)
                 if ost.get("ot_inv_applied"):
-                    gain = sigma_anneal_gain(sigma, g_max=0.35, g_floor=0.22)
                     dx0 = (x0_corr - x0_cur) * gain
                     dx0[:, :, :p_steps] = 0.0
                     new_v = out[0].clone()
                     new_v[:, :, p_steps:] = (v_cur[:, :, p_steps:] - dx0[:, :, p_steps:] / sigma).to(out[0].dtype)
                     out = [new_v, *out[1:]]
                     logger.info(
-                        "[OneTake-Invariant] step=%d sigma=%.3f gain=%.2f rms_dx0=%.4f hf_lam=%s/%s",
+                        "[OneTake-Invariant%s] step=%d sigma=%.3f gain=%.2f rms_dx0=%.4f hf_lam=%s/%s tr_mx=%s",
+                        "-EarlyOrtho" if is_early_ortho else "",
                         i + 1, sigma, gain,
                         float(dx0[:, :, p_steps:].square().mean().sqrt().item()),
                         ost.get("ot_hf_lam_mx", "-"), ost.get("ot_hf_lam_mn", "-"),
+                        ost.get("tr_tail_mx", "-"),
                     )
         except Exception as exc:
             logger.warning("[OneTake-Invariant] fallback: %s", exc)
@@ -411,6 +541,13 @@ def attach_onetake_invariant_guard_wrapper(
                     hf_eigen_strength=0.45,
                     boil21_strength=0.50,
                     rgb_boil_strength=0.45,
+                    tail_rank_strength=tail_rank_strength,
+                    border_hf_strength=border_hf_strength,
+                    rgb_spec_strength=rgb_spec_strength,
+                    firefly_sigma=firefly_sigma,
+                    detail_strength=0.85 * float(detail_strength),
+                    ramp_steps=ramp_steps,
+                    ramp_mode=ramp_mode,
                     root_cache=root_cache,
                     motion_protection=motion_protection,
                 ),

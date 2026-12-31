@@ -349,9 +349,25 @@ def suppress_quiet_tonal_whine(
     ratio_global = torch.maximum(_psd_ratio(q_psd_norm), _psd_ratio(q_psd_raw))
 
     brd_med_tf = power[:, freqs >= float(min_hz), :].median(dim=1, keepdim=True).values.clamp_min(1e-14)
-    ratio_tf = (power / brd_med_tf) * (qw_fr.unsqueeze(1) > 0.25).float()
+    q_fr_mask = (qw_fr.unsqueeze(1) > 0.25).float()
+    ratio_tf = (power / brd_med_tf) * q_fr_mask
+    # v2.12: Detect drifting/chirping narrowband carriers (>14x frame median persisting >=2
+    # consecutive quiet frames within +/-1 FFT bin; white-noise false-positive P < 4e-8) in
+    # addition to extreme single-frame spikes (>60x, P < 1e-18).
+    if int(ratio_tf.shape[-1]) >= 2:
+        r_nbr = F.max_pool1d(
+            F.pad(ratio_tf.transpose(1, 2).reshape(-1, 1, int(ratio_tf.shape[1])), (1, 1), mode="replicate"),
+            kernel_size=3, stride=1,
+        ).reshape(ratio_tf.shape[0], ratio_tf.shape[2], ratio_tf.shape[1]).transpose(1, 2)
+        pair_min = torch.minimum(ratio_tf[..., :-1], r_nbr[..., 1:])
+        pair_min_b = torch.minimum(ratio_tf[..., 1:], r_nbr[..., :-1])
+        pers_tf = torch.zeros_like(ratio_tf)
+        pers_tf[..., :-1] = torch.maximum(pers_tf[..., :-1], pair_min)
+        pers_tf[..., 1:] = torch.maximum(pers_tf[..., 1:], pair_min_b)
+    else:
+        pers_tf = torch.zeros_like(ratio_tf)
     excess_g = (ratio_global > float(peak_ratio_thresh)) & hi_mask
-    excess_tf = (ratio_tf > 60.0) & hi_mask.unsqueeze(-1)
+    excess_tf = ((ratio_tf > 60.0) | (pers_tf > 14.0)) & hi_mask.unsqueeze(-1)
     if not bool(excess_g.any()) and not bool(excess_tf.any()):
         return waveform
 
@@ -363,9 +379,9 @@ def suppress_quiet_tonal_whine(
     notch_g = torch.maximum(avg3_g, raw_d_g).unsqueeze(-1)
 
     if bool(excess_tf.any()):
-        # Clamp extreme drifting pause carriers (>60x frame median; P(white noise) < 1e-18)
-        # strictly down to 4.0 * broad_med_tf without lowering the noise-floor median.
-        g_tf = torch.sqrt((4.0 / ratio_tf.clamp_min(1e-12)).clamp(max=1.0))
+        # Clamp extreme (>60x) and 2-frame persistent (>14x) drifting pause carriers
+        # strictly down to 3.5 * broad_med_tf without lowering the noise-floor median.
+        g_tf = torch.sqrt((3.5 / ratio_tf.clamp_min(1e-12)).clamp(max=1.0))
         g_tf = g_tf.clamp(min=1.0 - float(max_atten), max=1.0)
         notch_tf = torch.where(excess_tf, 1.0 - g_tf, torch.zeros_like(g_tf))
         notch_d = torch.maximum(notch_g, notch_tf)
